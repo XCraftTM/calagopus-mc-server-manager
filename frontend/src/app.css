@@ -924,3 +924,7 @@
     display: none !important;
   }
 }
+
+.mcm-chat-pending {
+  opacity: 0.6;
+}

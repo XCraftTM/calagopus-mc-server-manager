@@ -546,7 +546,10 @@ final class BukkitHandler implements BridgeServer.Handler {
         String name = req.get("name").getAsString();
         String message = req.get("message").getAsString();
         if (message.isBlank() || message.length() > 256 || name.length() > 64) throw new IllegalArgumentException("invalid message");
+        // the first element of a JSON text array is the parent of the others: keep it empty so the
+        // tag's aqua doesn't spill into the message, which defaults to white
         JsonArray text = new JsonArray();
+        text.add("");
         JsonObject tag = new JsonObject();
         tag.addProperty("text", "[Panel] ");
         tag.addProperty("color", "aqua");
@@ -556,13 +559,15 @@ final class BukkitHandler implements BridgeServer.Handler {
         who.addProperty("color", "white");
         text.add(who);
         // formatted by the panel (& codes / MiniMessage, already reduced to styled text), else plain
+        JsonObject body;
         if (req.has("component") && req.get("component").isJsonObject()) {
-            text.add(req.get("component"));
+            body = req.get("component").getAsJsonObject().deepCopy();
         } else {
-            JsonObject body = new JsonObject();
+            body = new JsonObject();
             body.addProperty("text", message);
-            text.add(body);
         }
+        if (!body.has("color")) body.addProperty("color", "white");
+        text.add(body);
         // nobody online: "No player was found" would be the only effect
         Sync.global(plugin, () -> Bukkit.getOnlinePlayers().isEmpty() || Bukkit.dispatchCommand(Bukkit.getConsoleSender(), "tellraw @a " + text));
         plugin.getLogger().info("[Panel] <" + name + "> " + message);

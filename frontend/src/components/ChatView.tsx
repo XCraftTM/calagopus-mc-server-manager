@@ -63,6 +63,10 @@ export default function ChatView() {
   const stick = useRef(true);
   const miniMessage = useMiniMessage();
 
+  // our own messages show at once and are replaced by the server's copy when it arrives
+  const [pending, setPending] = useState<ChatMessage[]>([]);
+  const pollNow = useRef<() => void>(() => undefined);
+
   // poll; messages are merged by id (the log source repeats our own messages until they age out)
   useEffect(() => {
     let alive = true;
@@ -70,12 +74,20 @@ export default function ChatView() {
     since.current = 0;
     setMessages([]);
     const poll = async () => {
+      window.clearTimeout(timer);
       try {
         const h = await api.chat(server, since.current);
         if (!alive) return;
         setSource(h.source);
         setFailed(false);
         since.current = h.last;
+        if (h.messages.length) {
+          const confirmed = h.messages.filter((m) => m.kind === 'panel');
+          if (confirmed.length)
+            setPending((p) => p.filter((x) => !confirmed.some((c) => c.name === x.name && c.message === x.message)));
+        }
+        // anything the server never echoed back (e.g. cleaned up differently) goes after a while
+        setPending((p) => (p.some((x) => Date.now() - x.t > 10_000) ? p.filter((x) => Date.now() - x.t <= 10_000) : p));
         if (h.messages.length) {
           setMessages((old) => {
             const byId = new Map(old.map((m) => [`${m.kind}:${m.id}`, m]));
@@ -88,6 +100,7 @@ export default function ChatView() {
       }
       if (alive) timer = window.setTimeout(poll, POLL_MS);
     };
+    pollNow.current = () => void poll();
     void poll();
     return () => {
       alive = false;
@@ -95,11 +108,16 @@ export default function ChatView() {
     };
   }, [server]);
 
+  const shown = useMemo(
+    () => (pending.length ? [...messages, ...pending].sort((a, b) => a.t - b.t) : messages),
+    [messages, pending],
+  );
+
   // follow new messages unless the user scrolled up
   useEffect(() => {
     const el = list.current;
     if (el && stick.current) el.scrollTop = el.scrollHeight;
-  }, [messages]);
+  }, [shown]);
 
   const formatted = useMemo(() => {
     const raw = text.trim();
@@ -112,12 +130,26 @@ export default function ChatView() {
     const raw = text.trim();
     if (!raw || sending) return;
     const message = formatted ? plainFormatted(raw, miniMessage).trim() || raw : raw;
+    const local: ChatMessage = {
+      id: -Date.now(),
+      t: Date.now(),
+      kind: 'panel',
+      uuid: null,
+      name: user?.username ?? '',
+      message,
+      component: formatted,
+    };
+    setPending((p) => [...p, local]);
+    stick.current = true;
+    setText('');
     setSending(true);
     try {
       await api.sendChat(server, message, formatted ?? undefined);
-      setText('');
+      pollNow.current();
       since.current = Math.max(0, since.current - 1);
     } catch (e) {
+      setPending((p) => p.filter((x) => x !== local));
+      setText(raw);
       addToast(httpErrorToHuman(e), 'error');
     } finally {
       setSending(false);
@@ -141,13 +173,16 @@ export default function ChatView() {
             stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
           }}
         >
-          {messages.length === 0 ? (
+          {shown.length === 0 ? (
             <Text size='sm' c='dimmed' className='mcm-chat-empty'>
               {t('chat.empty', {})}
             </Text>
           ) : (
-            messages.map((m) => (
-              <div key={`${m.kind}:${m.id}`} className={`mcm-chat-line ${m.kind === 'panel' ? 'mcm-chat-panel' : ''}`}>
+            shown.map((m) => (
+              <div
+                key={`${m.kind}:${m.id}`}
+                className={`mcm-chat-line ${m.kind === 'panel' ? 'mcm-chat-panel' : ''} ${m.id < 0 ? 'mcm-chat-pending' : ''}`}
+              >
                 <span className='mcm-chat-time'>{formatTime(m.t)}</span>
                 {m.kind === 'panel' ? (
                   <span className='mcm-chat-tag'>[Panel]</span>

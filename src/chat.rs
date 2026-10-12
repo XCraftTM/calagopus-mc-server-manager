@@ -175,8 +175,13 @@ pub async fn send(ctx: &Ctx, name: &str, message: &str, component: Option<&serde
     if ctx.bridge("chat.send", req).await.is_ok() {
         return Ok(());
     }
-    let body = component.clone().unwrap_or_else(|| json!({ "text": message }));
+    let mut body = component.clone().unwrap_or_else(|| json!({ "text": message }));
+    if body.get("color").is_none() {
+        body["color"] = json!("white");
+    }
+    // the first element of a JSON text array is the parent of the rest: keep it empty
     let text = json!([
+        "",
         { "text": "[Panel] ", "color": "aqua" },
         { "text": format!("<{name}> "), "color": "white" },
         body

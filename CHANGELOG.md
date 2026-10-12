@@ -3,6 +3,14 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.2.2] - 2026-10-12
+
+### Fixed
+
+- Panel chat messages showed in aqua in game: the `[Panel]` tag's colour carried over to the message, which is
+  white now.
+- Your own chat messages appear in the Chat tab immediately instead of with the next refresh.
+
 ## [0.2.1] - 2026-10-12
 
 ### Fixed
