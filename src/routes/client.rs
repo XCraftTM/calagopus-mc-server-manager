@@ -438,7 +438,10 @@ async fn chat_history(state: GetState, permissions: GetPermissionManager, server
 
 #[derive(Deserialize)]
 struct ChatPayload {
+    /// Plain text (logs, activity, length limits).
     message: String,
+    /// The formatted version (`&` codes / MiniMessage parsed by the panel).
+    component: Option<serde_json::Value>,
 }
 
 async fn chat_send(
@@ -452,7 +455,7 @@ async fn chat_send(
     permissions.has_server_permission(P_CHAT)?;
     let message = chat::validate(&data.message).map_err(bad)?;
     let ctx = ctx(&state, server).await?;
-    chat::send(&ctx, &user.username, &message).await.map_err(|e| bad(format!("{e:#}")))?;
+    chat::send(&ctx, &user.username, &message, data.component.as_ref()).await.map_err(|e| bad(format!("{e:#}")))?;
     logger.log("server:mcmanager.chat", json!({ "message": message })).await;
     json(json!({}))
 }

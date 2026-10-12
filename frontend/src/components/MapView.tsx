@@ -4,6 +4,7 @@ import { Progress, Text } from '@mantine/core';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router';
+import { z } from 'zod';
 import ActionIcon from '@/elements/buttons/ActionIcon.tsx';
 import Button from '@/elements/buttons/Button.tsx';
 import Badge from '@/elements/data-display/Badge.tsx';
@@ -13,6 +14,7 @@ import Switch from '@/elements/input/Switch.tsx';
 import Group from '@/elements/layout/Group.tsx';
 import SegmentedControl from '@/elements/layout/SegmentedControl.tsx';
 import Stack from '@/elements/layout/Stack.tsx';
+import { useUserSetting } from '@/lib/userSettings.ts';
 import { api, qk } from '../lib/api.ts';
 import { useLangFns } from '../lib/gameData.ts';
 import { useCan, useOverview, usePlayer, usePlayerMutations, usePlayers, useServerUuid } from '../lib/hooks.ts';
@@ -22,6 +24,8 @@ import { PlayerHead } from './Skin.tsx';
 import StatBars from './StatBars.tsx';
 import TeleportForm, { type TeleportTarget } from './TeleportForm.tsx';
 import WorldMap, { type MapMarker } from './WorldMap.tsx';
+
+const BOOL = z.boolean();
 
 /** Selected player: position and vitals, with teleport (target picked on the map or typed in). */
 function PlayerPanel({
@@ -183,7 +187,7 @@ export default function MapView() {
   const { data: players } = usePlayers();
   const { data: overview } = useOverview();
   const [dimension, setDimension] = useState<string | null>(null);
-  const [showOffline, setShowOffline] = useState(false);
+  const [showOffline, setShowOffline] = useUserSetting('dev.xcrafttm.mcmanager::map_show_offline', BOOL, false);
   const [focus, setFocus] = useState<[number, number] | undefined>(undefined);
   const [selected, setSelected] = useState<string | null>(null);
   const [teleporting, setTeleporting] = useState(false);

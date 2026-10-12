@@ -11,7 +11,7 @@ import {
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import { Text, Textarea } from '@mantine/core';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { httpErrorToHuman } from '@/api/axios.ts';
 import sendPowerAction from '@/api/server/sendPowerAction.ts';
 import Button from '@/elements/buttons/Button.tsx';
@@ -26,6 +26,7 @@ import Switch from '@/elements/input/Switch.tsx';
 import Group from '@/elements/layout/Group.tsx';
 import Stack from '@/elements/layout/Stack.tsx';
 import Code from '@/elements/typography/Code.tsx';
+import { useKeyboardShortcut } from '@/plugins/quick-actions/useKeyboardShortcuts.ts';
 import { useServerCan } from '@/plugins/usePermissions.ts';
 import { useToast } from '@/providers/ToastProvider.tsx';
 import McText from '../components/McText.tsx';
@@ -112,13 +113,25 @@ function SettingInput({
             minRows={1}
             maxRows={2}
             maxLength={kind.max}
-            value={value}
-            onChange={(e) => onChange(e.currentTarget.value)}
+            value={setting.key === 'motd' ? value.replace(/§/g, '&') : value}
+            onChange={(e) =>
+              onChange(
+                setting.key === 'motd'
+                  ? // the MOTD keeps legacy codes: typed as &, stored as §
+                    e.currentTarget.value.replace(/&([0-9a-fk-or])/gi, '§$1')
+                  : e.currentTarget.value,
+              )
+            }
           />
           {setting.key === 'motd' && (
-            <div className='mcm-motd-preview'>
-              <McText component={value} scale={2} />
-            </div>
+            <>
+              <div className='mcm-motd-preview'>
+                <McText component={value} scale={2} />
+              </div>
+              <Text size='xs' c='dimmed'>
+                {t('format.hint', {})}
+              </Text>
+            </>
           )}
         </Stack>
       );
@@ -138,6 +151,7 @@ function SettingsForm() {
   const [rules, setRules] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
   const [restart, setRestart] = useState<string[]>([]);
+  const saveRef = useRef<() => Promise<void>>(async () => undefined);
 
   useEffect(() => {
     if (!data) return;
@@ -145,20 +159,23 @@ function SettingsForm() {
     setRules(Object.fromEntries(data.game_rules.map((r) => [r.key, r.value])));
   }, [data]);
 
-  if (isLoading) return <Spinner.Centered />;
-  if (error || !data) return <Alert color='red'>{error ? httpErrorToHuman(error) : t('quick.failed', {})}</Alert>;
-
   const changedProps = Object.fromEntries(
-    data.properties
+    (data?.properties ?? [])
       .filter((p) => props[p.key] !== undefined && props[p.key] !== p.value)
       .map((p) => [p.key, props[p.key]]),
   );
   const changedRules = Object.fromEntries(
-    data.game_rules
+    (data?.game_rules ?? [])
       .filter((r) => rules[r.key] !== undefined && rules[r.key] !== r.value)
       .map((r) => [r.key, rules[r.key]]),
   );
   const dirty = Object.keys(changedProps).length + Object.keys(changedRules).length > 0;
+  // Ctrl+S like the rest of the panel
+  useKeyboardShortcut('s', () => void saveRef.current(), { id: 'general.save', enabled: dirty && !saving });
+
+  if (isLoading) return <Spinner.Centered />;
+  if (error || !data) return <Alert color='red'>{error ? httpErrorToHuman(error) : t('quick.failed', {})}</Alert>;
+
   const label = (k: string) => {
     const known = t(`quick.labels.${k.replace(/[^a-z0-9]/gi, '_')}` as 'quick.labels.motd', {});
     return known.startsWith('quick.labels.') ? k : known;
@@ -185,6 +202,8 @@ function SettingsForm() {
       setSaving(false);
     }
   };
+
+  saveRef.current = save;
 
   return (
     <Stack>
@@ -249,11 +268,16 @@ function SettingsForm() {
           )}
         </TitleCard>
       </div>
-      <Group justify='space-between'>
-        <Text size='xs' c='dimmed'>
-          {data.running ? t('quick.runningHelp', {}) : t('quick.stoppedHelp', {})}
-        </Text>
+      <Stack gap={6}>
         <Group gap='xs'>
+          <Button
+            leftSection={<FontAwesomeIcon icon={faFloppyDisk} />}
+            disabled={!dirty}
+            loading={saving}
+            onClick={() => void save()}
+          >
+            {t('common.save', {})}
+          </Button>
           <Button
             variant='default'
             disabled={!dirty || saving}
@@ -264,16 +288,11 @@ function SettingsForm() {
           >
             {t('common.reset', {})}
           </Button>
-          <Button
-            leftSection={<FontAwesomeIcon icon={faFloppyDisk} />}
-            disabled={!dirty}
-            loading={saving}
-            onClick={() => void save()}
-          >
-            {t('common.save', {})}
-          </Button>
         </Group>
-      </Group>
+        <Text size='xs' c='dimmed'>
+          {data.running ? t('quick.runningHelp', {}) : t('quick.stoppedHelp', {})}
+        </Text>
+      </Stack>
     </Stack>
   );
 }

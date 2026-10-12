@@ -23,6 +23,7 @@ import McText from '../../components/McText.tsx';
 import { api, qk } from '../../lib/api.ts';
 import { useLangFns } from '../../lib/gameData.ts';
 import { formatDuration, useServerUuid } from '../../lib/hooks.ts';
+import { formatDateTime } from '../../lib/locale.ts';
 import type { HistoryEvent } from '../../lib/types.ts';
 import { useExtTranslations } from '../../translations.ts';
 
@@ -153,7 +154,7 @@ export default function HistoryTab({ uuid }: { uuid: string }) {
               >
                 <Text size='sm'>{describe(e)}</Text>
                 <Text size='xs' c='dimmed'>
-                  {new Date(e.t).toLocaleString()}
+                  {formatDateTime(e.t)}
                   {e.ip ? ` · ${String(e.ip)}` : ''}
                 </Text>
               </Timeline.Item>

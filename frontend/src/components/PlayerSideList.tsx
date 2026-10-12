@@ -1,44 +1,32 @@
-import { faMagnifyingGlass } from '@fortawesome/free-solid-svg-icons';
-import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import { Text } from '@mantine/core';
-import { useMemo, useState } from 'react';
+import type { ReactNode } from 'react';
 import { useNavigate, useSearchParams } from 'react-router';
-import TextInput from '@/elements/input/TextInput.tsx';
-import { relativeTime, usePlayers, useServerUuid } from '../lib/hooks.ts';
+import { relativeTime, useServerUuid } from '../lib/hooks.ts';
+import type { PlayerSummary } from '../lib/types.ts';
 import { useExtTranslations } from '../translations.ts';
 import { PlayerHead } from './Skin.tsx';
 
 /** Compact player list docked next to a player's page on wide screens (switches player, keeps the tab). */
-export default function PlayerSideList({ current }: { current: string }) {
+export default function PlayerSideList({
+  current,
+  players,
+  children,
+}: {
+  current: string;
+  /** already filtered and sorted (the page's search box, filter and sort) */
+  players: PlayerSummary[];
+  /** the filter/sort controls */
+  children?: ReactNode;
+}) {
   const { t } = useExtTranslations();
   const server = useServerUuid();
   const navigate = useNavigate();
   const [params] = useSearchParams();
-  const { data } = usePlayers();
-  const [search, setSearch] = useState('');
-
-  const players = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return (data?.players ?? [])
-      .filter((p) => !q || p.name?.toLowerCase().includes(q) || p.uuid.includes(q))
-      .sort(
-        (a, b) =>
-          Number(b.online) - Number(a.online) ||
-          (b.last_seen ?? 0) - (a.last_seen ?? 0) ||
-          (a.name ?? '').localeCompare(b.name ?? ''),
-      );
-  }, [data, search]);
 
   const tab = params.get('tab');
   return (
     <aside className='mcm-player-aside'>
-      <TextInput
-        size='xs'
-        leftSection={<FontAwesomeIcon icon={faMagnifyingGlass} size='xs' />}
-        placeholder={t('common.search', {})}
-        value={search}
-        onChange={(e) => setSearch(e.currentTarget.value)}
-      />
+      {children}
       <div className='mcm-player-aside-list'>
         {players.map((p) => (
           <button
@@ -59,7 +47,7 @@ export default function PlayerSideList({ current }: { current: string }) {
                 {p.name ?? p.uuid.slice(0, 8)}
               </Text>
               <Text size='xs' c='dimmed' truncate>
-                {p.online ? t('players.online', {}) : relativeTime(p.last_seen)}
+                {p.online ? t('players.online', {}) : relativeTime(p.last_played ?? p.last_seen)}
               </Text>
             </span>
           </button>

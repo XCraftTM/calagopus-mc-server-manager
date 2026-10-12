@@ -74,6 +74,26 @@
   display: flex;
   justify-content: center;
   overflow-x: auto;
+  container-type: inline-size;
+}
+/* bigger inventories where the card has room for them (capped well below the full width) */
+@container (min-width: 560px) {
+  .mcm-inventory,
+  .mcm-inventory-card > .mcm-grid {
+    zoom: 1.25;
+  }
+}
+@container (min-width: 700px) {
+  .mcm-inventory,
+  .mcm-inventory-card > .mcm-grid {
+    zoom: 1.4;
+  }
+}
+@container (min-width: 860px) {
+  .mcm-inventory,
+  .mcm-inventory-card > .mcm-grid {
+    zoom: 1.6;
+  }
 }
 .mcm-slot-row {
   display: flex;
@@ -885,5 +905,22 @@
 @media (min-width: 701px) {
   .mcm-map-wrap:has(.mcm-map-panel-open) .mcm-map-controls {
     right: 344px;
+  }
+}
+
+/* formatted text inputs */
+.mcm-formatted-preview {
+  margin-top: 6px;
+  padding: 6px 8px;
+  border-radius: var(--mantine-radius-sm);
+  background: #1b1b1b;
+  line-height: 0;
+  overflow-x: auto;
+}
+
+/* only below the width where the player list is docked */
+@media (min-width: 1200px) {
+  .mcm-only-narrow {
+    display: none !important;
   }
 }

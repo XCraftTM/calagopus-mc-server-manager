@@ -184,7 +184,7 @@ export default function InventoryTab({ detail }: { detail: PlayerDetail }) {
   return (
     <Stack>
       {editable && (
-        <Group justify='flex-end' gap='xs'>
+        <Group justify='flex-start' gap='xs'>
           <Button
             variant='light'
             leftSection={<FontAwesomeIcon icon={faGift} />}
@@ -196,7 +196,7 @@ export default function InventoryTab({ detail }: { detail: PlayerDetail }) {
           >
             {t('inventory.give', {})}
           </Button>
-          <Menu position='bottom-end'>
+          <Menu position='bottom-start'>
             <Menu.Target>
               <Button
                 variant='default'

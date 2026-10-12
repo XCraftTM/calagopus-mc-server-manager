@@ -464,10 +464,14 @@ export function wornElements(
 
   if (worn.head) {
     const isHead = worn.head.special === 'head' || worn.head.special === 'player_head';
-    // skulls sit just around the head, blocks are drawn at 10/16 of a block around it
+    // skulls sit just around the head, the dragon head is bigger, blocks are 10/16 of a block around it
     addItem(
       worn.head,
-      isHead ? chain(T(8, 20, 8), S(1.1875), T(-8, -4, -8)) : chain(T(8, 20, 8), S(0.625), T(-8, -8, -8)),
+      isHead
+        ? chain(T(8, 20, 8), S(1.1875), T(-8, -4, -8))
+        : worn.head.special === 'dragon_head'
+          ? chain(T(8, 21, 8), S(0.75), T(-8, -8, -8))
+          : chain(T(8, 20, 8), S(0.625), T(-8, -8, -8)),
       worn.itemGlint.head,
     );
   }

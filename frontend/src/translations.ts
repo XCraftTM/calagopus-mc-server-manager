@@ -95,6 +95,7 @@ const translations = defineTranslations({
       health: 'Health',
       food: 'Hunger',
       saturation: 'Saturation',
+      saturationHelp: 'At most the hunger level, like in the game.',
       armor: 'Armor',
       air: 'Air',
       experience: 'Experience',
@@ -258,6 +259,7 @@ const translations = defineTranslations({
       count: 'Count',
       name: 'Name',
       lore: 'Lore',
+      loreHelp: 'One line per row.',
       loreLine: 'Lore line',
       addLine: 'Add line',
       color: 'Color',
@@ -413,6 +415,11 @@ const translations = defineTranslations({
       removeTitle: 'Remove texture pack',
       removeText: 'Remove {name}?',
       failed: 'Could not load texture packs.',
+    },
+    format: {
+      hint: 'Colours with & codes: &a green, &c red, &l bold, &o italic, &r reset, &#FF8800 any colour.',
+      hintMiniMessage:
+        'Colours with & codes (&a, &l, &#FF8800) or MiniMessage: <red>red</red>, <bold>, <#FF8800>, <gradient:gold:red>…</gradient>, <rainbow>.',
     },
     chat: {
       fromLog:

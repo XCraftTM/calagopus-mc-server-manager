@@ -6,6 +6,7 @@ import { useToast } from '@/providers/ToastProvider.tsx';
 import { useServerStore } from '@/stores/server.ts';
 import { useExtTranslations } from '../translations.ts';
 import { api, qk } from './api.ts';
+import { panelLocale } from './locale.ts';
 import type { InventoryOp, PlayerAction, PlayerPatch } from './types.ts';
 
 export const PERMS = {
@@ -124,7 +125,7 @@ export function relativeTime(ms: number | null | undefined, locale?: string) {
   if (!ms) return '—';
   const diff = (ms - Date.now()) / 1000;
   const abs = Math.abs(diff);
-  const rtf = new Intl.RelativeTimeFormat(locale, { numeric: 'auto' });
+  const rtf = new Intl.RelativeTimeFormat(locale ?? panelLocale(), { numeric: 'auto' });
   if (abs < 60) return rtf.format(Math.round(diff), 'second');
   if (abs < 3600) return rtf.format(Math.round(diff / 60), 'minute');
   if (abs < 86400) return rtf.format(Math.round(diff / 3600), 'hour');

@@ -17,6 +17,7 @@ import type {
   QuickSettings,
   ResolvedModel,
   Stats,
+  TextComponentObject,
   TexturePack,
   TexturePackLimits,
   TexturePackList,
@@ -103,7 +104,8 @@ export const api = {
     (await axiosInstance.post<PregenStatus>(`${base(server)}/map/pregenerate`)).data,
   chat: async (server: string, since: number) =>
     (await axiosInstance.get<ChatHistory>(`${base(server)}/chat`, { params: { since } })).data,
-  sendChat: async (server: string, message: string) => axiosInstance.post(`${base(server)}/chat`, { message }),
+  sendChat: async (server: string, message: string, component?: TextComponentObject) =>
+    axiosInstance.post(`${base(server)}/chat`, { message, component }),
   quickSettings: async (server: string) =>
     (await axiosInstance.get<QuickSettings>(`${base(server)}/quick-settings`)).data,
   saveQuickSettings: async (

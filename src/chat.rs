@@ -124,14 +124,59 @@ pub fn validate(message: &str) -> anyhow::Result<String> {
     Ok(cleaned)
 }
 
-pub async fn send(ctx: &Ctx, name: &str, message: &str) -> anyhow::Result<()> {
+/// Keeps only styled text from a component the browser built from `&` codes / MiniMessage
+/// (no click or hover events, fonts, selectors, …), and bounds its size.
+pub fn sanitize_component(v: &serde_json::Value, depth: usize) -> Option<serde_json::Value> {
+    use serde_json::Value;
+    if depth > 6 {
+        return None;
+    }
+    match v {
+        Value::String(s) => Some(Value::String(s.chars().filter(|c| !c.is_control()).take(512).collect())),
+        Value::Array(a) => Some(Value::Array(a.iter().take(256).filter_map(|e| sanitize_component(e, depth + 1)).collect())),
+        Value::Object(o) => {
+            let mut out = serde_json::Map::new();
+            if let Some(Value::String(t)) = o.get("text") {
+                out.insert("text".into(), Value::String(t.chars().filter(|c| !c.is_control()).take(512).collect()));
+            } else {
+                out.insert("text".into(), Value::String(String::new()));
+            }
+            if let Some(Value::String(c)) = o.get("color") {
+                let ok = (c.len() == 7 && c.starts_with('#') && c[1..].chars().all(|h| h.is_ascii_hexdigit()))
+                    || (c.len() <= 16 && c.chars().all(|ch| ch.is_ascii_lowercase() || ch == '_'));
+                if ok {
+                    out.insert("color".into(), Value::String(c.clone()));
+                }
+            }
+            for flag in ["bold", "italic", "underlined", "strikethrough", "obfuscated"] {
+                if let Some(Value::Bool(b)) = o.get(flag) {
+                    out.insert(flag.into(), Value::Bool(*b));
+                }
+            }
+            if let Some(extra) = o.get("extra").and_then(|e| sanitize_component(e, depth + 1)) {
+                out.insert("extra".into(), extra);
+            }
+            Some(Value::Object(out))
+        }
+        _ => None,
+    }
+}
+
+pub async fn send(ctx: &Ctx, name: &str, message: &str, component: Option<&serde_json::Value>) -> anyhow::Result<()> {
     let message = validate(message)?;
-    if ctx.bridge("chat.send", json!({ "name": name, "message": message })).await.is_ok() {
+    let component = component.and_then(|c| sanitize_component(c, 0)).filter(|c| c.to_string().len() <= 16 * 1024);
+    let mut req = json!({ "name": name, "message": message });
+    if let Some(c) = &component {
+        req["component"] = c.clone();
+    }
+    if ctx.bridge("chat.send", req).await.is_ok() {
         return Ok(());
     }
+    let body = component.unwrap_or_else(|| json!({ "text": message }));
     let text = json!([
         { "text": "[Panel] ", "color": "aqua" },
-        { "text": format!("<{name}> {message}"), "color": "white" }
+        { "text": format!("<{name}> "), "color": "white" },
+        body
     ]);
     ctx.console(vec![format!("tellraw @a {text}")]).await?;
     let mut sent = SENT.lock();
@@ -148,6 +193,30 @@ pub async fn send(ctx: &Ctx, name: &str, message: &str) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn components_are_sanitized() {
+        let c = serde_json::json!({
+            "text": "",
+            "extra": [
+                { "text": "hi", "color": "red", "bold": true, "clickEvent": { "action": "run_command", "value": "/op x" } },
+                { "text": "x", "color": "#12ab3F", "hoverEvent": {} , "font": "uniform" },
+                { "selector": "@a" }
+            ]
+        });
+        let s = sanitize_component(&c, 0).unwrap();
+        assert_eq!(
+            s,
+            serde_json::json!({
+                "text": "",
+                "extra": [
+                    { "text": "hi", "color": "red", "bold": true },
+                    { "text": "x", "color": "#12ab3F" },
+                    { "text": "" }
+                ]
+            })
+        );
+    }
 
     #[test]
     fn chat_lines() {

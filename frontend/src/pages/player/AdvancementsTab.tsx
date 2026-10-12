@@ -15,6 +15,7 @@ import McText, { optimalWrap, textWidth, useBitmapFont } from '../../components/
 import { api, assetUrl, qk } from '../../lib/api.ts';
 import { useGameLang } from '../../lib/gameData.ts';
 import { useServerUuid } from '../../lib/hooks.ts';
+import { formatDateTime } from '../../lib/locale.ts';
 import { flatten, plainText } from '../../lib/text.ts';
 import { loadAsset, makeCanvas } from '../../lib/textures.ts';
 import type { AdvancementDef, AdvancementProgress } from '../../lib/types.ts';
@@ -43,7 +44,7 @@ interface Node {
 function parseMcDate(value: string) {
   const m = value.match(/^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2}) ([+-]\d{2})(\d{2})$/);
   const d = m ? new Date(`${m[1]}T${m[2]}${m[3]}:${m[4]}`) : new Date(value);
-  return Number.isNaN(d.getTime()) ? value : d.toLocaleString();
+  return Number.isNaN(d.getTime()) ? value : formatDateTime(d);
 }
 
 const tabOf = (id: string) => id.split(':')[1]?.split('/')[0] ?? id;

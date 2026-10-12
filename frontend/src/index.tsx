@@ -12,18 +12,12 @@ import { getExtTranslations } from './translations.ts';
 
 // pages are split into their own chunks; the panel renders routes inside <Suspense>
 const LazyPlayers = lazy(() => import('./pages/PlayersPage.tsx'));
-const LazyPlayer = lazy(() => import('./pages/player/PlayerPage.tsx'));
 const LazySettings = lazy(() => import('./pages/QuickSettingsPage.tsx'));
 const LazyPacks = lazy(() => import('./pages/TexturePacksPage.tsx'));
 // every server page waits for the viewer's texture pack version (it is part of all asset URLs)
 const PlayersPage = () => (
   <PackGate>
     <LazyPlayers />
-  </PackGate>
-);
-const PlayerPage = () => (
-  <PackGate>
-    <LazyPlayer />
   </PackGate>
 );
 const QuickSettingsPage = () => (
@@ -61,7 +55,7 @@ class DevXcrafttmMcmanagerExtension extends Extension {
         .addServerRoute({
           name: undefined,
           path: '/minecraft/players/:player',
-          element: PlayerPage,
+          element: PlayersPage,
           permission: PERMS.read,
         })
         .addServerRoute({

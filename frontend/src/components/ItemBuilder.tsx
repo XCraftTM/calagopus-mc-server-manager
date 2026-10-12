@@ -2,7 +2,7 @@ import { faPlus, faTrash } from '@fortawesome/free-solid-svg-icons';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import { ColorInput, Text } from '@mantine/core';
 import { useQuery } from '@tanstack/react-query';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import ActionIcon from '@/elements/buttons/ActionIcon.tsx';
 import Button from '@/elements/buttons/Button.tsx';
 import Autocomplete from '@/elements/input/Autocomplete.tsx';
@@ -15,61 +15,19 @@ import Group from '@/elements/layout/Group.tsx';
 import SegmentedControl from '@/elements/layout/SegmentedControl.tsx';
 import Stack from '@/elements/layout/Stack.tsx';
 import Tabs from '@/elements/layout/Tabs.tsx';
-import { Modal, ModalFooter } from '@/elements/modals/Modal.tsx';
+import { Modal } from '@/elements/modals/Modal.tsx';
+import { useKeyboardShortcut } from '@/plugins/quick-actions/useKeyboardShortcuts.ts';
 import { useServerStore } from '@/stores/server.ts';
 import { api, qk } from '../lib/api.ts';
+import { isSimpleComponent, parseFormatted, toLegacyCodes } from '../lib/format.ts';
 import { defaultMaxDamage, idPath, itemName, useGameLang } from '../lib/gameData.ts';
-import { NAMED_COLORS } from '../lib/text.ts';
-import type { EffectInstance, Enchant, ItemSpec, ItemView, TextComponent, TextComponentObject } from '../lib/types.ts';
+import type { EffectInstance, Enchant, ItemSpec, ItemView } from '../lib/types.ts';
 import { useExtTranslations } from '../translations.ts';
+import FormattedInput, { useMiniMessage } from './FormattedInput.tsx';
+import FormFooter from './FormFooter.tsx';
 import ItemIcon from './ItemIcon.tsx';
 import { tooltipLines } from './ItemTooltip.tsx';
 import McText from './McText.tsx';
-
-interface StyledLine {
-  text: string;
-  color: string;
-  bold: boolean;
-  italic: boolean;
-  underlined: boolean;
-  strikethrough: boolean;
-}
-
-const EMPTY_LINE: StyledLine = {
-  text: '',
-  color: '',
-  bold: false,
-  italic: false,
-  underlined: false,
-  strikethrough: false,
-};
-
-/** Simple single-segment components are editable in the form; anything else stays as raw JSON. */
-function toLine(c: TextComponent | null | undefined): StyledLine | null {
-  if (c === null || c === undefined) return null;
-  if (typeof c === 'string') return { ...EMPTY_LINE, text: c };
-  if (Array.isArray(c)) return null;
-  const o = c as TextComponentObject;
-  if (o.extra?.length || o.translate || typeof o.text !== 'string') return null;
-  return {
-    text: o.text,
-    color: typeof o.color === 'string' ? o.color : '',
-    bold: !!o.bold,
-    italic: !!o.italic,
-    underlined: !!o.underlined,
-    strikethrough: !!o.strikethrough,
-  };
-}
-
-function fromLine(l: StyledLine, defaultItalic: boolean): TextComponentObject {
-  const c: TextComponentObject = { text: l.text };
-  if (l.color) c.color = l.color;
-  if (l.bold) c.bold = true;
-  if (l.italic !== defaultItalic) c.italic = l.italic;
-  if (l.underlined) c.underlined = true;
-  if (l.strikethrough) c.strikethrough = true;
-  return c;
-}
 
 export function specFromView(v: ItemView): ItemSpec {
   return {
@@ -131,74 +89,6 @@ function langList(lang: Record<string, string> | null, prefix: string) {
     .sort((a, b) => a.label.localeCompare(b.label));
 }
 
-const COLOR_OPTIONS = Object.keys(NAMED_COLORS);
-
-function LineEditor({
-  value,
-  onChange,
-  onRemove,
-  placeholder,
-}: {
-  value: StyledLine;
-  onChange: (l: StyledLine) => void;
-  onRemove?: () => void;
-  placeholder: string;
-}) {
-  const { t } = useExtTranslations();
-  const flags: (keyof StyledLine)[] = ['bold', 'italic', 'underlined', 'strikethrough'];
-  return (
-    <Group gap='xs' wrap='nowrap' align='flex-end'>
-      <TextInput
-        className='flex-1'
-        placeholder={placeholder}
-        value={value.text}
-        onChange={(e) => onChange({ ...value, text: e.currentTarget.value })}
-      />
-      <Select
-        className='w-36'
-        placeholder={t('builder.color', {})}
-        data={COLOR_OPTIONS.map((c) => ({ value: c, label: c.replace(/_/g, ' ') }))}
-        value={COLOR_OPTIONS.includes(value.color) ? value.color : null}
-        onChange={(c) => onChange({ ...value, color: c ?? '' })}
-        clearable
-      />
-      <ColorInput
-        className='w-32'
-        placeholder='#RRGGBB'
-        value={value.color.startsWith('#') ? value.color : ''}
-        onChange={(c) => onChange({ ...value, color: c })}
-      />
-      <Group gap={2} wrap='nowrap'>
-        {flags.map((f) => (
-          <ActionIcon
-            key={f}
-            size='lg'
-            variant={value[f] ? 'filled' : 'default'}
-            aria-pressed={!!value[f]}
-            title={t(`builder.format.${f as 'bold' | 'italic' | 'underlined' | 'strikethrough'}`, {})}
-            onClick={() => onChange({ ...value, [f]: !value[f] })}
-          >
-            <span
-              style={{
-                fontWeight: f === 'bold' ? 700 : 400,
-                fontStyle: f === 'italic' ? 'italic' : undefined,
-                textDecoration: f === 'underlined' ? 'underline' : f === 'strikethrough' ? 'line-through' : undefined,
-              }}
-            >
-              {f[0].toUpperCase()}
-            </span>
-          </ActionIcon>
-        ))}
-      </Group>
-      {onRemove && (
-        <ActionIcon color='red' variant='subtle' onClick={onRemove}>
-          <FontAwesomeIcon icon={faTrash} />
-        </ActionIcon>
-      )}
-    </Group>
-  );
-}
-
 interface Props {
   opened: boolean;
   initial: ItemView | null;
@@ -211,8 +101,10 @@ export default function ItemBuilder({ opened, initial, onClose, onSave }: Props)
   const server = useServerStore((s) => s.server.uuid);
   const lang = useGameLang();
   const [spec, setSpec] = useState<ItemSpec>({ id: 'minecraft:stone', count: 1 });
-  const [nameLine, setNameLine] = useState<StyledLine | null>(null);
-  const [loreLines, setLoreLines] = useState<StyledLine[] | null>(null);
+  // `&` codes / MiniMessage; null when the existing text is more than styled text (kept as is)
+  const [nameText, setNameText] = useState<string | null>(null);
+  const [loreText, setLoreText] = useState<string | null>(null);
+  const miniMessage = useMiniMessage();
   const [raw, setRaw] = useState('');
   const [mode, setMode] = useState<string>('basic');
   const [saving, setSaving] = useState(false);
@@ -223,9 +115,9 @@ export default function ItemBuilder({ opened, initial, onClose, onSave }: Props)
     const s: ItemSpec = initial ? specFromView(initial) : { id: 'minecraft:stone', count: 1 };
     setSpec(s);
     setQuery(s.id);
-    setNameLine(initial?.name ? toLine(initial.name) : { ...EMPTY_LINE });
-    const lore = (initial?.lore ?? []).map(toLine);
-    setLoreLines(lore.every(Boolean) ? (lore as StyledLine[]) : null);
+    setNameText(!initial?.name ? '' : isSimpleComponent(initial.name) ? toLegacyCodes(initial.name) : null);
+    const lore = initial?.lore ?? [];
+    setLoreText(lore.every(isSimpleComponent) ? lore.map((l) => toLegacyCodes(l)).join('\n') : null);
     setRaw(initial?.raw ?? '');
     setMode('basic');
   }, [opened, initial]);
@@ -269,10 +161,16 @@ export default function ItemBuilder({ opened, initial, onClose, onSave }: Props)
   const finalSpec: ItemSpec = useMemo(() => {
     if (mode === 'raw' && raw.trim()) return { id: spec.id, count: spec.count, raw: raw.trim() };
     const out: ItemSpec = { ...spec, raw: null };
-    if (nameLine) out.name = nameLine.text ? fromLine(nameLine, true) : null;
-    if (loreLines) out.lore = loreLines.filter((l) => l.text).map((l) => fromLine(l, true));
+    // custom names and lore are italic in the game unless told otherwise
+    const parse = (text: string) => parseFormatted(text, { miniMessage, base: { italic: false } });
+    if (nameText !== null) out.name = nameText.trim() ? parse(nameText) : null;
+    if (loreText !== null)
+      out.lore = loreText
+        .split('\n')
+        .filter((l) => l.trim())
+        .map(parse);
     return out;
-  }, [spec, nameLine, loreLines, raw, mode]);
+  }, [spec, nameText, loreText, raw, mode, miniMessage]);
 
   const preview = useMemo(() => viewFromSpec(finalSpec), [finalSpec]);
   const tooltip = useMemo(() => {
@@ -301,6 +199,10 @@ export default function ItemBuilder({ opened, initial, onClose, onSave }: Props)
       setSaving(false);
     }
   };
+  const saveRef = useRef(save);
+  saveRef.current = save;
+  // Ctrl+S like the rest of the panel
+  useKeyboardShortcut('s', () => void saveRef.current(), { id: 'general.save', enabled: opened && !saving });
 
   return (
     <Modal
@@ -354,52 +256,35 @@ export default function ItemBuilder({ opened, initial, onClose, onSave }: Props)
                   onChange={(v) => setSpec({ ...spec, count: Number(v) || 1 })}
                 />
               </Group>
-              <div>
-                <Text size='sm' fw={500} mb={4}>
-                  {t('builder.name', {})}
+              {nameText !== null ? (
+                <FormattedInput
+                  label={t('builder.name', {})}
+                  placeholder={itemName(lang, spec.id)}
+                  value={nameText}
+                  onChange={setNameText}
+                  maxLength={256}
+                />
+              ) : (
+                <Text size='sm' c='dimmed'>
+                  {`${t('builder.name', {})}: ${t('builder.complexText', {})}`}
                 </Text>
-                {nameLine ? (
-                  <LineEditor value={nameLine} onChange={setNameLine} placeholder={itemName(lang, spec.id)} />
-                ) : (
-                  <Text size='sm' c='dimmed'>
-                    {t('builder.complexText', {})}
-                  </Text>
-                )}
-              </div>
-              <div>
-                <Group justify='space-between' mb={4}>
-                  <Text size='sm' fw={500}>
-                    {t('builder.lore', {})}
-                  </Text>
-                  {loreLines && (
-                    <Button
-                      size='compact-xs'
-                      variant='subtle'
-                      leftSection={<FontAwesomeIcon icon={faPlus} />}
-                      onClick={() => setLoreLines([...loreLines, { ...EMPTY_LINE }])}
-                    >
-                      {t('builder.addLine', {})}
-                    </Button>
-                  )}
-                </Group>
-                {loreLines ? (
-                  <Stack gap='xs'>
-                    {loreLines.map((l, i) => (
-                      <LineEditor
-                        key={i}
-                        value={l}
-                        placeholder={t('builder.loreLine', {})}
-                        onChange={(n) => setLoreLines(loreLines.map((x, j) => (j === i ? n : x)))}
-                        onRemove={() => setLoreLines(loreLines.filter((_, j) => j !== i))}
-                      />
-                    ))}
-                  </Stack>
-                ) : (
-                  <Text size='sm' c='dimmed'>
-                    {t('builder.complexText', {})}
-                  </Text>
-                )}
-              </div>
+              )}
+              {loreText !== null ? (
+                <FormattedInput
+                  label={t('builder.lore', {})}
+                  description={t('builder.loreHelp', {})}
+                  placeholder={t('builder.loreLine', {})}
+                  value={loreText}
+                  onChange={setLoreText}
+                  multiline
+                  previewColor='dark_purple'
+                  maxLength={4000}
+                />
+              ) : (
+                <Text size='sm' c='dimmed'>
+                  {`${t('builder.lore', {})}: ${t('builder.complexText', {})}`}
+                </Text>
+              )}
             </Stack>
           </Tabs.Panel>
 
@@ -648,14 +533,14 @@ export default function ItemBuilder({ opened, initial, onClose, onSave }: Props)
           </Tabs.Panel>
         </Tabs>
       </div>
-      <ModalFooter>
-        <Button variant='default' onClick={onClose}>
-          {t('common.cancel', {})}
-        </Button>
+      <FormFooter>
         <Button loading={saving} onClick={save} disabled={!finalSpec.id}>
           {t('common.save', {})}
         </Button>
-      </ModalFooter>
+        <Button variant='default' onClick={onClose}>
+          {t('common.cancel', {})}
+        </Button>
+      </FormFooter>
     </Modal>
   );
 }

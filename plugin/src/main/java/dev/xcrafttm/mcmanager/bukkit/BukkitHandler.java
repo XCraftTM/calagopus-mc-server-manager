@@ -551,10 +551,18 @@ final class BukkitHandler implements BridgeServer.Handler {
         tag.addProperty("text", "[Panel] ");
         tag.addProperty("color", "aqua");
         text.add(tag);
-        JsonObject body = new JsonObject();
-        body.addProperty("text", "<" + name + "> " + message);
-        body.addProperty("color", "white");
-        text.add(body);
+        JsonObject who = new JsonObject();
+        who.addProperty("text", "<" + name + "> ");
+        who.addProperty("color", "white");
+        text.add(who);
+        // formatted by the panel (& codes / MiniMessage, already reduced to styled text), else plain
+        if (req.has("component") && req.get("component").isJsonObject()) {
+            text.add(req.get("component"));
+        } else {
+            JsonObject body = new JsonObject();
+            body.addProperty("text", message);
+            text.add(body);
+        }
         // nobody online: "No player was found" would be the only effect
         Sync.global(plugin, () -> Bukkit.getOnlinePlayers().isEmpty() || Bukkit.dispatchCommand(Bukkit.getConsoleSender(), "tellraw @a " + text));
         plugin.getLogger().info("[Panel] <" + name + "> " + message);

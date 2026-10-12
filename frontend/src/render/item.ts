@@ -3,7 +3,7 @@ import { getModel, idPath } from '../lib/gameData.ts';
 import { hasHat, loadAsset, loadImage, makeCanvas, tintCanvas } from '../lib/textures.ts';
 import type { BlockElement, ItemView, ResolvedModel } from '../lib/types.ts';
 import { entityBox, renderBlock } from './block.ts';
-import { bedElements, chestElements, potElements, shieldElements } from './special.ts';
+import { bedElements, chestElements, dragonHeadElements, potElements, shieldElements } from './special.ts';
 
 export const EFFECT_COLORS: Record<string, number> = {
   speed: 0x33ebff,
@@ -166,6 +166,7 @@ async function texturesFor(server: string, elements: BlockElement[]) {
 
 const BLOCK_GUI = { rotation: [30, 225, 0], translation: [0, 0, 0], scale: [0.625, 0.625, 0.625] };
 const HEAD_GUI = { rotation: [30, 225, 0], translation: [0, 3, 0], scale: [1, 1, 1] };
+const DRAGON_GUI = { rotation: [30, 225, 0], translation: [-2, 0, 0], scale: [0.55, 0.55, 0.55] };
 const SHIELD_GUI = { rotation: [15, -25, -5], translation: [2, 3, 0], scale: [0.65, 0.65, 0.65] };
 const CHEST_GUI = { rotation: [30, 45, 0], translation: [0, 0, 0], scale: [0.625, 0.625, 0.625] };
 const POT_GUI = { rotation: [30, 45, 0], translation: [0, 0, 0], scale: [0.6, 0.6, 0.6] };
@@ -175,7 +176,12 @@ function specialElements(
   model: ResolvedModel,
   item: IconInput,
   server: string,
-): { elements: BlockElement[]; gui: { rotation?: number[]; translation?: number[]; scale?: number[] } } | null {
+): {
+  elements: BlockElement[];
+  gui: { rotation?: number[]; translation?: number[]; scale?: number[] };
+  /** a more specific kind than the model's (dragon heads among heads) */
+  kind?: string;
+} | null {
   const tex = model.special_texture;
   switch (model.special) {
     case 'shulker_box': {
@@ -208,6 +214,9 @@ function specialElements(
     }
     case 'head':
     case 'player_head': {
+      // the dragon head is its own model (its item model's particle texture is soul sand)
+      if (tex?.includes('/enderdragon/'))
+        return { elements: dragonHeadElements(tex), gui: DRAGON_GUI, kind: 'dragon_head' };
       const texture =
         model.special === 'player_head' && (item.profile_texture || item.profile_name)
           ? skinUrl(server, '00000000-0000-0000-0000-000000000000', item.profile_name, item.profile_texture)
@@ -242,7 +251,13 @@ export async function itemGeometry(server: string, item: IconInput): Promise<Ite
     const special = specialElements(model, item, server);
     if (!special) return null;
     const textures = await texturesFor(server, special.elements);
-    return { kind: 'special', special: model.special, elements: special.elements, textures, tint: () => null };
+    return {
+      kind: 'special',
+      special: special.kind ?? model.special,
+      elements: special.elements,
+      textures,
+      tint: () => null,
+    };
   }
   if (model.kind === 'block') {
     const textures = await texturesFor(server, model.elements);

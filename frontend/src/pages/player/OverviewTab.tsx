@@ -11,6 +11,7 @@ import Switch from '@/elements/input/Switch.tsx';
 import Group from '@/elements/layout/Group.tsx';
 import Stack from '@/elements/layout/Stack.tsx';
 import Tooltip from '@/elements/overlays/Tooltip.tsx';
+import { useKeyboardShortcut } from '@/plugins/quick-actions/useKeyboardShortcuts.ts';
 import { useServerStore } from '@/stores/server.ts';
 import { viewFromSpec } from '../../components/ItemBuilder.tsx';
 import ItemIcon from '../../components/ItemIcon.tsx';
@@ -19,6 +20,7 @@ import StatBars from '../../components/StatBars.tsx';
 import { assetUrl } from '../../lib/api.ts';
 import { idPath, roman, useLangFns } from '../../lib/gameData.ts';
 import { relativeTime, useCan, usePlayerMutations } from '../../lib/hooks.ts';
+import { formatDateTime } from '../../lib/locale.ts';
 import type { EffectInstance, GameMode, PlayerDetail, PlayerPatch } from '../../lib/types.ts';
 import { useExtTranslations } from '../../translations.ts';
 import PlayerActions from './PlayerActions.tsx';
@@ -225,6 +227,36 @@ export default function OverviewTab({ detail }: { detail: PlayerDetail }) {
   useEffect(() => setFly(view.abilities.fly_speed), [view.abilities.fly_speed]);
 
   const changed = (Object.keys(form) as (keyof typeof form)[]).filter((k) => form[k] !== view[k]);
+  const latest = useRef(view);
+  latest.current = view;
+  const applyVitals = () => {
+    const sent = { ...form };
+    const keys = [...changed];
+    return m
+      .update(Object.fromEntries(keys.map((k) => [k, sent[k]])) as PlayerPatch)
+      .then(() => {
+        // applied: follow the live values again (the game keeps changing hunger and saturation, and
+        // caps saturation at the hunger level), instead of holding on to what was typed
+        setForm((f) => {
+          const next = { ...f };
+          for (const k of keys) {
+            if (f[k] !== sent[k]) continue;
+            // field and baseline both on the latest live value, so the next refresh replaces them
+            next[k] = latest.current[k];
+            shown.current[k] = latest.current[k];
+          }
+          return next;
+        });
+      })
+      .catch(() => undefined);
+  };
+  const applyRef = useRef(applyVitals);
+  applyRef.current = applyVitals;
+  // Ctrl+S like the rest of the panel
+  useKeyboardShortcut('s', () => void applyRef.current(), {
+    id: 'general.save',
+    enabled: editable && changed.length > 0,
+  });
 
   return (
     <div className='grid grid-cols-1 lg:grid-cols-[320px_1fr] gap-4'>
@@ -243,7 +275,7 @@ export default function OverviewTab({ detail }: { detail: PlayerDetail }) {
           <Stack gap={6}>
             {(
               [
-                [t('overview.firstJoined', {}), view.first_played ? new Date(view.first_played).toLocaleString() : '—'],
+                [t('overview.firstJoined', {}), view.first_played ? formatDateTime(view.first_played) : '—'],
                 [
                   t('overview.lastSeen', {}),
                   detail.summary.online
@@ -295,8 +327,9 @@ export default function OverviewTab({ detail }: { detail: PlayerDetail }) {
               />
               <NumberInput
                 label={t('overview.saturation', {})}
+                description={t('overview.saturationHelp', {})}
                 min={0}
-                max={20}
+                max={Math.max(0, form.food)}
                 step={0.5}
                 decimalScale={1}
                 value={form.saturation}
@@ -329,7 +362,8 @@ export default function OverviewTab({ detail }: { detail: PlayerDetail }) {
               />
             </div>
             {editable && changed.length > 0 && (
-              <Group justify='flex-end'>
+              <Group justify='flex-start'>
+                <Button onClick={() => void applyVitals()}>{t('common.apply', {})}</Button>
                 <Button
                   variant='default'
                   onClick={() =>
@@ -344,9 +378,6 @@ export default function OverviewTab({ detail }: { detail: PlayerDetail }) {
                   }
                 >
                   {t('common.reset', {})}
-                </Button>
-                <Button onClick={() => patch(Object.fromEntries(changed.map((k) => [k, form[k]])) as PlayerPatch)}>
-                  {t('common.apply', {})}
                 </Button>
               </Group>
             )}

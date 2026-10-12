@@ -13,6 +13,7 @@ import ItemIcon from '../../components/ItemIcon.tsx';
 import { api, qk } from '../../lib/api.ts';
 import { idPath, useLangFns } from '../../lib/gameData.ts';
 import { formatDuration, useServerUuid } from '../../lib/hooks.ts';
+import { formatNumber } from '../../lib/locale.ts';
 import { useExtTranslations } from '../../translations.ts';
 
 const CATEGORIES = [
@@ -43,7 +44,7 @@ export function formatStat(key: string, value: number) {
   if (k.endsWith('_one_cm'))
     return value >= 100000 ? `${(value / 100000).toFixed(2)} km` : `${(value / 100).toFixed(1)} m`;
   if (k.startsWith('damage_')) return `${(value / 20).toFixed(1)} ♥`;
-  return value.toLocaleString();
+  return formatNumber(value);
 }
 
 function sum(map: Record<string, number> | undefined) {
@@ -68,24 +69,26 @@ export default function StatsTab({ uuid }: { uuid: string }) {
 
   const highlights: [string, string][] = [
     [t('stats.playTime', {}), formatStat('play_time', c('play_time') || c('play_one_minute'))],
-    [t('stats.deaths', {}), c('deaths').toLocaleString()],
-    [t('stats.mobKills', {}), c('mob_kills').toLocaleString()],
-    [t('stats.playerKills', {}), c('player_kills').toLocaleString()],
+    [t('stats.deaths', {}), formatNumber(c('deaths'))],
+    [t('stats.mobKills', {}), formatNumber(c('mob_kills'))],
+    [t('stats.playerKills', {}), formatNumber(c('player_kills'))],
     [t('stats.walked', {}), formatStat('walk_one_cm', c('walk_one_cm') + c('sprint_one_cm'))],
-    [t('stats.blocksMined', {}), sum(get('mined')).toLocaleString()],
-    [t('stats.itemsCrafted', {}), sum(get('crafted')).toLocaleString()],
+    [t('stats.blocksMined', {}), formatNumber(sum(get('mined')))],
+    [t('stats.itemsCrafted', {}), formatNumber(sum(get('crafted')))],
     [
       t('stats.blocksPlaced', {}),
-      sum(
-        Object.fromEntries(
-          Object.entries(get('used')).filter(([k]) => !/sword|axe|pickaxe|shovel|hoe|bow|potion|_egg/.test(k)),
+      formatNumber(
+        sum(
+          Object.fromEntries(
+            Object.entries(get('used')).filter(([k]) => !/sword|axe|pickaxe|shovel|hoe|bow|potion|_egg/.test(k)),
+          ),
         ),
-      ).toLocaleString(),
+      ),
     ],
     [t('stats.damageDealt', {}), formatStat('damage_dealt', c('damage_dealt'))],
     [t('stats.damageTaken', {}), formatStat('damage_taken', c('damage_taken'))],
-    [t('stats.jumps', {}), c('jump').toLocaleString()],
-    [t('stats.itemsBroken', {}), sum(get('broken')).toLocaleString()],
+    [t('stats.jumps', {}), formatNumber(c('jump'))],
+    [t('stats.itemsBroken', {}), formatNumber(sum(get('broken')))],
   ];
 
   const rows = useMemo(() => {
@@ -167,7 +170,7 @@ export default function StatsTab({ uuid }: { uuid: string }) {
                 </Table.Td>
                 <Table.Td ta='right' width={140}>
                   <Text size='sm' fw={600}>
-                    {category === 'custom' ? formatStat(r.key, r.value) : r.value.toLocaleString()}
+                    {category === 'custom' ? formatStat(r.key, r.value) : formatNumber(r.value)}
                   </Text>
                 </Table.Td>
               </Table.Tr>

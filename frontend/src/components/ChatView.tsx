@@ -1,7 +1,7 @@
 import { faPaperPlane } from '@fortawesome/free-solid-svg-icons';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import { Text } from '@mantine/core';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { httpErrorToHuman } from '@/api/axios.ts';
 import Button from '@/elements/buttons/Button.tsx';
 import Card from '@/elements/data-display/Card.tsx';
@@ -12,9 +12,13 @@ import Stack from '@/elements/layout/Stack.tsx';
 import { useAuth } from '@/providers/AuthProvider.tsx';
 import { useToast } from '@/providers/ToastProvider.tsx';
 import { api } from '../lib/api.ts';
+import { parseFormatted, plainFormatted } from '../lib/format.ts';
 import { useServerUuid } from '../lib/hooks.ts';
+import { formatTime } from '../lib/locale.ts';
 import type { ChatMessage } from '../lib/types.ts';
 import { useExtTranslations } from '../translations.ts';
+import { useMiniMessage } from './FormattedInput.tsx';
+import McText from './McText.tsx';
 import { PlayerHead } from './Skin.tsx';
 
 const POLL_MS = 3000;
@@ -33,6 +37,7 @@ export default function ChatView() {
   const since = useRef(0);
   const list = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
+  const miniMessage = useMiniMessage();
 
   // poll; messages are merged by id (the log source repeats our own messages until they age out)
   useEffect(() => {
@@ -72,12 +77,20 @@ export default function ChatView() {
     if (el && stick.current) el.scrollTop = el.scrollHeight;
   }, [messages]);
 
+  const formatted = useMemo(() => {
+    const raw = text.trim();
+    // only when the message uses codes or tags
+    if (!/[&§][0-9a-fk-orx#]|<[a-z!#/]/i.test(raw)) return null;
+    return parseFormatted(raw, { miniMessage });
+  }, [text, miniMessage]);
+
   const send = async () => {
-    const message = text.trim();
-    if (!message || sending) return;
+    const raw = text.trim();
+    if (!raw || sending) return;
+    const message = formatted ? plainFormatted(raw, miniMessage).trim() || raw : raw;
     setSending(true);
     try {
-      await api.sendChat(server, message);
+      await api.sendChat(server, message, formatted ?? undefined);
       setText('');
       since.current = Math.max(0, since.current - 1);
     } catch (e) {
@@ -111,9 +124,7 @@ export default function ChatView() {
           ) : (
             messages.map((m) => (
               <div key={`${m.kind}:${m.id}`} className={`mcm-chat-line ${m.kind === 'panel' ? 'mcm-chat-panel' : ''}`}>
-                <span className='mcm-chat-time'>
-                  {new Date(m.t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                </span>
+                <span className='mcm-chat-time'>{formatTime(m.t)}</span>
                 {m.kind === 'panel' ? (
                   <span className='mcm-chat-tag'>[Panel]</span>
                 ) : (
@@ -127,6 +138,11 @@ export default function ChatView() {
           )}
         </div>
       </Card>
+      {formatted && (
+        <div className='mcm-formatted-preview'>
+          <McText component={formatted} scale={2} />
+        </div>
+      )}
       <Group gap='xs' wrap='nowrap'>
         <TextInput
           className='flex-1'

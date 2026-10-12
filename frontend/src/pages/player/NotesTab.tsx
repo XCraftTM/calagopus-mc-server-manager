@@ -51,7 +51,7 @@ export default function NotesTab({ uuid }: { uuid: string }) {
             value={content}
             onChange={(e) => setContent(e.currentTarget.value)}
           />
-          <Group justify='flex-end'>
+          <Group justify='flex-start'>
             <Button loading={saving} disabled={!content.trim()} onClick={add}>
               {t('notes.add', {})}
             </Button>

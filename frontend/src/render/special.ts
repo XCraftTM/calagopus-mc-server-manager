@@ -101,3 +101,70 @@ export function potElements(base: string, sides: string[]): BlockElement[] {
     flipped(entityBox([4.1, 17, 4.1], [11.9, 20, 11.9], base, 0, 0, 32, [8, 3, 8]), 18.5),
   ];
 }
+
+/** Mirrored box (vanilla `.mirror()`): faces flipped horizontally, east and west swapped. */
+export function mirrorBox(el: BlockElement): BlockElement {
+  const flip = (f?: BlockFace): BlockFace | undefined =>
+    f?.uv ? { ...f, uv: [f.uv[2], f.uv[1], f.uv[0], f.uv[3]] } : f;
+  const f = el.faces;
+  return {
+    ...el,
+    faces: {
+      up: flip(f.up),
+      down: flip(f.down),
+      north: flip(f.north),
+      south: flip(f.south),
+      east: flip(f.west),
+      west: flip(f.east),
+    },
+  };
+}
+
+/**
+ * A box from a vanilla entity model (y down, `addBox(x, y, z, w, h, d)` at texture offset u/v),
+ * in our space: x and y flipped (like the rendered entity), shifted by `at`.
+ */
+function vanillaBox(
+  x: number,
+  y: number,
+  z: number,
+  w: number,
+  h: number,
+  d: number,
+  tex: string,
+  u: number,
+  v: number,
+  size: number,
+  at: V3,
+  mirror = false,
+): BlockElement {
+  const box = entityBox(
+    [at[0] - x - w, at[1] - y - h, at[2] + z],
+    [at[0] - x, at[1] - y, at[2] + z + d],
+    tex,
+    u,
+    v,
+    size,
+    [w, h, d],
+  );
+  return mirror ? mirrorBox(box) : box;
+}
+
+/**
+ * Ender dragon head (vanilla DragonHeadModel on the 256×256 dragon texture): head, snout, jaw,
+ * two scales and nostrils. The snout points north like the player's face; the head cube spans 0..16.
+ */
+export function dragonHeadElements(tex: string): BlockElement[] {
+  const at: V3 = [8, 8, 10];
+  const S = 256;
+  return [
+    vanillaBox(-6, -1, -24, 12, 5, 16, tex, 176, 44, S, at),
+    vanillaBox(-8, -8, -10, 16, 16, 16, tex, 112, 30, S, at),
+    vanillaBox(-5, -12, -4, 2, 4, 6, tex, 0, 0, S, at, true),
+    vanillaBox(-5, -3, -22, 2, 2, 4, tex, 112, 0, S, at, true),
+    vanillaBox(3, -12, -4, 2, 4, 6, tex, 0, 0, S, at),
+    vanillaBox(3, -3, -22, 2, 2, 4, tex, 112, 0, S, at),
+    // jaw: offset (0, 4, -8) from the head
+    vanillaBox(-6, 4, -24, 12, 4, 16, tex, 176, 65, S, at),
+  ];
+}

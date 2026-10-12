@@ -35,12 +35,24 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Text formatting: names, lore, messages, titles and panel chat take `&`/`§` colour codes (including `&#RRGGBB`)
+  and, on Paper and its forks, MiniMessage tags (`<red>`, `<bold>`, `<gradient:…>`, `<rainbow>`), with a preview;
+  the MOTD takes `&` codes.
+- The Players page keeps its header and tabs while a player is open; the docked list has the filter and sort.
+- Inventories grow with the available space (up to 1.6×); buttons sit on the left; Ctrl+S saves the vitals, the item
+  builder and Quick Settings.
+- Dates, times and numbers follow the panel language; the map remembers "show offline players".
+
 - Texture packs moved to the account settings (their own "Minecraft" section in the sidebar).
 - Live player data refreshes every second (the list every two seconds); fields being edited keep their value.
 - The Overview and World Map entries were folded into Players and Quick Settings; old links redirect.
 - The Attributes table was removed from the player overview.
 
 ### Fixed
+
+- The dragon head rendered as soul sand (its item model's particle texture); it now uses the dragon head model.
+- Saturation edits on online players looked unapplied: the form now follows the live values after applying, and
+  saturation is limited to the hunger level like in the game.
 
 - Advancement popups wrap the description like the game instead of overflowing.
 - The armor bar is shown for offline players (computed from what they wear) and sits above the health bar.

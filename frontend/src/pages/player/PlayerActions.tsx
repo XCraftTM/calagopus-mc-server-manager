@@ -28,9 +28,11 @@ import NumberInput from '@/elements/input/NumberInput.tsx';
 import Select from '@/elements/input/Select.tsx';
 import TextInput from '@/elements/input/TextInput.tsx';
 import Stack from '@/elements/layout/Stack.tsx';
-import { Modal, ModalFooter } from '@/elements/modals/Modal.tsx';
+import { Modal } from '@/elements/modals/Modal.tsx';
+import FormattedInput, { useMiniMessage } from '../../components/FormattedInput.tsx';
+import FormFooter from '../../components/FormFooter.tsx';
+import { parseFormatted } from '../../lib/format.ts';
 import { useCan, usePlayerMutations, usePlayers } from '../../lib/hooks.ts';
-import { NAMED_COLORS } from '../../lib/text.ts';
 import type { PlayerAction, PlayerDetail } from '../../lib/types.ts';
 import { useExtTranslations } from '../../translations.ts';
 
@@ -83,7 +85,7 @@ export default function PlayerActions({ detail, section }: { detail: PlayerDetai
   const { data: players } = usePlayers();
   const [dialog, setDialog] = useState<Dialog>(null);
   const [text, setText] = useState('');
-  const [color, setColor] = useState<string | null>('yellow');
+  const miniMessage = useMiniMessage();
   const [minutes, setMinutes] = useState<number | ''>('');
   const [target, setTarget] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -114,7 +116,7 @@ export default function PlayerActions({ detail, section }: { detail: PlayerDetai
     setDialog(d);
   };
 
-  const component = () => ({ text, ...(color ? { color } : {}) });
+  const component = () => parseFormatted(text, { miniMessage });
 
   if (section === 'player' ? !can.edit : !can.moderate) return null;
 
@@ -248,22 +250,7 @@ export default function PlayerActions({ detail, section }: { detail: PlayerDetai
             />
           )}
           {(dialog === 'message' || dialog === 'title') && (
-            <>
-              <TextInput
-                label={t('actions.text', {})}
-                value={text}
-                onChange={(e) => setText(e.currentTarget.value)}
-                maxLength={1000}
-                data-autofocus
-              />
-              <Select
-                label={t('builder.color', {})}
-                data={Object.keys(NAMED_COLORS).map((c) => ({ value: c, label: c.replace(/_/g, ' ') }))}
-                value={color}
-                onChange={setColor}
-                clearable
-              />
-            </>
+            <FormattedInput label={t('actions.text', {})} value={text} onChange={setText} autoFocus />
           )}
           {dialog === 'teleport_to_player' && (
             <Select
@@ -286,10 +273,7 @@ export default function PlayerActions({ detail, section }: { detail: PlayerDetai
           )}
           {dialog === 'kill' && <span>{t('actions.killConfirm', { name: name ?? uuid })}</span>}
         </Stack>
-        <ModalFooter>
-          <Button variant='default' onClick={() => setDialog(null)}>
-            {t('common.cancel', {})}
-          </Button>
+        <FormFooter>
           <Button
             color={dialog === 'ban' || dialog === 'ban_ip' || dialog === 'kill' ? 'red' : undefined}
             loading={busy}
@@ -329,7 +313,10 @@ export default function PlayerActions({ detail, section }: { detail: PlayerDetai
           >
             {t('common.confirm', {})}
           </Button>
-        </ModalFooter>
+          <Button variant='default' onClick={() => setDialog(null)}>
+            {t('common.cancel', {})}
+          </Button>
+        </FormFooter>
       </Modal>
     </>
   );

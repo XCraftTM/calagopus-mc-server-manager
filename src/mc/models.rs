@@ -298,7 +298,7 @@ fn special_texture_path(kind: &str, texture: Option<&str>, id: &str) -> Option<S
             "zombie_head" => "assets/minecraft/textures/entity/zombie/zombie.png".into(),
             "creeper_head" => "assets/minecraft/textures/entity/creeper/creeper.png".into(),
             "piglin_head" => "assets/minecraft/textures/entity/piglin/piglin.png".into(),
-            "dragon_head" => return None,
+            "dragon_head" => "assets/minecraft/textures/entity/enderdragon/dragon.png".into(),
             _ => "assets/minecraft/textures/entity/player/wide/steve.png".into(),
         },
         _ => return None,
