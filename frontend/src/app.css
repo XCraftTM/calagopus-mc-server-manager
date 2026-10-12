@@ -940,3 +940,33 @@
 .mcm-chat-pending {
   opacity: 0.6;
 }
+
+/* map tiles still loading */
+.mcm-map-progress {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 4;
+  height: 4px;
+  background: rgba(255, 255, 255, 0.12);
+  pointer-events: none;
+}
+.mcm-map-progress-bar {
+  display: block;
+  height: 100%;
+  background: var(--mantine-primary-color-filled);
+  transition: width 0.25s ease;
+}
+.mcm-map-progress-label {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 2px 10px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.65);
+  color: #fff;
+  font-size: 12px;
+  white-space: nowrap;
+}

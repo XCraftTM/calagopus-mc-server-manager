@@ -111,6 +111,19 @@ export default function WorldMap({
     return regions.filter((r) => r.x * 512 + 512 >= x0 && r.x * 512 <= x1 && r.z * 512 + 512 >= z0 && r.z * 512 <= z1);
   }, [regions, toWorld, size]);
 
+  // tiles are rendered on demand by the server: show how many of the visible ones have arrived
+  const [loaded, setLoaded] = useState<Set<string>>(() => new Set());
+  const markLoaded = useCallback((key: string) => {
+    setLoaded((prev) => {
+      if (prev.has(key)) return prev;
+      const next = new Set(prev);
+      next.add(key);
+      return next;
+    });
+  }, []);
+  const loadedVisible = visible.filter((r) => loaded.has(`${r.x},${r.z},${r.modified}`)).length;
+  const loading = visible.length - loadedVisible;
+
   const zoomBy = (f: number) => setView((v) => ({ ...v, zoom: Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, v.zoom * f)) }));
 
   return (
@@ -195,6 +208,19 @@ export default function WorldMap({
       }}
       onPointerLeave={() => setCursor(null)}
     >
+      {loading > 0 && (
+        <div
+          className='mcm-map-progress'
+          role='progressbar'
+          aria-valuenow={loadedVisible}
+          aria-valuemax={visible.length}
+        >
+          <span className='mcm-map-progress-bar' style={{ width: `${(loadedVisible / visible.length) * 100}%` }} />
+          <span className='mcm-map-progress-label'>
+            {t('map.loading', { done: String(loadedVisible), total: String(visible.length) })}
+          </span>
+        </div>
+      )}
       {visible.map((r) => {
         const pos = toScreen(r.x * 512, r.z * 512);
         return (
@@ -205,6 +231,8 @@ export default function WorldMap({
             alt=''
             draggable={false}
             loading='lazy'
+            onLoad={() => markLoaded(`${r.x},${r.z},${r.modified}`)}
+            onError={() => markLoaded(`${r.x},${r.z},${r.modified}`)}
             style={{
               left: pos.left,
               top: pos.top,

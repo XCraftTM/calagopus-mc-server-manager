@@ -389,6 +389,7 @@ const translations = defineTranslations({
       showOffline: 'Show offline players',
       help: 'Drag to move, scroll or pinch to zoom, click a player for details and teleporting. The map is rendered from the region files and updates when they are saved.',
       openPlayer: 'Open player',
+      loading: 'Loading map {done} / {total}',
       pregenTitle: 'Preparing the map',
       pregenText:
         'This world is new and nobody has joined yet, so the helper plugin is generating the area around spawn ({radius} chunks, the view distance) for the map.',

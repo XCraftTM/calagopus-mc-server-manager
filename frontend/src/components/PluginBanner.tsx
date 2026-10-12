@@ -1,10 +1,12 @@
 import { faPlug } from '@fortawesome/free-solid-svg-icons';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
+import { Text } from '@mantine/core';
 import { useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import { httpErrorToHuman } from '@/api/axios.ts';
 import Button from '@/elements/buttons/Button.tsx';
 import Alert from '@/elements/feedback/Alert.tsx';
+import Stack from '@/elements/layout/Stack.tsx';
 import { useToast } from '@/providers/ToastProvider.tsx';
 import { api, qk } from '../lib/api.ts';
 import { useCan, useOverview, useServerUuid } from '../lib/hooks.ts';
@@ -32,10 +34,14 @@ export default function PluginBanner({ compact = false }: { compact?: boolean })
     if (outdated && can.plugin && info.plugin_platform !== 'none') {
       return (
         <Alert color='blue' icon={<FontAwesomeIcon icon={faPlug} />} title={t('plugin.updateTitle', {})}>
-          {t('plugin.updateText', { installed: info.plugin.plugin_version, bundled: data.plugin_bundled_version })}
-          <Button size='xs' mt='xs' loading={installing} onClick={() => install()}>
-            {t('plugin.update', {})}
-          </Button>
+          <Stack gap='xs' align='flex-start'>
+            <Text size='sm'>
+              {t('plugin.updateText', { installed: info.plugin.plugin_version, bundled: data.plugin_bundled_version })}
+            </Text>
+            <Button size='xs' loading={installing} onClick={() => install()}>
+              {t('plugin.update', {})}
+            </Button>
+          </Stack>
         </Alert>
       );
     }
@@ -63,22 +69,25 @@ export default function PluginBanner({ compact = false }: { compact?: boolean })
       icon={<FontAwesomeIcon icon={faPlug} />}
       title={supported ? t('plugin.bannerTitle', {}) : t('plugin.unsupportedTitle', {})}
     >
-      {supported
-        ? info.plugin_installed
-          ? t('plugin.installedNotRunning', {})
-          : t('plugin.bannerText', {})
-        : t('plugin.unsupportedText', { software: info.software ?? '?' })}
-      {supported && !info.plugin_installed && can.plugin && (
-        <Button
-          size='xs'
-          mt='xs'
-          leftSection={<FontAwesomeIcon icon={faPlug} />}
-          loading={installing}
-          onClick={() => install()}
-        >
-          {t('plugin.install', {})}
-        </Button>
-      )}
+      <Stack gap='xs' align='flex-start'>
+        <Text size='sm'>
+          {supported
+            ? info.plugin_installed
+              ? t('plugin.installedNotRunning', {})
+              : t('plugin.bannerText', {})
+            : t('plugin.unsupportedText', { software: info.software ?? '?' })}
+        </Text>
+        {supported && !info.plugin_installed && can.plugin && (
+          <Button
+            size='xs'
+            leftSection={<FontAwesomeIcon icon={faPlug} />}
+            loading={installing}
+            onClick={() => install()}
+          >
+            {t('plugin.install', {})}
+          </Button>
+        )}
+      </Stack>
     </Alert>
   );
 }
