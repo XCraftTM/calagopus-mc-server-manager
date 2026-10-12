@@ -242,6 +242,20 @@ impl WorldLayout {
         dimension.to_string()
     }
 
+    /// Maps a dimension id reported live (Bukkit world keys such as `minecraft:creative`) onto the id
+    /// used for the files (`bukkit:creative` for worlds in their own folder), and back.
+    pub fn canonical_dimension(&self, id: &str) -> String {
+        if self.dimension(id).is_some() {
+            return id.to_string();
+        }
+        let name = id.split_once(':').map(|(_, n)| n).unwrap_or(id);
+        self.dimensions
+            .iter()
+            .find(|d| d.id.split_once(':').map(|(_, n)| n) == Some(name))
+            .map(|d| d.id.clone())
+            .unwrap_or_else(|| id.to_string())
+    }
+
     pub fn dimension(&self, id: &str) -> Option<&Dimension> {
         self.dimensions.iter().find(|d| d.id == id)
     }
@@ -293,6 +307,17 @@ mod tests {
         let l = detect(&f).await.unwrap();
         assert_eq!(l.dimension("minecraft:the_end").unwrap().path, "world/DIM1");
         assert_eq!(l.dimension("my:moon").unwrap().path, "world/dimensions/my/moon");
+    }
+
+    #[tokio::test]
+    async fn canonical_dimensions() {
+        let (_t, f) = mk(&["world/region", "world/playerdata", "creative/region", "world/dimensions/minecraft/challengeworld/region"], &["creative/level.dat"]).await;
+        let l = detect(&f).await.unwrap();
+        assert_eq!(l.canonical_dimension("minecraft:creative"), "bukkit:creative");
+        assert_eq!(l.canonical_dimension("minecraft:challengeworld"), "minecraft:challengeworld");
+        assert_eq!(l.canonical_dimension("bukkit:challengeworld"), "minecraft:challengeworld");
+        assert_eq!(l.canonical_dimension("minecraft:overworld"), "minecraft:overworld");
+        assert_eq!(l.canonical_dimension("other:unknown"), "other:unknown");
     }
 
     #[tokio::test]

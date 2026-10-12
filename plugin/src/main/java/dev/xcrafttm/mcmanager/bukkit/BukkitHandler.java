@@ -76,9 +76,11 @@ final class BukkitHandler implements BridgeServer.Handler {
                 default -> "minecraft:overworld";
             };
         }
+        // extra worlds: the key (26.x stores them as dimensions/<ns>/<key>); the panel maps it onto
+        // `bukkit:<folder>` for worlds kept in their own folder
         try {
             NamespacedKey key = world.getKey();
-            if (key != null && !key.getNamespace().equals("minecraft")) return key.toString();
+            if (key != null) return key.toString();
         } catch (Throwable ignored) {
         }
         return "bukkit:" + name;

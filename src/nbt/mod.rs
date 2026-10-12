@@ -320,7 +320,13 @@ impl<'a> Reader<'a> {
                 let mut items = Vec::with_capacity(len.min(65536));
                 if elem != 0 {
                     for _ in 0..len {
-                        items.push(self.payload(elem, depth + 1)?);
+                        let item = self.payload(elem, depth + 1)?;
+                        // 1.21.5+ heterogeneous lists store non-compound entries as `{"": value}`
+                        let item = match item {
+                            Tag::Compound(mut c) if c.len() == 1 && c.contains_key("") => c.shift_remove("").unwrap(),
+                            other => other,
+                        };
+                        items.push(item);
                     }
                 }
                 Tag::List(items)
@@ -505,6 +511,19 @@ mod tests {
             assert_eq!(name, "root");
             assert_eq!(back, c);
         }
+    }
+
+    #[test]
+    fn heterogeneous_lists() {
+        // what 26.x writes for a block palette mixing plain ids and states with properties
+        let mut state = Compound::new();
+        state.insert("Name".into(), Tag::String("minecraft:oak_log".into()));
+        let mut c = Compound::new();
+        c.insert("palette".into(), Tag::List(vec![Tag::String("minecraft:stone".into()), Tag::Compound(state.clone())]));
+        let bytes = write_root("", &c, Compression::None).unwrap();
+        let (_, back) = read_root(&bytes).unwrap();
+        assert_eq!(back, c);
+        assert_eq!(back.get_list("palette").unwrap()[0], Tag::String("minecraft:stone".into()));
     }
 
     #[test]

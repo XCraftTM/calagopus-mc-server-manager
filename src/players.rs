@@ -247,7 +247,10 @@ pub async fn list(ctx: &Ctx) -> anyhow::Result<PlayerList> {
     }
     if let Some(live) = &live {
         for p in live {
-            if let Some(s) = summary_from_live(p) {
+            if let Some(mut s) = summary_from_live(p) {
+                if let (Some(l), Some(d)) = (&layout, &s.dimension) {
+                    s.dimension = Some(l.canonical_dimension(d));
+                }
                 let entry = players.entry(s.uuid).or_default();
                 let (last_seen, has_data) = (entry.last_seen, entry.has_data);
                 *entry = PlayerSummary { last_seen: s.last_seen.or(last_seen), has_data: has_data || s.has_data, ..s };
@@ -462,8 +465,15 @@ pub async fn detail(ctx: &Ctx, uuid: uuid::Uuid) -> anyhow::Result<PlayerDetail>
     let state = online_state(ctx, uuid, plugin_players.as_deref()).await;
     if state == OnlineState::Online && plugin {
         let v = ctx.bridge("player", json!({ "uuid": uuid })).await.map_err(anyhow::Error::from)?;
-        let view = live_view(&v, dv)?;
-        if let Some(s) = summary_from_live(&v) {
+        let mut view = live_view(&v, dv)?;
+        if let Some(layout) = &info.layout {
+            view.dimension = layout.canonical_dimension(&view.dimension);
+            for loc in [view.respawn.as_mut(), view.last_death.as_mut()].into_iter().flatten() {
+                loc.dimension = layout.canonical_dimension(&loc.dimension);
+            }
+        }
+        if let Some(mut s) = summary_from_live(&v) {
+            s.dimension = Some(view.dimension.clone());
             summary = PlayerSummary {
                 op_level: summary.op_level.or(s.op_level),
                 whitelisted: summary.whitelisted || s.whitelisted,

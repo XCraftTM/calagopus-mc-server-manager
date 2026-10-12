@@ -223,6 +223,9 @@ async fn color_table(ctx: &Ctx) -> anyhow::Result<Arc<ColorTable>> {
     Ok(table)
 }
 
+/// Bumped whenever rendering changes, so cached tiles from older versions are not reused.
+const RENDER_VERSION: u32 = 2;
+
 /// PNG for one region; cached on disk until the region file changes.
 pub async fn map_tile(ctx: &Ctx, dimension: &str, x: i32, z: i32) -> anyhow::Result<Option<Vec<u8>>> {
     if !ctx.settings.maps {
@@ -237,7 +240,7 @@ pub async fn map_tile(ctx: &Ctx, dimension: &str, x: i32, z: i32) -> anyhow::Res
 
     let dim_key = dimension.replace([':', '/'], "_");
     let cache = ctx.settings.cache_dir().join("maps").join(ctx.uuid().to_string()).join(&dim_key);
-    let file = cache.join(format!("{x}.{z}.{}.png", entry.modified));
+    let file = cache.join(format!("{x}.{z}.{}.v{RENDER_VERSION}.png", entry.modified));
     if let Ok(bytes) = tokio::fs::read(&file).await {
         return Ok(Some(bytes));
     }
