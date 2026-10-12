@@ -1,0 +1,265 @@
+//! Skins, map tiles and game assets for the browser.
+
+use crate::{
+    ctx::Ctx,
+    mc::{
+        colors::{self, ColorTable},
+        fs::{self, ServerFs},
+        region,
+    },
+    players,
+};
+use base64::Engine;
+use parking_lot::Mutex;
+use serde::Serialize;
+use std::{
+    collections::HashMap,
+    sync::{Arc, LazyLock},
+};
+
+static COLOR_TABLES: LazyLock<Mutex<HashMap<String, Arc<ColorTable>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+async fn fetch_bytes(client: &reqwest::Client, url: &str, max: usize) -> anyhow::Result<Vec<u8>> {
+    let resp = client.get(url).timeout(std::time::Duration::from_secs(8)).send().await?.error_for_status()?;
+    let bytes = resp.bytes().await?;
+    if bytes.len() > max {
+        anyhow::bail!("response too large");
+    }
+    Ok(bytes.to_vec())
+}
+
+/// Skin texture URL of a profile via the Mojang session server (cached for 6 hours).
+async fn profile_skin_url(ctx: &Ctx, uuid: uuid::Uuid) -> Option<String> {
+    let client = ctx.state.client.clone();
+    let key = format!("dev.xcrafttm.mcmanager::profile::{uuid}");
+    ctx.state
+        .cache
+        .cached(&key, 6 * 3600, || async move {
+            let url = format!("https://sessionserver.mojang.com/session/minecraft/profile/{}", uuid.simple());
+            let resp = client.get(url).timeout(std::time::Duration::from_secs(6)).send().await?;
+            if !resp.status().is_success() {
+                return Ok::<Option<String>, anyhow::Error>(None);
+            }
+            let json: serde_json::Value = resp.json().await?;
+            let value = json["properties"]
+                .as_array()
+                .and_then(|p| p.iter().find(|p| p["name"] == "textures"))
+                .and_then(|p| p["value"].as_str())
+                .unwrap_or_default()
+                .to_string();
+            let decoded = base64::engine::general_purpose::STANDARD.decode(value).unwrap_or_default();
+            let textures: serde_json::Value = serde_json::from_slice(&decoded).unwrap_or_default();
+            Ok(textures["textures"]["SKIN"]["url"].as_str().map(str::to_string))
+        })
+        .await
+        .ok()
+        .flatten()
+        .filter(|u| players::is_texture_url(u))
+}
+
+/// Mojang uuid for a name (offline-mode servers show the skin of the matching premium account).
+async fn uuid_for_name(ctx: &Ctx, name: &str) -> Option<uuid::Uuid> {
+    if name.is_empty() || name.len() > 16 || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return None;
+    }
+    let client = ctx.state.client.clone();
+    let key = format!("dev.xcrafttm.mcmanager::name::{}", name.to_ascii_lowercase());
+    let name = name.to_string();
+    ctx.state
+        .cache
+        .cached(&key, 24 * 3600, || async move {
+            let resp = client
+                .get(format!("https://api.mojang.com/users/profiles/minecraft/{name}"))
+                .timeout(std::time::Duration::from_secs(6))
+                .send()
+                .await?;
+            if !resp.status().is_success() {
+                return Ok::<Option<uuid::Uuid>, anyhow::Error>(None);
+            }
+            let json: serde_json::Value = resp.json().await?;
+            Ok(json["id"].as_str().and_then(|s| uuid::Uuid::parse_str(s).ok()))
+        })
+        .await
+        .ok()
+        .flatten()
+}
+
+/// Skin PNG for a player: plugin-provided texture (works with skin plugins), Mojang profile, Mojang
+/// profile of the same name (offline mode), or `None` (the browser falls back to Steve/Alex).
+pub async fn skin(ctx: &Ctx, uuid: uuid::Uuid, name: Option<&str>, texture: Option<&str>) -> anyhow::Result<Option<Vec<u8>>> {
+    let mut url = texture.filter(|t| players::is_texture_url(t)).map(str::to_string);
+    if url.is_none() && ctx.settings.mojang_lookups {
+        if !uuid.is_nil() {
+            url = profile_skin_url(ctx, uuid).await;
+        }
+        if url.is_none()
+            && (uuid.is_nil() || uuid.get_version_num() == 3)
+            && let Some(name) = name
+            && let Some(premium) = uuid_for_name(ctx, name).await
+        {
+            url = profile_skin_url(ctx, premium).await;
+        }
+    }
+    let Some(url) = url else { return Ok(None) };
+    let url = url.replacen("http://", "https://", 1);
+    let cache = ctx.settings.cache_dir().join("skins");
+    let file = cache.join(format!("{}.png", url.rsplit('/').next().unwrap_or("x")));
+    if let Ok(bytes) = tokio::fs::read(&file).await {
+        return Ok(Some(bytes));
+    }
+    let bytes = fetch_bytes(&ctx.state.client, &url, 512 * 1024).await?;
+    let _ = tokio::fs::create_dir_all(&cache).await;
+    let _ = tokio::fs::write(&file, &bytes).await;
+    Ok(Some(bytes))
+}
+
+#[derive(Serialize, Clone, Debug, utoipa::ToSchema)]
+pub struct SavedPosition {
+    pub uuid: uuid::Uuid,
+    pub name: Option<String>,
+    pub dimension: String,
+    pub pos: [f64; 3],
+    pub last_seen: i64,
+}
+
+type PosCache = HashMap<(uuid::Uuid, i64), SavedPosition>;
+static POSITIONS: LazyLock<Mutex<PosCache>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Last saved positions of the most recently active players (cached by file modification time).
+pub async fn saved_positions(ctx: &Ctx, limit: usize) -> anyhow::Result<Vec<SavedPosition>> {
+    use crate::nbt::{self, CompoundExt};
+    use futures_util::StreamExt;
+
+    let layout = ctx.layout().await?;
+    let mut files: Vec<_> = ctx
+        .fs
+        .list(&layout.player_data)
+        .await?
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|e| Some((e.name.strip_suffix(".dat").and_then(|n| uuid::Uuid::parse_str(n).ok())?, e.modified)))
+        .collect();
+    files.sort_by_key(|(_, m)| std::cmp::Reverse(*m));
+    files.truncate(limit);
+
+    let layout = &layout;
+    let results: Vec<Option<SavedPosition>> = futures_util::stream::iter(files)
+        .map(|(uuid, modified)| async move {
+            if let Some(hit) = POSITIONS.lock().get(&(uuid, modified)) {
+                return Some(hit.clone());
+            }
+            let bytes = ctx.fs.read(&players::player_file(layout, uuid), 16 * 1024 * 1024).await.ok()??;
+            let (_, root) = nbt::read_root(&bytes).ok()?;
+            let pos: Vec<f64> = root.get_list("Pos")?.iter().filter_map(nbt::Tag::as_f64).collect();
+            if pos.len() != 3 {
+                return None;
+            }
+            let dim = root.get_str("Dimension").unwrap_or("minecraft:overworld");
+            let world_uuid = root.get_i64("WorldUUIDMost").zip(root.get_i64("WorldUUIDLeast"));
+            let entry = SavedPosition {
+                uuid,
+                name: root.get_compound("bukkit").and_then(|b| b.get_str("lastKnownName")).map(str::to_string),
+                dimension: layout.player_dimension(dim, world_uuid),
+                pos: [pos[0], pos[1], pos[2]],
+                last_seen: modified,
+            };
+            let mut cache = POSITIONS.lock();
+            if cache.len() > 20_000 {
+                cache.clear();
+            }
+            cache.insert((uuid, modified), entry.clone());
+            Some(entry)
+        })
+        .buffer_unordered(8)
+        .collect()
+        .await;
+    Ok(results.into_iter().flatten().collect())
+}
+
+#[derive(Serialize, Clone, Debug, utoipa::ToSchema)]
+pub struct RegionInfo {
+    pub x: i32,
+    pub z: i32,
+    pub modified: i64,
+    pub size: u64,
+}
+
+#[derive(Serialize, Clone, Debug, utoipa::ToSchema)]
+pub struct DimensionMap {
+    pub id: String,
+    pub regions: Vec<RegionInfo>,
+}
+
+pub async fn map_index(ctx: &Ctx) -> anyhow::Result<Vec<DimensionMap>> {
+    let layout = ctx.layout().await?;
+    let mut out = Vec::new();
+    for d in &layout.dimensions {
+        let entries = ctx.fs.list(&fs::join(&[&d.path, "region"])).await?.unwrap_or_default();
+        let regions = entries
+            .iter()
+            .filter(|e| !e.directory && e.size >= 8192)
+            .filter_map(|e| {
+                let (x, z) = region::parse_region_name(&e.name)?;
+                Some(RegionInfo { x, z, modified: e.modified, size: e.size })
+            })
+            .collect();
+        out.push(DimensionMap { id: d.id.clone(), regions });
+    }
+    Ok(out)
+}
+
+async fn color_table(ctx: &Ctx) -> anyhow::Result<Arc<ColorTable>> {
+    let stack = ctx.assets().await?;
+    let key = format!(
+        "{}|{}",
+        stack.version,
+        stack.sources.iter().map(|s| format!("{:p}", Arc::as_ptr(s))).collect::<Vec<_>>().join(",")
+    );
+    if let Some(t) = COLOR_TABLES.lock().get(&key) {
+        return Ok(t.clone());
+    }
+    let table = Arc::new(tokio::task::spawn_blocking(move || colors::build(&stack)).await?);
+    COLOR_TABLES.lock().insert(key, table.clone());
+    Ok(table)
+}
+
+/// PNG for one region; cached on disk until the region file changes.
+pub async fn map_tile(ctx: &Ctx, dimension: &str, x: i32, z: i32) -> anyhow::Result<Option<Vec<u8>>> {
+    if !ctx.settings.maps {
+        anyhow::bail!("maps are disabled by the administrator");
+    }
+    let layout = ctx.layout().await?;
+    let dim = layout.dimension(dimension).ok_or_else(|| anyhow::anyhow!("unknown dimension"))?;
+    let dir = fs::join(&[&dim.path, "region"]);
+    let name = format!("r.{x}.{z}.mca");
+    let entries = ctx.fs.list(&dir).await?.unwrap_or_default();
+    let Some(entry) = entries.iter().find(|e| e.name == name) else { return Ok(None) };
+
+    let dim_key = dimension.replace([':', '/'], "_");
+    let cache = ctx.settings.cache_dir().join("maps").join(ctx.uuid().to_string()).join(&dim_key);
+    let file = cache.join(format!("{x}.{z}.{}.png", entry.modified));
+    if let Ok(bytes) = tokio::fs::read(&file).await {
+        return Ok(Some(bytes));
+    }
+    let max = ctx.settings.max_region_mb as u64 * 1024 * 1024;
+    let Some(data) = ctx.fs.read(&fs::join(&[&dir, &name]), max).await? else { return Ok(None) };
+    let colors = color_table(ctx).await?;
+    let mode = region::mode_for(dimension);
+    let png = tokio::task::spawn_blocking(move || {
+        let (pixels, _) = region::render(&data, mode, &colors);
+        region::encode_png(&pixels, region::TILE, region::TILE)
+    })
+    .await??;
+    let _ = tokio::fs::create_dir_all(&cache).await;
+    // drop older renders of this region
+    if let Ok(mut rd) = tokio::fs::read_dir(&cache).await {
+        let prefix = format!("{x}.{z}.");
+        while let Ok(Some(e)) = rd.next_entry().await {
+            if e.file_name().to_string_lossy().starts_with(&prefix) {
+                let _ = tokio::fs::remove_file(e.path()).await;
+            }
+        }
+    }
+    let _ = tokio::fs::write(&file, &png).await;
+    Ok(Some(png))
+}

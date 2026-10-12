@@ -1,2 +1,167 @@
-# calagopus-mc-server-manager
-A Calagopus Panel Extension that is good for Managing Minecraft: Java Edition Servers. (Players, Plugins, Configs, and more...)
+# Minecraft Server Manager for Calagopus
+
+A [Calagopus Panel](https://github.com/calagopus/panel) extension that adds a **Minecraft** section to every
+Minecraft: Java Edition server: an overview, a full **player manager** and a **world map**. It works with the saved
+data on any server (Vanilla, Paper, Spigot, Fabric, Forge, …) and gets live data and in-game editing from an
+optional helper plugin for Spigot, Paper (and forks, including Folia) and Velocity.
+
+![Player overview](docs/images/player-overview.png)
+
+## Features
+
+**Overview**
+- Identifies the server software, version and build by the SHA-256 of the server jar on
+  [mcjars.app](https://mcjars.app), and tells you when a newer build exists
+- Helper plugin status with one-click install and update
+- Live TPS, MSPT, memory, uptime; world folder layout; the important `server.properties` values
+
+**Players**
+- Everyone who ever joined (player files, user cache, ops, whitelist, bans), with online state, game mode,
+  health, hunger, ping, dimension; filters, search and sorting
+- **Player page** with tabs:
+  - **Overview**: a 3D skin you can rotate, the game's HUD bars (hearts, hunger, armor, XP) that you can drag to
+    change, precise inputs, game mode switcher, flight/invulnerability/speeds, effects, attributes
+  - **Inventory**: inventory, armor, off hand and ender chest laid out like the game; shulker boxes and bundles open
+    in their own closeable tabs; drag & drop between all of them; right-click to edit, duplicate or remove
+  - **Item builder**: item picker with icons, count, styled name and lore, enchantments, durability, unbreakable,
+    glint, dye, potions and custom effects, armor trims, raw data components and full SNBT, with a live preview
+  - Items, tooltips and text are drawn **with the game's own assets and font**, including enchantment glint, dye and
+    potion tints, trims, block models, shulker boxes, chests and heads. The server's resource pack (from
+    `server.properties`) is layered on top, like the game does
+  - **Statistics**: highlights plus every category (mined, crafted, used, broken, picked up, dropped, killed, killed by)
+  - **Advancements**: all advancements with the game's frames, icons and titles, done/missing
+  - **Location**: map with the player, respawn point and last death; teleport anywhere, also offline players
+  - **History**: joins, leaves (with session length), deaths, kills, advancements, game mode and dimension changes,
+    and a 30-day activity chart
+  - **Notes**: staff notes per player
+- **Actions**: message, title, heal, feed, clear effects, teleport to player or spawn, lightning, kill, kick,
+  (temporary) ban, IP ban, unban, op/deop, whitelist, freeze, mute; send to server on Velocity
+
+**World map**
+- Top-down map rendered from the region files with colors taken from the game's textures and biome tints, with
+  water depth and height shading; nether view below the roof
+- All online players as heads (with facing), optionally the last known position of offline players
+
+| | |
+| --- | --- |
+| ![Inventory](docs/images/inventory.png) | ![Shulker box](docs/images/shulker.png) |
+| ![Item builder](docs/images/item-builder.png) | ![Statistics](docs/images/statistics.png) |
+| ![Advancements](docs/images/advancements.png) | ![Location](docs/images/location.png) |
+| ![Overview](docs/images/overview.png) | ![World map](docs/images/map.png) |
+
+## Requirements
+
+- Calagopus Panel **1.2.5** or newer, on the `:heavy` image (or any setup that can build extensions)
+- Wings on Linux (the helper plugin is reached through a Wings socket tunnel)
+- Minecraft: Java Edition **1.13 – 26.x** for saved data. Both world layouts are supported and detected
+  automatically: up to **1.21.11** (`world/playerdata`, `world_nether/DIM-1`, …) and **26.1+**
+  (`world/players/data`, `world/dimensions/minecraft/…`)
+- Helper plugin: Spigot/Paper/Purpur/Folia **1.18+** (Java 17+) or Velocity **3.3+**
+
+Tested end to end on Paper 26.1.2 (panel + plugin) and with the plugin on Paper 1.21.11; the 26.3 world layout was checked as well.
+
+## Installation
+
+1. Download `dev_xcrafttm_mcmanager.c7s.zip` from the [releases](../../releases).
+2. In the panel go to **Admin → Extensions**, upload the file and let the panel rebuild.
+3. Optional: review the settings under **Admin → Extensions → Minecraft Server Manager**.
+4. Grant the **Minecraft server manager** permissions to subusers/roles that should see it (server owners and admins
+   have them already).
+
+The **Minecraft** section appears in the sidebar of servers whose egg looks like Minecraft (by its features, name or
+a Java `-jar` startup command). It can be collapsed with its header.
+
+### The helper plugin (optional, recommended)
+
+Open **Minecraft → Overview** and click **Install helper plugin**, then restart the server. The panel writes
+`plugins/CalagopusMcManager.jar` itself; no configuration is needed. The same jar runs on Spigot, Paper, Folia and
+Velocity. It is also attached to every release if you prefer to install it by hand.
+
+| Without the plugin | With the plugin |
+| --- | --- |
+| Data from the saved files (players save every few minutes and on quit) | Live data, refreshed every few seconds |
+| Edits to offline players go into their player file | Edits apply instantly in game, online or offline |
+| Online players: game mode, XP, teleport, effects and items through console commands | Everything, including health, hunger, flight, speed, moving items |
+| — | Join/death/kill/advancement history, freeze, mute, TPS and memory |
+
+## Permissions
+
+| Permission | Allows |
+| --- | --- |
+| `mc-manager.players-read` | Viewing players, inventories, statistics, advancements, history |
+| `mc-manager.players-edit` | Changing game mode, health, hunger, XP, effects, position; messages, heal, … |
+| `mc-manager.players-inventory` | Adding, moving, editing and removing items |
+| `mc-manager.players-moderate` | Kick, ban, mute, freeze, op, whitelist, and seeing IP addresses |
+| `mc-manager.players-notes` | Reading and writing staff notes |
+| `mc-manager.map` | The world map |
+| `mc-manager.plugin` | Installing the helper plugin |
+
+Every change is written to the server's activity log (`server:mcmanager.*`).
+
+## FAQ
+
+**Does it send data anywhere?** Only these lookups, each of which can be switched off in the settings: the jar's
+SHA-256 to mcjars.app, player UUIDs/names to the Mojang API for skins, and downloads of the vanilla client jar
+(Mojang) and the server's resource pack. Everything is cached (default: the system temp directory).
+
+**Is the plugin reachable from the internet?** No. It listens on a unix socket file (`.mcmanager.sock`) in the server
+folder, which only processes in the container and Wings can reach. No ports, no tokens.
+
+**Can I edit a player while they are online without the plugin?** Partly: game mode, XP, effects, teleports and
+single item slots go through console commands. Health, hunger and flight need the plugin or the player to be offline.
+
+**What happens if I edit an offline player?** Their `.dat` file is rewritten (the previous one is kept as
+`<uuid>.dat_old`, like the game does) and the changes apply when they join.
+
+---
+
+## How it works
+
+```text
+Browser ──HTTP──▶ Panel + extension ──Wings API──▶ server files (NBT, JSON, region files)
+                          │
+                          └──Wings socket tunnel──▶ .mcmanager.sock ──▶ helper plugin (live data)
+```
+
+- **Backend** (`src/`, Rust): reads files through the Wings file API, parses NBT (binary and SNBT, gzip/zlib,
+  modified UTF-8) and region files itself, and talks to the plugin over newline-delimited JSON on the socket tunnel.
+  - `mc/world.rs` detects the world layout from what is on disk (legacy, 26.1+, Bukkit extra worlds, datapack
+    dimensions)
+  - `mc/item.rs` converts item stacks for every storage format since 1.13 (legacy `tag`, 1.20.5–1.21.4 data
+    components with JSON text, 1.21.5+ components with NBT text) into one view model and back, keeping unknown
+    components untouched
+  - `mc/player.rs` reads and patches player data, including the 1.21.5 move of armor/off hand into `equipment`
+  - `players.rs` decides per change whether it goes to the plugin, the player file or the console
+  - `mc/assets.rs`, `mc/models.rs`, `mc/colors.rs`, `mc/region.rs`: the vanilla client jar plus resource pack as an
+    asset stack, item model resolution (`items/*.json` select/condition/special and legacy `models/item`), block
+    colors averaged from textures, and map rendering for chunk formats 1.13–26.x
+  - `detect.rs` hashes the jar (Wings fingerprints) and asks mcjars.app; `level.dat` and the plugin fill the gaps
+- **Frontend** (`frontend/src/`, React): the pages, plus a small canvas renderer that draws block models
+  isometrically (and the 3D skin with the same code), the bitmap font renderer, and the map viewer.
+- **Plugin** (`plugin/`, Java 17, no dependencies): unix domain socket server, request handlers per platform, history
+  log in `plugins/CalagopusMcManager/history/<uuid>.jsonl`, freeze/mute state. Items travel as full NBT on Paper
+  (`serializeAsBytes`), so nothing is lost.
+
+## Building
+
+```bash
+# helper plugin → src/assets/CalagopusMcManager.jar (embedded into the extension)
+cd plugin && ./gradlew bundle && cd ..
+# extension archive → dist/dev_xcrafttm_mcmanager.c7s.zip
+python3 scripts/package.py
+```
+
+Development inside a panel checkout (release-1.2.5 or newer):
+
+```bash
+scripts/dev-link.sh /path/to/panel        # copies the extension in; run again after changes
+cd /path/to/panel/frontend && pnpm typecheck && pnpm biome:validate
+cd .. && SQLX_OFFLINE=true cargo clippy -p dev_xcrafttm_mcmanager -- -D warnings
+SQLX_OFFLINE=true cargo test -p dev_xcrafttm_mcmanager
+```
+
+See [docs/ROADMAP.md](docs/ROADMAP.md) for what comes next (Content, Configs, Quick Settings, Worlds, …).
+
+## License
+
+All rights reserved. See [LICENSE](LICENSE).

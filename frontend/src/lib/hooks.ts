@@ -1,0 +1,157 @@
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useCallback } from 'react';
+import { httpErrorToHuman } from '@/api/axios.ts';
+import { useServerCan } from '@/plugins/usePermissions.ts';
+import { useToast } from '@/providers/ToastProvider.tsx';
+import { useServerStore } from '@/stores/server.ts';
+import { useExtTranslations } from '../translations.ts';
+import { api, qk } from './api.ts';
+import type { InventoryOp, PlayerAction, PlayerPatch } from './types.ts';
+
+export const PERMS = {
+  read: 'mc-manager.players-read',
+  edit: 'mc-manager.players-edit',
+  inventory: 'mc-manager.players-inventory',
+  moderate: 'mc-manager.players-moderate',
+  notes: 'mc-manager.players-notes',
+  map: 'mc-manager.map',
+  plugin: 'mc-manager.plugin',
+} as const;
+
+export function useServerUuid() {
+  return useServerStore((s) => s.server.uuid);
+}
+
+export function useOverview() {
+  const server = useServerUuid();
+  return useQuery({
+    queryKey: qk(server, 'overview'),
+    queryFn: () => api.overview(server),
+    staleTime: 30_000,
+    refetchOnWindowFocus: false,
+  });
+}
+
+export function usePlayers() {
+  const server = useServerUuid();
+  return useQuery({
+    queryKey: qk(server, 'players'),
+    queryFn: () => api.players(server),
+    refetchInterval: (q) => (q.state.data?.plugin ? 5000 : 15000),
+    refetchIntervalInBackground: false,
+  });
+}
+
+export function usePlayer(uuid: string) {
+  const server = useServerUuid();
+  return useQuery({
+    queryKey: qk(server, 'player', uuid),
+    queryFn: () => api.player(server, uuid),
+    refetchInterval: (q) => (q.state.data?.source === 'live' ? 3000 : 20000),
+    refetchIntervalInBackground: false,
+  });
+}
+
+export function useCan() {
+  return {
+    read: useServerCan(PERMS.read),
+    edit: useServerCan(PERMS.edit),
+    inventory: useServerCan(PERMS.inventory),
+    moderate: useServerCan(PERMS.moderate),
+    notes: useServerCan(PERMS.notes),
+    map: useServerCan(PERMS.map),
+    plugin: useServerCan(PERMS.plugin),
+  };
+}
+
+/** Mutations on one player with toasts and cache refresh. */
+export function usePlayerMutations(uuid: string, name: string | null | undefined) {
+  const server = useServerUuid();
+  const client = useQueryClient();
+  const { addToast } = useToast();
+  const { t } = useExtTranslations();
+
+  const refresh = useCallback(() => {
+    client.invalidateQueries({ queryKey: qk(server, 'player', uuid) });
+    client.invalidateQueries({ queryKey: qk(server, 'players') });
+  }, [client, server, uuid]);
+
+  const done = useCallback(
+    (channel: string) => {
+      const key =
+        channel === 'plugin' ? 'toast.appliedLive' : channel === 'file' ? 'toast.appliedFile' : 'toast.appliedConsole';
+      addToast(t(key as 'toast.appliedLive', {}), 'success');
+      refresh();
+    },
+    [addToast, t, refresh],
+  );
+
+  const fail = useCallback(
+    (e: unknown) => {
+      addToast(httpErrorToHuman(e), 'error');
+      refresh();
+      throw e;
+    },
+    [addToast, refresh],
+  );
+
+  return {
+    refresh,
+    update: (patch: PlayerPatch) =>
+      api
+        .updatePlayer(server, uuid, name, patch)
+        .then((r) => done(r.channel))
+        .catch(fail),
+    inventory: (ops: InventoryOp[]) =>
+      api
+        .inventory(server, uuid, name, ops)
+        .then((r) => done(r.channel))
+        .catch(fail),
+    action: (action: PlayerAction) =>
+      api
+        .action(server, uuid, name, action)
+        .then((r) => done(r.channel))
+        .catch(fail),
+  };
+}
+
+export function relativeTime(ms: number | null | undefined, locale?: string) {
+  if (!ms) return '—';
+  const diff = (ms - Date.now()) / 1000;
+  const abs = Math.abs(diff);
+  const rtf = new Intl.RelativeTimeFormat(locale, { numeric: 'auto' });
+  if (abs < 60) return rtf.format(Math.round(diff), 'second');
+  if (abs < 3600) return rtf.format(Math.round(diff / 60), 'minute');
+  if (abs < 86400) return rtf.format(Math.round(diff / 3600), 'hour');
+  if (abs < 86400 * 30) return rtf.format(Math.round(diff / 86400), 'day');
+  if (abs < 86400 * 365) return rtf.format(Math.round(diff / 86400 / 30), 'month');
+  return rtf.format(Math.round(diff / 86400 / 365), 'year');
+}
+
+export function formatDuration(ms: number) {
+  const s = Math.floor(ms / 1000);
+  const d = Math.floor(s / 86400),
+    h = Math.floor((s % 86400) / 3600),
+    m = Math.floor((s % 3600) / 60);
+  if (d > 0) return `${d}d ${h}h`;
+  if (h > 0) return `${h}h ${m}m`;
+  if (m > 0) return `${m}m ${s % 60}s`;
+  return `${s}s`;
+}
+
+/** Heuristic for the sidebar: does this server run Minecraft: Java Edition? */
+export function isMinecraftServer(
+  server: { egg?: { name?: string; features?: string[] }; startup?: string; image?: string } | null | undefined,
+) {
+  if (!server?.egg) return false;
+  const features = server.egg.features ?? [];
+  if (features.some((f) => ['eula', 'java_version', 'minecraft', 'mc_version'].includes(f.toLowerCase()))) return true;
+  const name = server.egg.name ?? '';
+  if (
+    /minecraft|paper|spigot|bukkit|purpur|folia|velocity|bungee|waterfall|fabric|forge|quilt|sponge|pufferfish|mohist|arclight|leaf|vanilla/i.test(
+      name,
+    )
+  )
+    return true;
+  return /\.jar\b/.test(server.startup ?? '') && /java/i.test(`${server.startup} ${server.image}`);
+}

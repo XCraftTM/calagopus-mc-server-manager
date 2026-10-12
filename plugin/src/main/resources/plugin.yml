@@ -1,0 +1,8 @@
+name: CalagopusMcManager
+version: '${version}'
+main: dev.xcrafttm.mcmanager.bukkit.McManagerBukkit
+api-version: '1.18'
+folia-supported: true
+author: XCraftTM
+description: Live data and remote management for the Calagopus Minecraft Server Manager extension.
+website: https://github.com/XCraftTM/calagopus-mc-server-manager

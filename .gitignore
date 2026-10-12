@@ -1,0 +1,7 @@
+target/
+node_modules/
+dist/
+frontend/tsconfig.json
+plugin/build/
+plugin/.gradle/
+*.log

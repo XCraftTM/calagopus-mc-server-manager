@@ -1,0 +1,66 @@
+import { faChevronDown, faChevronRight, faCube } from '@fortawesome/free-solid-svg-icons';
+import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
+import type { ReactNode } from 'react';
+import { z } from 'zod';
+import Divider from '@/elements/layout/Divider.tsx';
+import { useUserSetting } from '@/lib/userSettings.ts';
+import { useServerCan } from '@/plugins/usePermissions.ts';
+import { useServerStore } from '@/stores/server.ts';
+import { isMinecraftServer, PERMS } from '../lib/hooks.ts';
+import { useExtTranslations } from '../translations.ts';
+
+/** Our sidebar routes, in display order, with the permissions that make them visible. */
+export const SIDEBAR_ROUTES = [
+  { path: '/minecraft', permission: [PERMS.read, PERMS.map, PERMS.plugin] },
+  { path: '/minecraft/players', permission: [PERMS.read] },
+  { path: '/minecraft/map', permission: [PERMS.map] },
+] as const;
+
+const COLLAPSED = z.boolean();
+
+export const isOurLink = (to: string | undefined) => !!to && SIDEBAR_ROUTES.some((r) => to.endsWith(r.path));
+
+/**
+ * Wraps each of our sidebar links. The panel has no categories for server routes, so the first
+ * visible link also draws a collapsible "Minecraft" section header, and every link hides itself on
+ * servers that don't run Minecraft.
+ */
+export default function SidebarCategory({ to, children }: { to: string; children: ReactNode }) {
+  const { t } = useExtTranslations();
+  const server = useServerStore((s) => s.server);
+  const [collapsed, setCollapsed] = useUserSetting('dev.xcrafttm.mcmanager::sidebar_collapsed', COLLAPSED, false);
+  const visible = [
+    useServerCan([...SIDEBAR_ROUTES[0].permission], true),
+    useServerCan([...SIDEBAR_ROUTES[1].permission], true),
+    useServerCan([...SIDEBAR_ROUTES[2].permission], true),
+  ];
+
+  if (!isMinecraftServer(server)) return null;
+  const mine = SIDEBAR_ROUTES.findIndex((r) => to.endsWith(r.path));
+  const first = visible.findIndex(Boolean);
+  const header =
+    mine === first ? (
+      <Divider
+        className='my-2 mcm-sidebar-category'
+        label={
+          <button
+            type='button'
+            className='mcm-sidebar-toggle'
+            onClick={() => setCollapsed(!collapsed)}
+            aria-expanded={!collapsed}
+          >
+            <FontAwesomeIcon icon={faCube} />
+            <span>{t('sidebar.category', {})}</span>
+            <FontAwesomeIcon icon={collapsed ? faChevronRight : faChevronDown} size='xs' />
+          </button>
+        }
+      />
+    ) : null;
+
+  return (
+    <>
+      {header}
+      {!collapsed && children}
+    </>
+  );
+}

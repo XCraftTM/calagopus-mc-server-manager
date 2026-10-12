@@ -1,0 +1,482 @@
+// Mirrors of the backend's JSON (snake_case, as sent). See src/mc/*.rs and src/players.rs.
+
+export type TextComponent = string | TextComponentObject | TextComponent[];
+export interface TextComponentObject {
+  text?: string;
+  translate?: string;
+  with?: TextComponent[];
+  fallback?: string;
+  color?: string;
+  bold?: boolean;
+  italic?: boolean;
+  underlined?: boolean;
+  strikethrough?: boolean;
+  obfuscated?: boolean;
+  extra?: TextComponent[];
+  [key: string]: unknown;
+}
+
+export interface Enchant {
+  id: string;
+  level: number;
+}
+
+export interface EffectInstance {
+  id: string;
+  amplifier: number;
+  duration: number;
+  ambient?: boolean;
+  show_particles?: boolean;
+  show_icon?: boolean;
+}
+
+export interface PotionInfo {
+  potion: string | null;
+  custom_color: number | null;
+  effects: EffectInstance[];
+}
+
+export interface TrimInfo {
+  material: string;
+  pattern: string;
+}
+
+export interface AttributeModifierView {
+  attribute: string;
+  amount: number;
+  operation: string;
+  slot: string | null;
+}
+
+export interface ItemView {
+  slot: number | null;
+  id: string;
+  count: number;
+  name: TextComponent | null;
+  item_name: TextComponent | null;
+  lore: TextComponent[];
+  enchantments: Enchant[];
+  stored_enchantments: Enchant[];
+  damage: number | null;
+  max_damage: number | null;
+  unbreakable: boolean;
+  glint: boolean | null;
+  dyed_color: number | null;
+  potion: PotionInfo | null;
+  trim: TrimInfo | null;
+  rarity: string | null;
+  custom_model_data: string | null;
+  attribute_modifiers: AttributeModifierView[];
+  hide_tooltip: boolean;
+  hidden_components: string[];
+  repair_cost: number | null;
+  profile_name: string | null;
+  profile_texture: string | null;
+  container: ItemView[] | null;
+  container_kind: string | null;
+  extra: Record<string, string>;
+  raw: string;
+}
+
+export interface ItemSpec {
+  raw?: string | null;
+  id: string;
+  count: number;
+  name?: TextComponent | null;
+  lore?: TextComponent[];
+  enchantments?: Enchant[];
+  stored_enchantments?: Enchant[];
+  damage?: number | null;
+  unbreakable?: boolean;
+  glint?: boolean | null;
+  dyed_color?: number | null;
+  potion?: PotionInfo | null;
+  trim?: TrimInfo | null;
+  extra?: Record<string, string>;
+  container?: { slot: number; item: ItemSpec }[] | null;
+}
+
+export interface Abilities {
+  flying: boolean;
+  may_fly: boolean;
+  instabuild: boolean;
+  invulnerable: boolean;
+  may_build: boolean;
+  walk_speed: number;
+  fly_speed: number;
+}
+
+export interface AttributeView {
+  id: string;
+  base: number;
+  value: number;
+  modifiers: { id: string; amount: number; operation: string }[];
+}
+
+export interface Location {
+  dimension: string;
+  x: number;
+  y: number;
+  z: number;
+  yaw?: number | null;
+  forced?: boolean | null;
+}
+
+export interface Equipment {
+  head: ItemView | null;
+  chest: ItemView | null;
+  legs: ItemView | null;
+  feet: ItemView | null;
+  offhand: ItemView | null;
+  body: ItemView | null;
+}
+
+export type GameMode = 'survival' | 'creative' | 'adventure' | 'spectator';
+
+export interface PlayerView {
+  uuid: string;
+  name: string | null;
+  data_version: number;
+  dimension: string;
+  pos: [number, number, number];
+  rotation: [number, number];
+  health: number;
+  max_health: number;
+  absorption: number;
+  food: number;
+  saturation: number;
+  exhaustion: number;
+  xp_level: number;
+  xp_progress: number;
+  xp_total: number;
+  score: number;
+  gamemode: GameMode;
+  previous_gamemode: GameMode | null;
+  abilities: Abilities;
+  air: number;
+  fire: number;
+  on_ground: boolean;
+  fall_flying: boolean;
+  selected_slot: number;
+  effects: EffectInstance[];
+  attributes: AttributeView[];
+  respawn: Location | null;
+  last_death: Location | null;
+  first_played: number | null;
+  last_played: number | null;
+  inventory: ItemView[];
+  equipment: Equipment;
+  ender_chest: ItemView[];
+  recipe_count: number;
+}
+
+export interface BanInfo {
+  reason: string | null;
+  source: string | null;
+  created: string | null;
+  expires: string | null;
+}
+
+export interface PlayerSummary {
+  uuid: string;
+  name: string | null;
+  online: boolean;
+  op_level: number | null;
+  whitelisted: boolean;
+  banned: BanInfo | null;
+  last_seen: number | null;
+  has_data: boolean;
+  gamemode: GameMode | null;
+  health: number | null;
+  max_health: number | null;
+  food: number | null;
+  xp_level: number | null;
+  dimension: string | null;
+  world: string | null;
+  pos: [number, number, number] | null;
+  yaw: number | null;
+  ping: number | null;
+  server: string | null;
+  skin: string | null;
+}
+
+export interface PingResult {
+  online: number;
+  max: number;
+  version: string | null;
+  protocol: number | null;
+  sample: [string, string][];
+  motd: TextComponent;
+  favicon: string | null;
+}
+
+export interface LiveServer {
+  name?: string;
+  version?: string;
+  minecraft_version?: string;
+  max_players?: number;
+  online_players?: number;
+  whitelist?: boolean;
+  online_mode?: boolean;
+  motd?: string;
+  tps?: number[];
+  mspt?: number;
+  memory_used?: number;
+  memory_max?: number;
+  uptime_ms?: number;
+  plugins?: number;
+  servers?: { name: string; address: string; players: number }[];
+}
+
+export interface PlayerList {
+  players: PlayerSummary[];
+  plugin: boolean;
+  plugin_error: string | null;
+  ping: PingResult | null;
+  server: LiveServer | null;
+  online_count: number;
+  max_players: number | null;
+}
+
+export type OnlineState = 'online' | 'offline' | 'unknown';
+
+export interface LivePlayerExtras {
+  ip?: string;
+  locale?: string;
+  client_brand?: string;
+  client_version?: string;
+  display_name?: string;
+  ping?: number;
+  world?: string;
+  frozen?: boolean;
+  muted?: boolean;
+  server?: string;
+  proxy?: boolean;
+  [key: string]: unknown;
+}
+
+export interface PlayerDetail {
+  summary: PlayerSummary;
+  data: PlayerView | null;
+  source: 'live' | 'saved' | 'none';
+  saved_at: number | null;
+  live: LivePlayerExtras | null;
+  online_state: OnlineState;
+  editable: boolean;
+  edit_channel: 'plugin' | 'file' | 'console' | 'none';
+  plugin: boolean;
+}
+
+export interface PlayerPatch {
+  health?: number;
+  food?: number;
+  saturation?: number;
+  xp_level?: number;
+  xp_progress?: number;
+  gamemode?: GameMode;
+  fire?: number;
+  air?: number;
+  absorption?: number;
+  flying?: boolean;
+  may_fly?: boolean;
+  invulnerable?: boolean;
+  walk_speed?: number;
+  fly_speed?: number;
+  selected_slot?: number;
+  location?: Location;
+  effects?: EffectInstance[];
+}
+
+export type InventoryOp =
+  | { op: 'set'; slot: string; item: ItemSpec | null }
+  | { op: 'move'; from: string; to: string }
+  | { op: 'clear'; target: 'inventory' | 'ender' | 'armor' | 'all' };
+
+export type PlayerAction =
+  | { action: 'kick'; reason?: string | null }
+  | { action: 'ban'; reason?: string | null; duration_minutes?: number | null }
+  | { action: 'unban' }
+  | { action: 'ban_ip'; reason?: string | null }
+  | { action: 'op' }
+  | { action: 'deop' }
+  | { action: 'whitelist_add' }
+  | { action: 'whitelist_remove' }
+  | { action: 'message'; message: TextComponent }
+  | { action: 'title'; title: TextComponent; subtitle?: TextComponent | null }
+  | { action: 'kill' }
+  | { action: 'heal' }
+  | { action: 'feed' }
+  | { action: 'clear_effects' }
+  | { action: 'strike' }
+  | { action: 'teleport_to_player'; target: string }
+  | { action: 'teleport_to_spawn' }
+  | { action: 'freeze'; enabled: boolean }
+  | { action: 'mute'; enabled: boolean; minutes?: number | null }
+  | { action: 'send_to_server'; server: string };
+
+export interface Hello {
+  protocol: number;
+  plugin_version: string;
+  platform: string;
+  software: string;
+  software_version: string;
+  minecraft_version: string | null;
+  data_version: number | null;
+  capabilities: string[];
+}
+
+export interface Dimension {
+  id: string;
+  path: string;
+  world_folder: string;
+}
+
+export interface WorldLayout {
+  kind: 'legacy' | 'modern';
+  level_name: string;
+  player_data: string;
+  stats: string;
+  advancements: string;
+  dimensions: Dimension[];
+}
+
+export interface McjarsBuild {
+  software: string;
+  version: string | null;
+  project_version: string | null;
+  build: string;
+  java: number | null;
+  experimental: boolean;
+  latest_build: string | null;
+}
+
+export interface ServerInfo {
+  jar: string | null;
+  jar_sha256: string | null;
+  mcjars: McjarsBuild | null;
+  software: string | null;
+  minecraft_version: string | null;
+  data_version: number | null;
+  is_proxy: boolean;
+  plugin_platform: 'bukkit' | 'velocity' | 'none';
+  layout: WorldLayout | null;
+  plugin_installed: boolean;
+  plugin: Hello | null;
+  plugin_error: string | null;
+  properties: Record<string, string>;
+}
+
+export interface Overview {
+  info: ServerInfo;
+  plugin_bundled_version: string;
+}
+
+export interface Stats {
+  stats: Record<string, Record<string, number>>;
+  DataVersion?: number;
+}
+
+export interface AdvancementProgress {
+  id: string;
+  done: boolean;
+  criteria: Record<string, string>;
+}
+
+export interface AdvancementDef {
+  id: string;
+  parent: string | null;
+  title: TextComponent;
+  description: TextComponent;
+  icon: string | null;
+  frame: 'task' | 'goal' | 'challenge' | string;
+  hidden: boolean;
+  requirements: number;
+}
+
+export interface Advancements {
+  progress: AdvancementProgress[];
+  definitions: AdvancementDef[];
+}
+
+export interface HistoryEvent {
+  t: number;
+  type: string;
+  [key: string]: unknown;
+}
+
+export interface Note {
+  uuid: string;
+  author_uuid: string | null;
+  author_name: string;
+  content: string;
+  created: string;
+}
+
+export interface RegionInfo {
+  x: number;
+  z: number;
+  modified: number;
+  size: number;
+}
+
+export interface DimensionMap {
+  id: string;
+  regions: RegionInfo[];
+}
+
+export interface MapIndex {
+  dimensions: DimensionMap[];
+  worlds: { name: string; dimension: string; spawn: [number, number, number] }[] | null;
+  enabled: boolean;
+  saved_positions: {
+    uuid: string;
+    name: string | null;
+    dimension: string;
+    pos: [number, number, number];
+    last_seen: number;
+  }[];
+}
+
+export interface TintSource {
+  kind: string;
+  color: number;
+}
+
+export interface ResolvedModel {
+  kind: 'flat' | 'block' | 'special' | 'missing';
+  layers: string[];
+  tints: (TintSource | null)[];
+  elements: BlockElement[];
+  gui: { rotation?: number[]; translation?: number[]; scale?: number[] } | null;
+  special: string | null;
+  special_texture: string | null;
+  particle: string | null;
+}
+
+export interface BlockFace {
+  texture: string | null;
+  uv?: [number, number, number, number];
+  rotation?: number;
+  tintindex?: number;
+  cullface?: string;
+}
+
+export interface BlockElement {
+  from: [number, number, number];
+  to: [number, number, number];
+  rotation?: { origin: [number, number, number]; axis: 'x' | 'y' | 'z'; angle: number; rescale?: boolean };
+  faces: Partial<Record<'north' | 'south' | 'east' | 'west' | 'up' | 'down', BlockFace>>;
+  shade?: boolean;
+}
+
+export interface ExtensionSettings {
+  mojang_lookups: boolean;
+  mcjars_lookups: boolean;
+  game_assets: boolean;
+  resource_packs: boolean;
+  max_resource_pack_mb: number;
+  maps: boolean;
+  max_region_mb: number;
+  cache_directory: string;
+  bridge_timeout_seconds: number;
+}

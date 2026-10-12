@@ -1,0 +1,269 @@
+//! Game assets: the vanilla client jar for a Minecraft version, optionally overlaid with the server's
+//! resource pack (`resource-pack=` in server.properties), the same way the client stacks a server
+//! pack on top of the vanilla one.
+
+use parking_lot::Mutex;
+use std::{
+    collections::HashMap,
+    io::Read,
+    path::{Path, PathBuf},
+    sync::{Arc, LazyLock},
+};
+
+const VERSION_MANIFEST: &str = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json";
+const MAX_FILE: u64 = 32 * 1024 * 1024;
+
+pub struct ZipSource {
+    archive: Mutex<zip::ZipArchive<std::fs::File>>,
+    /// Entry names (for listings such as "all item models").
+    names: Vec<String>,
+}
+
+impl ZipSource {
+    pub fn open(path: &Path) -> anyhow::Result<Self> {
+        let archive = zip::ZipArchive::new(std::fs::File::open(path)?)?;
+        let names = archive.file_names().map(str::to_string).collect();
+        Ok(Self { archive: Mutex::new(archive), names })
+    }
+
+    pub fn read(&self, name: &str) -> Option<Vec<u8>> {
+        let mut archive = self.archive.lock();
+        let mut f = archive.by_name(name).ok()?;
+        if f.size() > MAX_FILE {
+            return None;
+        }
+        let mut buf = Vec::with_capacity(f.size() as usize);
+        f.read_to_end(&mut buf).ok()?;
+        Some(buf)
+    }
+}
+
+/// A stack of sources; earlier sources win.
+#[derive(Clone)]
+pub struct AssetStack {
+    pub version: String,
+    pub sources: Vec<Arc<ZipSource>>,
+    /// Some resource packs nest everything in a sub folder (zip of a folder); prefix per source.
+    pub prefixes: Vec<String>,
+}
+
+impl AssetStack {
+    pub fn read(&self, path: &str) -> Option<Vec<u8>> {
+        for (src, prefix) in self.sources.iter().zip(&self.prefixes) {
+            if let Some(b) = src.read(&format!("{prefix}{path}")) {
+                return Some(b);
+            }
+        }
+        None
+    }
+
+    pub fn read_json(&self, path: &str) -> Option<serde_json::Value> {
+        serde_json::from_slice(&self.read(path)?).ok()
+    }
+
+    /// Entry names below `dir` across all sources (deduplicated, without the source prefix).
+    pub fn list(&self, dir: &str) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for (src, prefix) in self.sources.iter().zip(&self.prefixes) {
+            let full = format!("{prefix}{dir}");
+            for n in &src.names {
+                if let Some(rest) = n.strip_prefix(&full)
+                    && !rest.is_empty()
+                    && !rest.ends_with('/')
+                    && seen.insert(rest.to_string())
+                {
+                    out.push(rest.to_string());
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+}
+
+pub struct AssetManager {
+    pub cache_dir: PathBuf,
+    client: reqwest::Client,
+    jars: Mutex<HashMap<String, Arc<ZipSource>>>,
+    packs: Mutex<HashMap<String, Arc<ZipSource>>>,
+    download_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+}
+
+static MANAGER: LazyLock<Mutex<Option<Arc<AssetManager>>>> = LazyLock::new(|| Mutex::new(None));
+
+impl AssetManager {
+    pub fn new(cache_dir: PathBuf, client: reqwest::Client) -> Self {
+        Self {
+            cache_dir,
+            client,
+            jars: Mutex::new(HashMap::new()),
+            packs: Mutex::new(HashMap::new()),
+            download_locks: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// The process-wide manager (created on first use).
+    pub fn global(cache_dir: &Path, client: &reqwest::Client) -> Arc<AssetManager> {
+        let mut m = MANAGER.lock();
+        if let Some(existing) = m.as_ref()
+            && existing.cache_dir == cache_dir
+        {
+            return existing.clone();
+        }
+        let created = Arc::new(AssetManager::new(cache_dir.to_path_buf(), client.clone()));
+        *m = Some(created.clone());
+        created
+    }
+
+    fn lock_for(&self, key: &str) -> Arc<tokio::sync::Mutex<()>> {
+        self.download_locks.lock().entry(key.to_string()).or_default().clone()
+    }
+
+    async fn download(&self, url: &str, dest: &Path, max_size: u64) -> anyhow::Result<()> {
+        use futures_util::StreamExt;
+        use tokio::io::AsyncWriteExt;
+
+        if let Some(parent) = dest.parent() {
+            tokio::fs::create_dir_all(parent).await?;
+        }
+        let resp = self.client.get(url).send().await?.error_for_status()?;
+        if let Some(len) = resp.content_length()
+            && len > max_size
+        {
+            anyhow::bail!("download is larger than {} MiB", max_size / 1024 / 1024);
+        }
+        let tmp = dest.with_extension(format!("part-{}", rand::random::<u32>()));
+        let mut file = tokio::fs::File::create(&tmp).await?;
+        let mut stream = resp.bytes_stream();
+        let mut total = 0u64;
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk?;
+            total += chunk.len() as u64;
+            if total > max_size {
+                drop(file);
+                let _ = tokio::fs::remove_file(&tmp).await;
+                anyhow::bail!("download is larger than {} MiB", max_size / 1024 / 1024);
+            }
+            file.write_all(&chunk).await?;
+        }
+        file.flush().await?;
+        drop(file);
+        tokio::fs::rename(&tmp, dest).await?;
+        Ok(())
+    }
+
+    /// Path of the vanilla client jar for `version`, downloading it on first use.
+    pub async fn client_jar(&self, version: &str) -> anyhow::Result<Arc<ZipSource>> {
+        if !version.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ' ')) || version.is_empty() {
+            anyhow::bail!("invalid minecraft version");
+        }
+        if let Some(j) = self.jars.lock().get(version) {
+            return Ok(j.clone());
+        }
+        let lock = self.lock_for(&format!("jar:{version}"));
+        let _guard = lock.lock().await;
+        if let Some(j) = self.jars.lock().get(version) {
+            return Ok(j.clone());
+        }
+
+        let path = self.cache_dir.join("client").join(format!("{version}.jar"));
+        if tokio::fs::metadata(&path).await.is_err() {
+            let manifest: serde_json::Value = self.client.get(VERSION_MANIFEST).send().await?.error_for_status()?.json().await?;
+            let entry = manifest["versions"]
+                .as_array()
+                .and_then(|v| v.iter().find(|e| e["id"].as_str() == Some(version)))
+                .ok_or_else(|| anyhow::anyhow!("minecraft version {version} not found in the Mojang version manifest"))?;
+            let url = entry["url"].as_str().ok_or_else(|| anyhow::anyhow!("version entry has no url"))?;
+            let meta: serde_json::Value = self.client.get(url).send().await?.error_for_status()?.json().await?;
+            let jar = meta["downloads"]["client"]["url"]
+                .as_str()
+                .ok_or_else(|| anyhow::anyhow!("version {version} has no client download"))?;
+            tracing::info!(version, "downloading minecraft client jar for assets");
+            self.download(jar, &path, 512 * 1024 * 1024).await?;
+        }
+        let p = path.clone();
+        let source = Arc::new(tokio::task::spawn_blocking(move || ZipSource::open(&p)).await??);
+        self.jars.lock().insert(version.to_string(), source.clone());
+        Ok(source)
+    }
+
+    /// Server resource pack, cached by URL (+ sha1 if the server declares one).
+    pub async fn resource_pack(&self, url: &str, sha1: Option<&str>, max_mb: u64) -> anyhow::Result<Arc<ZipSource>> {
+        use sha2::Digest;
+        if !(url.starts_with("https://") || url.starts_with("http://")) {
+            anyhow::bail!("resource pack url must be http(s)");
+        }
+        let key = hex::encode(sha2::Sha256::digest(format!("{url}#{}", sha1.unwrap_or_default())));
+        if let Some(p) = self.packs.lock().get(&key) {
+            return Ok(p.clone());
+        }
+        let lock = self.lock_for(&format!("pack:{key}"));
+        let _guard = lock.lock().await;
+        if let Some(p) = self.packs.lock().get(&key) {
+            return Ok(p.clone());
+        }
+        let path = self.cache_dir.join("packs").join(format!("{key}.zip"));
+        if tokio::fs::metadata(&path).await.is_err() {
+            tracing::info!(url, "downloading server resource pack");
+            self.download(url, &path, max_mb * 1024 * 1024).await?;
+        }
+        let p = path.clone();
+        let source = Arc::new(tokio::task::spawn_blocking(move || ZipSource::open(&p)).await??);
+        self.packs.lock().insert(key, source.clone());
+        Ok(source)
+    }
+
+    /// Vanilla assets for `version`, with the server pack on top when given.
+    pub async fn stack(&self, version: &str, pack: Option<(&str, Option<&str>)>, max_pack_mb: u64) -> anyhow::Result<AssetStack> {
+        let vanilla = self.client_jar(version).await?;
+        let mut sources = Vec::new();
+        let mut prefixes = Vec::new();
+        if let Some((url, sha1)) = pack {
+            match self.resource_pack(url, sha1, max_pack_mb).await {
+                Ok(p) => {
+                    // find where `assets/` lives inside the pack (root or a single sub folder)
+                    let prefix = p
+                        .names
+                        .iter()
+                        .filter_map(|n| n.find("assets/").map(|i| n[..i].to_string()))
+                        .min_by_key(|p| p.len())
+                        .unwrap_or_default();
+                    sources.push(p);
+                    prefixes.push(prefix);
+                }
+                Err(e) => tracing::warn!(url, "could not load server resource pack: {e:#}"),
+            }
+        }
+        sources.push(vanilla);
+        prefixes.push(String::new());
+        Ok(AssetStack { version: version.to_string(), sources, prefixes })
+    }
+}
+
+/// Content type for an asset path (only what the frontend needs).
+pub fn content_type(path: &str) -> &'static str {
+    match path.rsplit('.').next() {
+        Some("png") => "image/png",
+        Some("json") | Some("mcmeta") => "application/json",
+        Some("ogg") => "audio/ogg",
+        _ => "application/octet-stream",
+    }
+}
+
+/// Only these asset folders are served to the browser.
+pub fn is_servable(path: &str) -> bool {
+    let ok_chars = path
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '/'));
+    ok_chars
+        && !path.contains("..")
+        && path.starts_with("assets/")
+        && (path.contains("/textures/")
+            || path.contains("/models/")
+            || path.contains("/items/")
+            || path.contains("/blockstates/")
+            || path.contains("/lang/")
+            || path.contains("/font/")
+            || path.contains("/atlases/"))
+}

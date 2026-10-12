@@ -1,0 +1,241 @@
+//! Everything a request about one server needs: Wings access, cached detection, the world layout,
+//! the plugin bridge and game assets.
+
+use crate::{
+    bridge::{self, BridgeError, Hello},
+    detect::{self, PluginPlatform, ServerInfo},
+    mc::{
+        assets::{AssetManager, AssetStack},
+        fs::ServerFs,
+        world,
+    },
+    settings::{self, ExtensionSettingsData},
+    wings::WingsFs,
+};
+use parking_lot::Mutex;
+use serde_json::Value;
+use shared::{State, models::server::Server};
+use std::{
+    collections::HashMap,
+    sync::LazyLock,
+    time::{Duration, Instant},
+};
+use wings_api::client::WingsClient;
+
+static INFO_CACHE: LazyLock<Mutex<HashMap<uuid::Uuid, (Instant, ServerInfo)>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+const INFO_TTL: Duration = Duration::from_secs(120);
+
+pub struct Ctx {
+    pub state: State,
+    pub server: Server,
+    pub client: std::sync::Arc<WingsClient>,
+    pub fs: WingsFs,
+    pub settings: ExtensionSettingsData,
+}
+
+impl Ctx {
+    pub async fn new(state: &State, server: Server) -> anyhow::Result<Self> {
+        let client = std::sync::Arc::new(server.node.fetch_cached(&state.database).await?.api_client(&state.database).await?);
+        let fs = WingsFs { client: client.clone(), server: server.uuid };
+        Ok(Self { state: state.clone(), settings: settings::get(state).await, server, client, fs })
+    }
+
+    pub fn uuid(&self) -> uuid::Uuid {
+        self.server.uuid
+    }
+
+    pub fn timeout(&self) -> Duration {
+        Duration::from_secs(self.settings.bridge_timeout_seconds as u64)
+    }
+
+    pub async fn bridge(&self, kind: &str, params: Value) -> Result<Value, BridgeError> {
+        bridge::request(&self.client, self.server.uuid, kind, params, self.timeout()).await
+    }
+
+    pub async fn hello(&self) -> Result<Hello, BridgeError> {
+        bridge::hello(&self.client, self.server.uuid, Duration::from_secs(4).min(self.timeout())).await
+    }
+
+    /// Server detection, cached for two minutes (`refresh` bypasses the cache).
+    pub async fn info(&self, refresh: bool) -> anyhow::Result<ServerInfo> {
+        if !refresh
+            && let Some((at, info)) = INFO_CACHE.lock().get(&self.server.uuid)
+            && at.elapsed() < INFO_TTL
+        {
+            return Ok(info.clone());
+        }
+        let info = self.detect().await?;
+        INFO_CACHE.lock().insert(self.server.uuid, (Instant::now(), info.clone()));
+        Ok(info)
+    }
+
+    pub fn invalidate(&self) {
+        INFO_CACHE.lock().remove(&self.server.uuid);
+    }
+
+    async fn variables(&self) -> Vec<(String, String)> {
+        match shared::models::server_variable::ServerVariable::all_by_server_uuid_egg_uuid(
+            &self.state.database,
+            self.server.uuid,
+            self.server.egg.uuid,
+        )
+        .await
+        {
+            Ok(vars) => vars
+                .into_iter()
+                .map(|v| (v.variable.env_variable.to_string(), v.value.to_string()))
+                .collect(),
+            Err(_) => Vec::new(),
+        }
+    }
+
+    async fn detect(&self) -> anyhow::Result<ServerInfo> {
+        let fs: &dyn ServerFs = &self.fs;
+        let root = fs.list("").await?.unwrap_or_default();
+        let root_jars: Vec<String> = root.iter().filter(|e| !e.directory && e.name.ends_with(".jar")).map(|e| e.name.clone()).collect();
+        let vars = self.variables().await;
+        let candidates = detect::jar_candidates(&self.server.startup, &vars, &root_jars);
+
+        let mut jar = None;
+        let mut jar_sha256 = None;
+        let mut mcjars = None;
+        for candidate in candidates.iter().take(4) {
+            let Ok(Some(hash)) = fs.sha256(candidate).await else { continue };
+            if jar.is_none() {
+                jar = Some(candidate.clone());
+                jar_sha256 = Some(hash.clone());
+            }
+            if self.settings.mcjars_lookups
+                && let Some(build) = detect::mcjars_lookup(&self.state, &hash).await
+            {
+                jar = Some(candidate.clone());
+                jar_sha256 = Some(hash);
+                mcjars = Some(build);
+                break;
+            }
+        }
+
+        let properties = world::read_properties(fs).await;
+        let has = |name: &str, dir: bool| root.iter().any(|e| e.directory == dir && e.name == name);
+        let mut software = mcjars.as_ref().map(|b| b.software.clone());
+        if software.is_none() {
+            // educated guesses from the files a server leaves behind
+            software = if has("velocity.toml", false) {
+                Some("VELOCITY".into())
+            } else if has("config", true) && has("paper.yml", false) || root.iter().any(|e| e.name == "purpur.yml") {
+                Some(if has("purpur.yml", false) { "PURPUR" } else { "PAPER" }.into())
+            } else if has("spigot.yml", false) {
+                Some("SPIGOT".into())
+            } else if has("bukkit.yml", false) {
+                Some("PAPER".into())
+            } else if has("mods", true) && has(".fabric", true) {
+                Some("FABRIC".into())
+            } else if has("mods", true) {
+                Some("FORGE".into())
+            } else if has("server.properties", false) {
+                Some("VANILLA".into())
+            } else {
+                None
+            };
+        }
+        let (mut plugin_platform, is_proxy) = software.as_deref().map(detect::platform_for).unwrap_or((PluginPlatform::None, false));
+
+        let layout = if is_proxy { None } else { world::detect(fs).await.ok() };
+        let level = match &layout {
+            Some(l) => detect::read_level(fs, &l.level_name).await,
+            None => detect::LevelInfo { version: None, data_version: None },
+        };
+
+        let plugin_installed = fs
+            .list("plugins")
+            .await
+            .ok()
+            .flatten()
+            .is_some_and(|p| p.iter().any(|e| e.name.starts_with("CalagopusMcManager") && e.name.ends_with(".jar")));
+
+        let (plugin, plugin_error) = match self.hello().await {
+            Ok(h) => (Some(h), None),
+            Err(e) => (None, Some(e.to_string())),
+        };
+        if let Some(h) = &plugin {
+            plugin_platform = match h.platform.as_str() {
+                "velocity" => PluginPlatform::Velocity,
+                _ => PluginPlatform::Bukkit,
+            };
+        }
+
+        let minecraft_version = plugin
+            .as_ref()
+            .and_then(|h| h.minecraft_version.clone())
+            .or_else(|| level.version.clone())
+            .or_else(|| mcjars.as_ref().filter(|_| !is_proxy).and_then(|b| b.version.clone()));
+        let data_version = plugin.as_ref().and_then(|h| h.data_version).or(level.data_version);
+
+        Ok(ServerInfo {
+            jar,
+            jar_sha256,
+            mcjars,
+            software,
+            minecraft_version,
+            data_version,
+            is_proxy,
+            plugin_platform,
+            layout,
+            plugin_installed,
+            plugin,
+            plugin_error,
+            properties,
+        })
+    }
+
+    pub async fn layout(&self) -> anyhow::Result<world::WorldLayout> {
+        self.info(false)
+            .await?
+            .layout
+            .ok_or_else(|| anyhow::anyhow!("this server has no world (proxy or not set up yet)"))
+    }
+
+    pub fn assets_manager(&self) -> std::sync::Arc<AssetManager> {
+        AssetManager::global(&self.settings.cache_dir(), &self.state.client)
+    }
+
+    /// Vanilla assets for the server's version, with the server resource pack on top.
+    pub async fn assets(&self) -> anyhow::Result<AssetStack> {
+        if !self.settings.game_assets {
+            anyhow::bail!("game assets are disabled by the administrator");
+        }
+        let info = self.info(false).await?;
+        let version = info
+            .minecraft_version
+            .clone()
+            .ok_or_else(|| anyhow::anyhow!("could not determine the minecraft version of this server"))?;
+        let pack_url = info.properties.get("resource-pack").filter(|u| !u.trim().is_empty()).cloned();
+        let pack_sha = info.properties.get("resource-pack-sha1").filter(|u| !u.trim().is_empty()).cloned();
+        let pack = if self.settings.resource_packs { pack_url.as_deref().map(|u| (u, pack_sha.as_deref())) } else { None };
+        self.assets_manager().stack(&version, pack, self.settings.max_resource_pack_mb as u64).await
+    }
+
+    /// Runs console commands (vanilla fallback when no plugin is installed).
+    pub async fn console(&self, commands: Vec<String>) -> anyhow::Result<()> {
+        if commands.is_empty() {
+            return Ok(());
+        }
+        for c in &commands {
+            if c.contains('\n') || c.contains('\r') || c.len() > 1024 {
+                anyhow::bail!("invalid console command");
+            }
+        }
+        self.client
+            .post_servers_server_commands(
+                self.server.uuid,
+                &wings_api::servers_server_commands::post::RequestBody { commands: commands.into_iter().map(Into::into).collect() },
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// The game port of the primary allocation.
+    pub fn port(&self) -> Option<u16> {
+        self.server.allocation.as_ref().map(|a| a.allocation.port as u16)
+    }
+}

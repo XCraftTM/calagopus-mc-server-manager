@@ -1,0 +1,658 @@
+package dev.xcrafttm.mcmanager.bukkit;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonNull;
+import com.google.gson.JsonObject;
+import dev.xcrafttm.mcmanager.common.BridgeServer;
+import org.bukkit.BanList;
+import org.bukkit.Bukkit;
+import org.bukkit.GameMode;
+import org.bukkit.Location;
+import org.bukkit.NamespacedKey;
+import org.bukkit.OfflinePlayer;
+import org.bukkit.World;
+import org.bukkit.attribute.Attribute;
+import org.bukkit.attribute.AttributeInstance;
+import org.bukkit.attribute.AttributeModifier;
+import org.bukkit.entity.Player;
+import org.bukkit.inventory.ItemStack;
+import org.bukkit.inventory.PlayerInventory;
+import org.bukkit.potion.PotionEffect;
+import org.bukkit.potion.PotionEffectType;
+
+import java.lang.reflect.Method;
+import java.net.InetSocketAddress;
+import java.util.ArrayList;
+import java.util.Date;
+import java.util.List;
+import java.util.Locale;
+import java.util.UUID;
+
+final class BukkitHandler implements BridgeServer.Handler {
+    private final McManagerBukkit plugin;
+    private volatile long lastSave;
+
+    BukkitHandler(McManagerBukkit plugin) {
+        this.plugin = plugin;
+    }
+
+    @Override
+    public JsonElement handle(String type, JsonObject req) throws Exception {
+        return switch (type) {
+            case "ping" -> new JsonObject();
+            case "info" -> Sync.global(plugin, this::info);
+            case "players" -> Sync.global(plugin, this::players);
+            case "player" -> withPlayer(req, this::player);
+            case "player.update" -> withPlayer(req, p -> update(p, req.getAsJsonObject("patch")));
+            case "player.inventory" -> withPlayer(req, p -> inventory(p, req.getAsJsonArray("ops")));
+            case "player.save" -> save(req);
+            case "player.action" -> action(req);
+            default -> throw new IllegalArgumentException("unknown request type " + type);
+        };
+    }
+
+    interface PlayerTask {
+        JsonElement run(Player p) throws Exception;
+    }
+
+    private JsonElement withPlayer(JsonObject req, PlayerTask task) throws Exception {
+        UUID uuid = UUID.fromString(req.get("uuid").getAsString());
+        Player p = Bukkit.getPlayer(uuid);
+        if (p == null || !p.isOnline()) throw new IllegalStateException("player is not online");
+        return Sync.entity(plugin, p, () -> task.run(p));
+    }
+
+    // ---------------------------------------------------------------- info
+
+    static String dimension(World world) {
+        List<World> worlds = Bukkit.getWorlds();
+        String main = worlds.isEmpty() ? "world" : worlds.get(0).getName();
+        String name = world.getName();
+        if (name.equals(main) || name.equals(main + "_nether") || name.equals(main + "_the_end")) {
+            return switch (world.getEnvironment()) {
+                case NETHER -> "minecraft:the_nether";
+                case THE_END -> "minecraft:the_end";
+                default -> "minecraft:overworld";
+            };
+        }
+        try {
+            NamespacedKey key = world.getKey();
+            if (key != null && !key.getNamespace().equals("minecraft")) return key.toString();
+        } catch (Throwable ignored) {
+        }
+        return "bukkit:" + name;
+    }
+
+    static World worldFor(String dimension) {
+        if (dimension == null) return Bukkit.getWorlds().get(0);
+        if (dimension.startsWith("bukkit:")) return Bukkit.getWorld(dimension.substring(7));
+        for (World w : Bukkit.getWorlds()) {
+            if (dimension(w).equals(dimension)) return w;
+        }
+        return null;
+    }
+
+    private static double[] tps() {
+        try {
+            Method m = Bukkit.getServer().getClass().getMethod("getTPS");
+            return (double[]) m.invoke(Bukkit.getServer());
+        } catch (Throwable e) {
+            return null;
+        }
+    }
+
+    private static Double mspt() {
+        try {
+            Method m = Bukkit.getServer().getClass().getMethod("getAverageTickTime");
+            return (Double) m.invoke(Bukkit.getServer());
+        } catch (Throwable e) {
+            return null;
+        }
+    }
+
+    private JsonObject serverInfo() {
+        JsonObject s = new JsonObject();
+        s.addProperty("name", Bukkit.getName());
+        s.addProperty("version", Bukkit.getVersion());
+        s.addProperty("bukkit_version", Bukkit.getBukkitVersion());
+        s.addProperty("minecraft_version", McManagerBukkit.minecraftVersion());
+        s.addProperty("max_players", Bukkit.getMaxPlayers());
+        s.addProperty("online_players", Bukkit.getOnlinePlayers().size());
+        s.addProperty("whitelist", Bukkit.hasWhitelist());
+        s.addProperty("online_mode", Bukkit.getOnlineMode());
+        s.addProperty("motd", Bukkit.getMotd());
+        s.addProperty("plugins", Bukkit.getPluginManager().getPlugins().length);
+        s.addProperty("uptime_ms", System.currentTimeMillis() - plugin.startedAt);
+        double[] tps = tps();
+        if (tps != null) {
+            JsonArray a = new JsonArray();
+            for (double t : tps) a.add(Math.min(20.0, Math.round(t * 100.0) / 100.0));
+            s.add("tps", a);
+        }
+        Double mspt = mspt();
+        if (mspt != null) s.addProperty("mspt", Math.round(mspt * 100.0) / 100.0);
+        Runtime rt = Runtime.getRuntime();
+        s.addProperty("memory_used", rt.totalMemory() - rt.freeMemory());
+        s.addProperty("memory_max", rt.maxMemory());
+        return s;
+    }
+
+    private JsonObject info() {
+        JsonObject o = serverInfo();
+        JsonArray worlds = new JsonArray();
+        for (World w : Bukkit.getWorlds()) {
+            JsonObject j = new JsonObject();
+            j.addProperty("name", w.getName());
+            j.addProperty("dimension", dimension(w));
+            j.addProperty("environment", w.getEnvironment().name().toLowerCase(Locale.ROOT));
+            j.addProperty("players", w.getPlayers().size());
+            j.addProperty("time", w.getTime());
+            j.addProperty("full_time", w.getFullTime());
+            j.addProperty("storm", w.hasStorm());
+            j.addProperty("thunder", w.isThundering());
+            j.addProperty("difficulty", w.getDifficulty().name().toLowerCase(Locale.ROOT));
+            j.addProperty("loaded_chunks", w.getLoadedChunks().length);
+            j.addProperty("entities", w.getEntities().size());
+            Location spawn = w.getSpawnLocation();
+            j.add("spawn", pos(spawn));
+            worlds.add(j);
+        }
+        o.add("worlds", worlds);
+        return o;
+    }
+
+    private static JsonArray pos(Location l) {
+        JsonArray a = new JsonArray();
+        a.add(l.getX());
+        a.add(l.getY());
+        a.add(l.getZ());
+        return a;
+    }
+
+    private static String skin(Player p) {
+        try {
+            java.net.URL url = p.getPlayerProfile().getTextures().getSkin();
+            return url == null ? null : url.toString();
+        } catch (Throwable e) {
+            return null;
+        }
+    }
+
+    private static String brand(Player p) {
+        try {
+            Method m = p.getClass().getMethod("getClientBrandName");
+            Object v = m.invoke(p);
+            return v == null ? null : v.toString();
+        } catch (Throwable e) {
+            return null;
+        }
+    }
+
+    private JsonObject summary(Player p) {
+        JsonObject o = new JsonObject();
+        o.addProperty("uuid", p.getUniqueId().toString());
+        o.addProperty("name", p.getName());
+        o.addProperty("display_name", p.getDisplayName());
+        o.addProperty("world", p.getWorld().getName());
+        o.addProperty("dimension", dimension(p.getWorld()));
+        Location l = p.getLocation();
+        o.add("pos", pos(l));
+        o.addProperty("yaw", l.getYaw());
+        o.addProperty("pitch", l.getPitch());
+        o.addProperty("gamemode", p.getGameMode().name().toLowerCase(Locale.ROOT));
+        o.addProperty("health", p.getHealth());
+        o.addProperty("max_health", p.getMaxHealth());
+        o.addProperty("food", p.getFoodLevel());
+        o.addProperty("xp_level", p.getLevel());
+        o.addProperty("op", p.isOp());
+        o.addProperty("whitelisted", p.isWhitelisted());
+        o.addProperty("ping", p.getPing());
+        o.addProperty("frozen", plugin.state.isFrozen(p.getUniqueId()));
+        o.addProperty("muted", plugin.state.isMuted(p.getUniqueId()));
+        String skin = skin(p);
+        if (skin != null) o.addProperty("skin", skin);
+        return o;
+    }
+
+    private JsonObject players() {
+        JsonObject o = new JsonObject();
+        JsonArray list = new JsonArray();
+        for (Player p : Bukkit.getOnlinePlayers()) list.add(summary(p));
+        o.add("players", list);
+        o.add("server", serverInfo());
+        return o;
+    }
+
+    // ---------------------------------------------------------------- player
+
+    private JsonObject player(Player p) {
+        JsonObject o = summary(p);
+        o.addProperty("absorption", p.getAbsorptionAmount());
+        o.addProperty("saturation", p.getSaturation());
+        o.addProperty("exhaustion", p.getExhaustion());
+        o.addProperty("xp_progress", p.getExp());
+        o.addProperty("xp_total", p.getTotalExperience());
+        if (p.getPreviousGameMode() != null) o.addProperty("previous_gamemode", p.getPreviousGameMode().name().toLowerCase(Locale.ROOT));
+        JsonObject abilities = new JsonObject();
+        abilities.addProperty("flying", p.isFlying());
+        abilities.addProperty("may_fly", p.getAllowFlight());
+        abilities.addProperty("instabuild", p.getGameMode() == GameMode.CREATIVE);
+        abilities.addProperty("invulnerable", p.isInvulnerable() || p.getGameMode() == GameMode.CREATIVE || p.getGameMode() == GameMode.SPECTATOR);
+        abilities.addProperty("may_build", p.getGameMode() == GameMode.SURVIVAL || p.getGameMode() == GameMode.CREATIVE);
+        abilities.addProperty("walk_speed", p.getWalkSpeed() / 2f);
+        abilities.addProperty("fly_speed", p.getFlySpeed() / 2f);
+        o.add("abilities", abilities);
+        o.addProperty("air", p.getRemainingAir());
+        o.addProperty("fire", p.getFireTicks());
+        o.addProperty("on_ground", p.isOnGround());
+        o.addProperty("gliding", p.isGliding());
+        o.addProperty("selected_slot", p.getInventory().getHeldItemSlot());
+        o.addProperty("first_played", p.getFirstPlayed());
+        o.addProperty("last_played", System.currentTimeMillis());
+        o.addProperty("locale", p.getLocale());
+        String brand = brand(p);
+        if (brand != null) o.addProperty("client_brand", brand);
+        InetSocketAddress addr = p.getAddress();
+        if (addr != null && addr.getAddress() != null) o.addProperty("ip", addr.getAddress().getHostAddress());
+
+        JsonArray effects = new JsonArray();
+        for (PotionEffect e : p.getActivePotionEffects()) {
+            JsonObject j = new JsonObject();
+            j.addProperty("id", e.getType().getKey().toString());
+            j.addProperty("amplifier", e.getAmplifier());
+            j.addProperty("duration", e.getDuration());
+            j.addProperty("ambient", e.isAmbient());
+            j.addProperty("show_particles", e.hasParticles());
+            j.addProperty("show_icon", e.hasIcon());
+            effects.add(j);
+        }
+        o.add("effects", effects);
+        o.add("attributes", attributes(p));
+
+        Location bed = null;
+        try {
+            bed = p.getBedSpawnLocation();
+        } catch (Throwable ignored) {
+        }
+        o.add("respawn", bed == null ? JsonNull.INSTANCE : location(bed));
+        Location death = null;
+        try {
+            death = p.getLastDeathLocation();
+        } catch (Throwable ignored) {
+        }
+        o.add("last_death", death == null ? JsonNull.INSTANCE : location(death));
+
+        PlayerInventory inv = p.getInventory();
+        JsonArray items = new JsonArray();
+        ItemStack[] storage = inv.getStorageContents();
+        for (int i = 0; i < storage.length && i < 36; i++) {
+            JsonObject j = Items.toJson(storage[i], i);
+            if (j != null) items.add(j);
+        }
+        o.add("inventory", items);
+        JsonObject eq = new JsonObject();
+        put(eq, "head", inv.getHelmet());
+        put(eq, "chest", inv.getChestplate());
+        put(eq, "legs", inv.getLeggings());
+        put(eq, "feet", inv.getBoots());
+        put(eq, "offhand", inv.getItemInOffHand());
+        o.add("equipment", eq);
+        JsonArray ender = new JsonArray();
+        ItemStack[] ec = p.getEnderChest().getContents();
+        for (int i = 0; i < ec.length; i++) {
+            JsonObject j = Items.toJson(ec[i], i);
+            if (j != null) ender.add(j);
+        }
+        o.add("ender_chest", ender);
+        try {
+            o.addProperty("recipe_count", p.getDiscoveredRecipes().size());
+        } catch (Throwable ignored) {
+        }
+        return o;
+    }
+
+    private static void put(JsonObject o, String key, ItemStack item) {
+        JsonObject j = Items.toJson(item, null);
+        if (j != null) o.add(key, j);
+    }
+
+    private static JsonObject location(Location l) {
+        JsonObject o = new JsonObject();
+        o.addProperty("dimension", l.getWorld() != null ? dimension(l.getWorld()) : "minecraft:overworld");
+        o.addProperty("x", l.getX());
+        o.addProperty("y", l.getY());
+        o.addProperty("z", l.getZ());
+        o.addProperty("yaw", l.getYaw());
+        return o;
+    }
+
+    private static JsonArray attributes(Player p) {
+        JsonArray out = new JsonArray();
+        try {
+            for (Attribute a : org.bukkit.Registry.ATTRIBUTE) {
+                AttributeInstance inst = p.getAttribute(a);
+                if (inst == null) continue;
+                JsonObject j = new JsonObject();
+                j.addProperty("id", a.getKey().toString().replace("generic.", "").replace("player.", ""));
+                j.addProperty("base", inst.getBaseValue());
+                j.addProperty("value", inst.getValue());
+                JsonArray mods = new JsonArray();
+                for (AttributeModifier m : inst.getModifiers()) {
+                    JsonObject mj = new JsonObject();
+                    mj.addProperty("id", m.getName());
+                    mj.addProperty("amount", m.getAmount());
+                    mj.addProperty("operation", switch (m.getOperation()) {
+                        case ADD_SCALAR -> "add_multiplied_base";
+                        case MULTIPLY_SCALAR_1 -> "add_multiplied_total";
+                        default -> "add_value";
+                    });
+                    mods.add(mj);
+                }
+                j.add("modifiers", mods);
+                out.add(j);
+            }
+        } catch (Throwable ignored) {
+            // attribute API differs between versions; the panel shows saved values instead
+        }
+        return out;
+    }
+
+    // ---------------------------------------------------------------- edits
+
+    private JsonElement update(Player p, JsonObject patch) {
+        if (patch == null) return new JsonObject();
+        if (has(patch, "gamemode")) p.setGameMode(GameMode.valueOf(patch.get("gamemode").getAsString().toUpperCase(Locale.ROOT)));
+        if (has(patch, "health")) p.setHealth(Math.max(0, Math.min(p.getMaxHealth(), patch.get("health").getAsDouble())));
+        if (has(patch, "food")) p.setFoodLevel(patch.get("food").getAsInt());
+        if (has(patch, "saturation")) p.setSaturation(patch.get("saturation").getAsFloat());
+        if (has(patch, "xp_level")) p.setLevel(patch.get("xp_level").getAsInt());
+        if (has(patch, "xp_progress")) p.setExp(Math.max(0f, Math.min(0.9999f, patch.get("xp_progress").getAsFloat())));
+        if (has(patch, "absorption")) p.setAbsorptionAmount(patch.get("absorption").getAsDouble());
+        if (has(patch, "fire")) p.setFireTicks(patch.get("fire").getAsInt());
+        if (has(patch, "air")) p.setRemainingAir(patch.get("air").getAsInt());
+        if (has(patch, "may_fly")) p.setAllowFlight(patch.get("may_fly").getAsBoolean());
+        if (has(patch, "flying")) {
+            boolean fly = patch.get("flying").getAsBoolean();
+            if (fly) p.setAllowFlight(true);
+            p.setFlying(fly);
+        }
+        if (has(patch, "invulnerable")) p.setInvulnerable(patch.get("invulnerable").getAsBoolean());
+        if (has(patch, "walk_speed")) p.setWalkSpeed(Math.max(-1f, Math.min(1f, patch.get("walk_speed").getAsFloat() * 2f)));
+        if (has(patch, "fly_speed")) p.setFlySpeed(Math.max(-1f, Math.min(1f, patch.get("fly_speed").getAsFloat() * 2f)));
+        if (has(patch, "selected_slot")) p.getInventory().setHeldItemSlot(patch.get("selected_slot").getAsInt());
+        if (has(patch, "effects")) {
+            for (PotionEffect e : p.getActivePotionEffects()) p.removePotionEffect(e.getType());
+            for (JsonElement el : patch.getAsJsonArray("effects")) {
+                JsonObject e = el.getAsJsonObject();
+                PotionEffectType type = effect(e.get("id").getAsString());
+                int duration = e.has("duration") ? e.get("duration").getAsInt() : 600;
+                p.addPotionEffect(new PotionEffect(type, duration, e.has("amplifier") ? e.get("amplifier").getAsInt() : 0,
+                        e.has("ambient") && e.get("ambient").getAsBoolean(),
+                        !e.has("show_particles") || e.get("show_particles").getAsBoolean(),
+                        !e.has("show_icon") || e.get("show_icon").getAsBoolean()));
+            }
+        }
+        if (has(patch, "location")) {
+            JsonObject l = patch.getAsJsonObject("location");
+            World w = worldFor(l.has("dimension") ? l.get("dimension").getAsString() : null);
+            if (w == null) throw new IllegalArgumentException("unknown world/dimension");
+            Location target = new Location(w, l.get("x").getAsDouble(), l.get("y").getAsDouble(), l.get("z").getAsDouble(),
+                    has(l, "yaw") ? l.get("yaw").getAsFloat() : p.getLocation().getYaw(), p.getLocation().getPitch());
+            teleport(p, target);
+        }
+        return new JsonObject();
+    }
+
+    private static boolean has(JsonObject o, String key) {
+        return o.has(key) && !o.get(key).isJsonNull();
+    }
+
+    @SuppressWarnings("deprecation")
+    static PotionEffectType effect(String id) {
+        NamespacedKey key = NamespacedKey.fromString(id.toLowerCase(Locale.ROOT));
+        PotionEffectType type = key == null ? null : PotionEffectType.getByKey(key);
+        if (type == null) throw new IllegalArgumentException("unknown effect " + id);
+        return type;
+    }
+
+    private void teleport(Player p, Location target) {
+        if (Sync.FOLIA) p.teleportAsync(target);
+        else p.teleport(target);
+    }
+
+    private void setSlot(Player p, String slot, ItemStack item) {
+        PlayerInventory inv = p.getInventory();
+        String[] parts = slot.split(":", 2);
+        switch (parts[0]) {
+            case "inv" -> inv.setItem(Integer.parseInt(parts[1]), item);
+            case "ender" -> p.getEnderChest().setItem(Integer.parseInt(parts[1]), item);
+            case "offhand" -> inv.setItemInOffHand(item);
+            case "armor" -> {
+                switch (parts[1]) {
+                    case "head" -> inv.setHelmet(item);
+                    case "chest" -> inv.setChestplate(item);
+                    case "legs" -> inv.setLeggings(item);
+                    case "feet" -> inv.setBoots(item);
+                    default -> throw new IllegalArgumentException("bad slot " + slot);
+                }
+            }
+            default -> throw new IllegalArgumentException("bad slot " + slot);
+        }
+    }
+
+    private ItemStack getSlot(Player p, String slot) {
+        PlayerInventory inv = p.getInventory();
+        String[] parts = slot.split(":", 2);
+        return switch (parts[0]) {
+            case "inv" -> inv.getItem(Integer.parseInt(parts[1]));
+            case "ender" -> p.getEnderChest().getItem(Integer.parseInt(parts[1]));
+            case "offhand" -> inv.getItemInOffHand();
+            case "armor" -> switch (parts[1]) {
+                case "head" -> inv.getHelmet();
+                case "chest" -> inv.getChestplate();
+                case "legs" -> inv.getLeggings();
+                case "feet" -> inv.getBoots();
+                default -> throw new IllegalArgumentException("bad slot " + slot);
+            };
+            default -> throw new IllegalArgumentException("bad slot " + slot);
+        };
+    }
+
+    private JsonElement inventory(Player p, JsonArray ops) {
+        for (JsonElement el : ops) {
+            JsonObject op = el.getAsJsonObject();
+            switch (op.get("op").getAsString()) {
+                case "set" -> setSlot(p, op.get("slot").getAsString(), Items.fromJson(op.get("item")));
+                case "move" -> {
+                    String from = op.get("from").getAsString(), to = op.get("to").getAsString();
+                    ItemStack a = getSlot(p, from), b = getSlot(p, to);
+                    a = a == null ? null : a.clone();
+                    b = b == null ? null : b.clone();
+                    setSlot(p, to, a);
+                    setSlot(p, from, b);
+                }
+                case "clear" -> {
+                    String target = op.get("target").getAsString();
+                    PlayerInventory inv = p.getInventory();
+                    if (target.equals("inventory") || target.equals("all")) inv.setStorageContents(new ItemStack[inv.getStorageContents().length]);
+                    if (target.equals("armor") || target.equals("all")) {
+                        inv.setArmorContents(new ItemStack[4]);
+                        inv.setItemInOffHand(null);
+                    }
+                    if (target.equals("ender") || target.equals("all")) p.getEnderChest().clear();
+                }
+                default -> throw new IllegalArgumentException("unknown inventory op");
+            }
+        }
+        p.updateInventory();
+        return new JsonObject();
+    }
+
+    private JsonElement save(JsonObject req) throws Exception {
+        UUID uuid = UUID.fromString(req.get("uuid").getAsString());
+        Player p = Bukkit.getPlayer(uuid);
+        if (p == null) return new JsonObject();
+        if (System.currentTimeMillis() - lastSave < 2000) return new JsonObject();
+        lastSave = System.currentTimeMillis();
+        Sync.entity(plugin, p, () -> {
+            p.saveData();
+            saveStatsAndAdvancements(p);
+            return null;
+        });
+        return new JsonObject();
+    }
+
+    /** Statistics and advancements live outside the player file; Paper exposes the vanilla savers by their Mojang names. */
+    private static void saveStatsAndAdvancements(Player p) {
+        try {
+            Object handle = p.getClass().getMethod("getHandle").invoke(p);
+            for (String getter : new String[] {"getStats", "getAdvancements"}) {
+                try {
+                    Object o = handle.getClass().getMethod(getter).invoke(handle);
+                    o.getClass().getMethod("save").invoke(o);
+                } catch (Throwable ignored) {
+                    // not available (obfuscated Spigot); the server's autosave covers it
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    // ---------------------------------------------------------------- actions
+
+    @SuppressWarnings("deprecation")
+    private JsonElement action(JsonObject req) throws Exception {
+        UUID uuid = UUID.fromString(req.get("uuid").getAsString());
+        JsonObject a = req.getAsJsonObject("action");
+        String action = a.get("action").getAsString();
+        String reason = has(a, "reason") ? a.get("reason").getAsString() : null;
+        Player online = Bukkit.getPlayer(uuid);
+        OfflinePlayer offline = Bukkit.getOfflinePlayer(uuid);
+        String name = offline.getName() != null ? offline.getName() : (has(req, "name") ? req.get("name").getAsString() : null);
+
+        switch (action) {
+            case "ban" -> {
+                if (name == null) throw new IllegalArgumentException("player has no known name");
+                Date expires = has(a, "duration_minutes") ? new Date(System.currentTimeMillis() + a.get("duration_minutes").getAsLong() * 60_000L) : null;
+                final String n = name;
+                return Sync.global(plugin, () -> {
+                    Bukkit.getBanList(BanList.Type.NAME).addBan(n, reason == null ? "Banned by an operator." : reason, expires, "Panel");
+                    Player p = Bukkit.getPlayer(uuid);
+                    if (p != null) kick(p, reason == null ? "You are banned from this server." : reason);
+                    return new JsonObject();
+                });
+            }
+            case "unban" -> {
+                if (name == null) throw new IllegalArgumentException("player has no known name");
+                final String n = name;
+                return Sync.global(plugin, () -> {
+                    Bukkit.getBanList(BanList.Type.NAME).pardon(n);
+                    return new JsonObject();
+                });
+            }
+            case "op", "deop", "whitelist_add", "whitelist_remove" -> {
+                final String n = name;
+                return Sync.global(plugin, () -> {
+                    // the vanilla commands write proper profiles (with names) into ops.json / whitelist.json;
+                    // the OfflinePlayer API only knows the name of players in the server's profile cache
+                    if (n != null && n.matches("[A-Za-z0-9_]{1,16}")) {
+                        String cmd = switch (action) {
+                            case "op" -> "op " + n;
+                            case "deop" -> "deop " + n;
+                            case "whitelist_add" -> "whitelist add " + n;
+                            default -> "whitelist remove " + n;
+                        };
+                        Bukkit.dispatchCommand(Bukkit.getConsoleSender(), cmd);
+                    } else if (action.startsWith("whitelist")) {
+                        offline.setWhitelisted(action.equals("whitelist_add"));
+                    } else {
+                        offline.setOp(action.equals("op"));
+                    }
+                    return new JsonObject();
+                });
+            }
+            case "freeze" -> {
+                plugin.state.setFrozen(uuid, a.get("enabled").getAsBoolean());
+                return new JsonObject();
+            }
+            case "mute" -> {
+                boolean enabled = a.get("enabled").getAsBoolean();
+                long until = enabled && has(a, "minutes") ? System.currentTimeMillis() + a.get("minutes").getAsLong() * 60_000L : (enabled ? Long.MAX_VALUE : 0);
+                plugin.state.setMuted(uuid, until);
+                return new JsonObject();
+            }
+            default -> {
+            }
+        }
+
+        if (online == null) throw new IllegalStateException("player is not online");
+        return Sync.entity(plugin, online, () -> {
+            switch (action) {
+                case "kick" -> kick(online, reason == null ? "Kicked by an operator." : reason);
+                case "ban_ip" -> {
+                    InetSocketAddress addr = online.getAddress();
+                    if (addr == null) throw new IllegalStateException("player has no address");
+                    String ip = addr.getAddress().getHostAddress();
+                    Sync.global(plugin, () -> {
+                        Bukkit.getBanList(BanList.Type.IP).addBan(ip, reason == null ? "Banned by an operator." : reason, null, "Panel");
+                        return null;
+                    });
+                    kick(online, reason == null ? "You are banned from this server." : reason);
+                }
+                case "message" -> tellraw(online, "tellraw", a.get("message").toString());
+                case "title" -> {
+                    if (has(a, "subtitle")) tellraw(online, "title %s subtitle", a.get("subtitle").toString());
+                    tellraw(online, "title %s title", a.get("title").toString());
+                }
+                case "kill" -> online.setHealth(0);
+                case "heal" -> {
+                    online.setHealth(online.getMaxHealth());
+                    online.setFireTicks(0);
+                }
+                case "feed" -> {
+                    online.setFoodLevel(20);
+                    online.setSaturation(20f);
+                }
+                case "clear_effects" -> {
+                    for (PotionEffect e : online.getActivePotionEffects()) online.removePotionEffect(e.getType());
+                }
+                case "strike" -> online.getWorld().strikeLightning(online.getLocation());
+                case "teleport_to_spawn" -> {
+                    Location bed = online.getBedSpawnLocation();
+                    teleport(online, bed != null ? bed : Bukkit.getWorlds().get(0).getSpawnLocation());
+                }
+                case "teleport_to_player" -> {
+                    String target = a.get("target").getAsString();
+                    Player t;
+                    try {
+                        t = Bukkit.getPlayer(UUID.fromString(target));
+                    } catch (IllegalArgumentException e) {
+                        t = Bukkit.getPlayerExact(target);
+                    }
+                    if (t == null) throw new IllegalArgumentException("target player is not online");
+                    teleport(online, t.getLocation());
+                }
+                default -> throw new IllegalArgumentException("unsupported action " + action);
+            }
+            return new JsonObject();
+        });
+    }
+
+    @SuppressWarnings("deprecation")
+    private static void kick(Player p, String reason) {
+        p.kickPlayer(reason);
+    }
+
+    /** JSON text goes through the vanilla commands, so components work on Spigot and Paper alike. */
+    private void tellraw(Player p, String command, String json) throws Exception {
+        String cmd = command.contains("%s") ? String.format(command, p.getName()) + " " + json : command + " " + p.getName() + " " + json;
+        Sync.global(plugin, () -> Bukkit.dispatchCommand(Bukkit.getConsoleSender(), cmd));
+    }
+
+    static List<String> names(List<Player> players) {
+        List<String> out = new ArrayList<>();
+        for (Player p : players) out.add(p.getName());
+        return out;
+    }
+}

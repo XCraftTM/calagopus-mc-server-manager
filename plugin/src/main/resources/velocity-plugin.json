@@ -1,0 +1,1 @@
+{"id":"calagopus-mcmanager","name":"CalagopusMcManager","version":"${version}","description":"Live data and remote management for the Calagopus Minecraft Server Manager extension.","authors":["XCraftTM"],"dependencies":[],"main":"dev.xcrafttm.mcmanager.velocity.McManagerVelocity"}

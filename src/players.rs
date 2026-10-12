@@ -1,0 +1,1027 @@
+//! Player management: merges saved data (NBT + JSON files), live data from the helper plugin and the
+//! vanilla console as a fallback, and routes every change to the right place:
+//!
+//! | player  | plugin connected        | no plugin, server running          | server stopped |
+//! |---------|-------------------------|------------------------------------|----------------|
+//! | online  | plugin                  | console commands (subset)          | –              |
+//! | offline | plugin (bans, ops, ...) or player file | player file / console | player file / JSON files |
+
+use crate::{
+    ctx::Ctx,
+    mc::{
+        fs::{self, ServerFs},
+        item::{self, ItemView},
+        player::{self, InventoryOp, Location, PlayerPatch, PlayerView, SlotRef},
+        world::WorldLayout,
+    },
+    nbt::{self, Compound, CompoundExt},
+    ping::{self, PingResult},
+};
+use base64::Engine;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::HashMap;
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, utoipa::ToSchema)]
+pub struct BanInfo {
+    pub reason: Option<String>,
+    pub source: Option<String>,
+    pub created: Option<String>,
+    pub expires: Option<String>,
+}
+
+#[derive(Serialize, Clone, Debug, Default, utoipa::ToSchema)]
+pub struct PlayerSummary {
+    pub uuid: uuid::Uuid,
+    pub name: Option<String>,
+    pub online: bool,
+    pub op_level: Option<i64>,
+    pub whitelisted: bool,
+    pub banned: Option<BanInfo>,
+    /// Unix ms of the last save of the player file (≈ last seen for offline players).
+    pub last_seen: Option<i64>,
+    pub has_data: bool,
+    pub gamemode: Option<String>,
+    pub health: Option<f64>,
+    pub max_health: Option<f64>,
+    pub food: Option<i64>,
+    pub xp_level: Option<i64>,
+    pub dimension: Option<String>,
+    pub world: Option<String>,
+    pub pos: Option<[f64; 3]>,
+    pub yaw: Option<f64>,
+    pub ping: Option<i64>,
+    /// Backend server name (Velocity).
+    pub server: Option<String>,
+    pub skin: Option<String>,
+}
+
+#[derive(Serialize, Clone, Debug, utoipa::ToSchema)]
+pub struct PlayerList {
+    pub players: Vec<PlayerSummary>,
+    pub plugin: bool,
+    pub plugin_error: Option<String>,
+    pub ping: Option<PingResult>,
+    #[schema(value_type = Option<Object>)]
+    pub server: Option<Value>,
+    pub online_count: i64,
+    pub max_players: Option<i64>,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq, Eq, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum OnlineState {
+    Online,
+    Offline,
+    Unknown,
+}
+
+#[derive(Serialize, Clone, Debug, utoipa::ToSchema)]
+pub struct PlayerDetail {
+    pub summary: PlayerSummary,
+    pub data: Option<PlayerView>,
+    /// `live`, `saved` or `none`
+    pub source: String,
+    pub saved_at: Option<i64>,
+    #[schema(value_type = Option<Object>)]
+    pub live: Option<Value>,
+    pub online_state: OnlineState,
+    /// Whether edits will be applied (live through the plugin, or to the saved file).
+    pub editable: bool,
+    /// What edits go through: `plugin`, `file`, `console` or `none`
+    pub edit_channel: String,
+    pub plugin: bool,
+}
+
+fn parse_uuid(s: &str) -> Option<uuid::Uuid> {
+    uuid::Uuid::parse_str(s.trim()).ok()
+}
+
+async fn json_list(fs: &dyn ServerFs, path: &str) -> Vec<Value> {
+    fs::read_json::<Vec<Value>>(fs, path).await.unwrap_or_default()
+}
+
+/// Everything known about players from files only.
+struct FileState {
+    names: HashMap<uuid::Uuid, String>,
+    ops: HashMap<uuid::Uuid, i64>,
+    whitelist: HashMap<uuid::Uuid, ()>,
+    bans: HashMap<uuid::Uuid, BanInfo>,
+    files: HashMap<uuid::Uuid, i64>,
+}
+
+async fn file_state(fs: &dyn ServerFs, layout: Option<&WorldLayout>) -> FileState {
+    let mut s = FileState {
+        names: HashMap::new(),
+        ops: HashMap::new(),
+        whitelist: HashMap::new(),
+        bans: HashMap::new(),
+        files: HashMap::new(),
+    };
+    for e in json_list(fs, "usercache.json").await {
+        if let (Some(u), Some(n)) = (e["uuid"].as_str().and_then(parse_uuid), e["name"].as_str()) {
+            s.names.insert(u, n.to_string());
+        }
+    }
+    for e in json_list(fs, "ops.json").await {
+        if let Some(u) = e["uuid"].as_str().and_then(parse_uuid) {
+            s.ops.insert(u, e["level"].as_i64().unwrap_or(4));
+            if let Some(n) = e["name"].as_str() {
+                s.names.entry(u).or_insert_with(|| n.to_string());
+            }
+        }
+    }
+    for e in json_list(fs, "whitelist.json").await {
+        if let Some(u) = e["uuid"].as_str().and_then(parse_uuid) {
+            s.whitelist.insert(u, ());
+            if let Some(n) = e["name"].as_str() {
+                s.names.entry(u).or_insert_with(|| n.to_string());
+            }
+        }
+    }
+    for e in json_list(fs, "banned-players.json").await {
+        if let Some(u) = e["uuid"].as_str().and_then(parse_uuid) {
+            s.bans.insert(
+                u,
+                BanInfo {
+                    reason: e["reason"].as_str().map(str::to_string),
+                    source: e["source"].as_str().map(str::to_string),
+                    created: e["created"].as_str().map(str::to_string),
+                    expires: e["expires"].as_str().map(str::to_string),
+                },
+            );
+            if let Some(n) = e["name"].as_str() {
+                s.names.entry(u).or_insert_with(|| n.to_string());
+            }
+        }
+    }
+    if let Some(layout) = layout
+        && let Ok(Some(entries)) = fs.list(&layout.player_data).await
+    {
+        for e in entries {
+            if let Some(u) = e.name.strip_suffix(".dat").and_then(parse_uuid) {
+                s.files.insert(u, e.modified);
+            }
+        }
+    }
+    s
+}
+
+fn summary_from_live(p: &Value) -> Option<PlayerSummary> {
+    let uuid = p["uuid"].as_str().and_then(parse_uuid)?;
+    let pos = p["pos"].as_array().and_then(|a| {
+        let v: Vec<f64> = a.iter().filter_map(Value::as_f64).collect();
+        (v.len() == 3).then(|| [v[0], v[1], v[2]])
+    });
+    Some(PlayerSummary {
+        uuid,
+        name: p["name"].as_str().map(str::to_string),
+        online: true,
+        op_level: p["op"].as_bool().and_then(|o| o.then_some(4)),
+        whitelisted: p["whitelisted"].as_bool().unwrap_or(false),
+        banned: None,
+        last_seen: Some(chrono::Utc::now().timestamp_millis()),
+        has_data: true,
+        gamemode: p["gamemode"].as_str().map(str::to_string),
+        health: p["health"].as_f64(),
+        max_health: p["max_health"].as_f64(),
+        food: p["food"].as_i64(),
+        xp_level: p["xp_level"].as_i64(),
+        dimension: p["dimension"].as_str().map(str::to_string),
+        world: p["world"].as_str().map(str::to_string),
+        pos,
+        yaw: p["yaw"].as_f64(),
+        ping: p["ping"].as_i64(),
+        server: p["server"].as_str().map(str::to_string),
+        skin: p["skin"].as_str().filter(|s| is_texture_url(s)).map(str::to_string),
+    })
+}
+
+pub fn is_texture_url(url: &str) -> bool {
+    let rest = url
+        .strip_prefix("http://textures.minecraft.net/texture/")
+        .or_else(|| url.strip_prefix("https://textures.minecraft.net/texture/"));
+    rest.is_some_and(|h| !h.is_empty() && h.len() <= 128 && h.chars().all(|c| c.is_ascii_hexdigit()))
+}
+
+pub async fn list(ctx: &Ctx) -> anyhow::Result<PlayerList> {
+    let info = ctx.info(false).await?;
+    let layout = info.layout.clone();
+    let files = file_state(&ctx.fs, layout.as_ref()).await;
+
+    let mut plugin_error = info.plugin_error.clone();
+    let mut server_info = None;
+    let live = match ctx.bridge("players", json!({})).await {
+        Ok(v) => {
+            server_info = v.get("server").cloned();
+            Some(v["players"].as_array().cloned().unwrap_or_default())
+        }
+        Err(e) => {
+            plugin_error = Some(e.to_string());
+            None
+        }
+    };
+    let ping = if live.is_none() {
+        match ctx.port() {
+            Some(port) => ping::ping(&ctx.client, ctx.uuid(), port).await.ok(),
+            None => None,
+        }
+    } else {
+        None
+    };
+
+    let mut players: HashMap<uuid::Uuid, PlayerSummary> = HashMap::new();
+    let mut known: Vec<uuid::Uuid> = files.files.keys().copied().collect();
+    known.extend(files.names.keys().copied());
+    known.extend(files.ops.keys().copied());
+    known.extend(files.whitelist.keys().copied());
+    known.extend(files.bans.keys().copied());
+    for u in known {
+        players.entry(u).or_insert_with(|| PlayerSummary {
+            uuid: u,
+            name: files.names.get(&u).cloned(),
+            last_seen: files.files.get(&u).copied(),
+            has_data: files.files.contains_key(&u),
+            ..Default::default()
+        });
+    }
+    if let Some(live) = &live {
+        for p in live {
+            if let Some(s) = summary_from_live(p) {
+                let entry = players.entry(s.uuid).or_default();
+                let (last_seen, has_data) = (entry.last_seen, entry.has_data);
+                *entry = PlayerSummary { last_seen: s.last_seen.or(last_seen), has_data: has_data || s.has_data, ..s };
+            }
+        }
+    } else if let Some(ping) = &ping {
+        for (name, id) in &ping.sample {
+            if let Some(u) = parse_uuid(id) {
+                let entry = players.entry(u).or_insert_with(|| PlayerSummary { uuid: u, ..Default::default() });
+                entry.online = true;
+                entry.name.get_or_insert_with(|| name.clone());
+            }
+        }
+    }
+    for p in players.values_mut() {
+        if let Some(level) = files.ops.get(&p.uuid) {
+            p.op_level = Some(*level);
+        }
+        p.whitelisted |= files.whitelist.contains_key(&p.uuid);
+        if let Some(b) = files.bans.get(&p.uuid) {
+            p.banned = Some(b.clone());
+        }
+        if p.name.is_none() {
+            p.name = files.names.get(&p.uuid).cloned();
+        }
+    }
+    let mut players: Vec<PlayerSummary> = players.into_values().filter(|p| !p.uuid.is_nil()).collect();
+    players.sort_by(|a, b| {
+        b.online
+            .cmp(&a.online)
+            .then(b.last_seen.unwrap_or(0).cmp(&a.last_seen.unwrap_or(0)))
+            .then(a.name.cmp(&b.name))
+    });
+    let online_count = players.iter().filter(|p| p.online).count() as i64;
+    Ok(PlayerList {
+        online_count: ping.as_ref().map(|p| p.online).unwrap_or(online_count),
+        max_players: server_info
+            .as_ref()
+            .and_then(|s| s["max_players"].as_i64())
+            .or(ping.as_ref().map(|p| p.max)),
+        players,
+        plugin: live.is_some(),
+        plugin_error,
+        ping,
+        server: server_info,
+    })
+}
+
+pub fn player_file(layout: &WorldLayout, uuid: uuid::Uuid) -> String {
+    fs::join(&[&layout.player_data, &format!("{uuid}.dat")])
+}
+
+pub async fn load_saved(ctx: &Ctx, uuid: uuid::Uuid) -> anyhow::Result<Option<(Compound, nbt::Compression, i64)>> {
+    let layout = ctx.layout().await?;
+    let path = player_file(&layout, uuid);
+    let Some(bytes) = ctx.fs.read(&path, 64 * 1024 * 1024).await? else {
+        return Ok(None);
+    };
+    let compression = nbt::detect_compression(&bytes);
+    let (_, root) = nbt::read_root(&bytes)?;
+    let mtime = ctx
+        .fs
+        .list(&layout.player_data)
+        .await
+        .ok()
+        .flatten()
+        .and_then(|e| e.into_iter().find(|e| e.name == format!("{uuid}.dat")).map(|e| e.modified))
+        .unwrap_or_default();
+    Ok(Some((root, compression, mtime)))
+}
+
+async fn save_saved(ctx: &Ctx, uuid: uuid::Uuid, root: &Compound, compression: nbt::Compression) -> anyhow::Result<()> {
+    let layout = ctx.layout().await?;
+    let path = player_file(&layout, uuid);
+    if let Some(old) = ctx.fs.read(&path, 64 * 1024 * 1024).await? {
+        ctx.fs.write(&format!("{path}_old"), old).await?;
+    }
+    let bytes = nbt::write_root("", root, if compression == nbt::Compression::None { nbt::Compression::Gzip } else { compression })?;
+    ctx.fs.write(&path, bytes).await
+}
+
+/// Is the player online? Uses the plugin when present, otherwise the status ping and power state.
+pub async fn online_state(ctx: &Ctx, uuid: uuid::Uuid, plugin_players: Option<&[Value]>) -> OnlineState {
+    if let Some(list) = plugin_players {
+        return if list.iter().any(|p| p["uuid"].as_str().and_then(parse_uuid) == Some(uuid)) {
+            OnlineState::Online
+        } else {
+            OnlineState::Offline
+        };
+    }
+    match ctx.client.get_servers_server(ctx.uuid()).await {
+        Ok(s) if matches!(s.state, wings_api::ServerState::Offline) => return OnlineState::Offline,
+        Ok(s) if !matches!(s.state, wings_api::ServerState::Running) => return OnlineState::Unknown,
+        _ => {}
+    }
+    let Some(port) = ctx.port() else { return OnlineState::Unknown };
+    match ping::ping(&ctx.client, ctx.uuid(), port).await {
+        Ok(p) if p.online == 0 => OnlineState::Offline,
+        Ok(p) if p.sample.iter().any(|(_, id)| parse_uuid(id) == Some(uuid)) => OnlineState::Online,
+        Ok(p) if p.sample.len() as i64 >= p.online => OnlineState::Offline,
+        _ => OnlineState::Unknown,
+    }
+}
+
+async fn server_running(ctx: &Ctx) -> bool {
+    matches!(ctx.client.get_servers_server(ctx.uuid()).await, Ok(s) if matches!(s.state, wings_api::ServerState::Running | wings_api::ServerState::Starting))
+}
+
+/// Item from the plugin: `{"nbt": "<base64 NBT>"}` (Paper) or `{"item": "id[components]", "count": n}`.
+fn live_item(v: &Value, slot: Option<i32>, dv: i32) -> Option<ItemView> {
+    if let Some(b64) = v["nbt"].as_str() {
+        let bytes = base64::engine::general_purpose::STANDARD.decode(b64).ok()?;
+        let (_, root) = nbt::read_root(&bytes).ok()?;
+        return Some(item::view(&root, slot));
+    }
+    let s = v["item"].as_str()?;
+    let count = v["count"].as_i64().unwrap_or(1) as i32;
+    let c = item::from_command_string(s, count, dv).ok()?;
+    Some(item::view(&c, slot))
+}
+
+fn live_items(v: &Value, dv: i32) -> Vec<ItemView> {
+    v.as_array()
+        .map(|a| a.iter().filter_map(|i| live_item(i, i["slot"].as_i64().map(|s| s as i32), dv)).collect())
+        .unwrap_or_default()
+}
+
+fn f(v: &Value, k: &str, d: f64) -> f64 {
+    v[k].as_f64().unwrap_or(d)
+}
+
+fn loc(v: &Value) -> Option<Location> {
+    if v.is_null() {
+        return None;
+    }
+    serde_json::from_value(v.clone()).ok()
+}
+
+/// Converts the plugin's player object into the common view model.
+fn live_view(v: &Value, dv: i32) -> anyhow::Result<PlayerView> {
+    let uuid = v["uuid"].as_str().and_then(parse_uuid).ok_or_else(|| anyhow::anyhow!("plugin sent no uuid"))?;
+    let pos = v["pos"].as_array().map(|a| {
+        let p: Vec<f64> = a.iter().filter_map(Value::as_f64).collect();
+        [p.first().copied().unwrap_or(0.0), p.get(1).copied().unwrap_or(0.0), p.get(2).copied().unwrap_or(0.0)]
+    });
+    let eq = &v["equipment"];
+    let get_eq = |k: &str| if eq[k].is_null() { None } else { live_item(&eq[k], None, dv) };
+    Ok(PlayerView {
+        uuid,
+        name: v["name"].as_str().map(str::to_string),
+        data_version: dv,
+        dimension: v["dimension"].as_str().unwrap_or("minecraft:overworld").to_string(),
+        pos: pos.unwrap_or_default(),
+        rotation: [f(v, "yaw", 0.0) as f32, f(v, "pitch", 0.0) as f32],
+        health: f(v, "health", 20.0) as f32,
+        max_health: f(v, "max_health", 20.0),
+        absorption: f(v, "absorption", 0.0) as f32,
+        food: v["food"].as_i64().unwrap_or(20) as i32,
+        saturation: f(v, "saturation", 5.0) as f32,
+        exhaustion: f(v, "exhaustion", 0.0) as f32,
+        xp_level: v["xp_level"].as_i64().unwrap_or(0) as i32,
+        xp_progress: f(v, "xp_progress", 0.0) as f32,
+        xp_total: v["xp_total"].as_i64().unwrap_or(0) as i32,
+        score: v["score"].as_i64().unwrap_or(0) as i32,
+        gamemode: v["gamemode"].as_str().unwrap_or("survival").to_string(),
+        previous_gamemode: v["previous_gamemode"].as_str().map(str::to_string),
+        abilities: serde_json::from_value(v["abilities"].clone()).unwrap_or_default(),
+        air: v["air"].as_i64().unwrap_or(300) as i32,
+        fire: v["fire"].as_i64().unwrap_or(-20) as i32,
+        on_ground: v["on_ground"].as_bool().unwrap_or(true),
+        fall_flying: v["gliding"].as_bool().unwrap_or(false),
+        selected_slot: v["selected_slot"].as_i64().unwrap_or(0) as i32,
+        effects: serde_json::from_value(v["effects"].clone()).unwrap_or_default(),
+        attributes: serde_json::from_value(v["attributes"].clone()).unwrap_or_default(),
+        respawn: loc(&v["respawn"]),
+        last_death: loc(&v["last_death"]),
+        first_played: v["first_played"].as_i64(),
+        last_played: v["last_played"].as_i64(),
+        inventory: live_items(&v["inventory"], dv),
+        equipment: player::Equipment {
+            head: get_eq("head"),
+            chest: get_eq("chest"),
+            legs: get_eq("legs"),
+            feet: get_eq("feet"),
+            offhand: get_eq("offhand"),
+            body: None,
+        },
+        ender_chest: live_items(&v["ender_chest"], dv),
+        recipe_count: v["recipe_count"].as_u64().unwrap_or(0) as usize,
+    })
+}
+
+pub async fn detail(ctx: &Ctx, uuid: uuid::Uuid) -> anyhow::Result<PlayerDetail> {
+    let info = ctx.info(false).await?;
+    let dv = info.data_version.unwrap_or(item::DV_NBT_TEXT);
+    let files = file_state(&ctx.fs, info.layout.as_ref()).await;
+
+    let mut summary = PlayerSummary {
+        uuid,
+        name: files.names.get(&uuid).cloned(),
+        op_level: files.ops.get(&uuid).copied(),
+        whitelisted: files.whitelist.contains_key(&uuid),
+        banned: files.bans.get(&uuid).cloned(),
+        last_seen: files.files.get(&uuid).copied(),
+        has_data: files.files.contains_key(&uuid),
+        ..Default::default()
+    };
+
+    // live first
+    let plugin_players = ctx.bridge("players", json!({})).await.ok().map(|v| v["players"].as_array().cloned().unwrap_or_default());
+    let plugin = plugin_players.is_some();
+    let state = online_state(ctx, uuid, plugin_players.as_deref()).await;
+    if state == OnlineState::Online && plugin {
+        let v = ctx.bridge("player", json!({ "uuid": uuid })).await.map_err(anyhow::Error::from)?;
+        let view = live_view(&v, dv)?;
+        if let Some(s) = summary_from_live(&v) {
+            summary = PlayerSummary {
+                op_level: summary.op_level.or(s.op_level),
+                whitelisted: summary.whitelisted || s.whitelisted,
+                banned: summary.banned.clone(),
+                has_data: true,
+                ..s
+            };
+        }
+        return Ok(PlayerDetail {
+            summary,
+            data: Some(view),
+            source: "live".into(),
+            saved_at: None,
+            live: Some(v),
+            online_state: state,
+            editable: true,
+            edit_channel: "plugin".into(),
+            plugin,
+        });
+    }
+    summary.online = state == OnlineState::Online;
+
+    let saved = if info.layout.is_some() { load_saved(ctx, uuid).await? } else { None };
+    let (data, saved_at) = match saved {
+        Some((root, _, mtime)) => {
+            let mut v = PlayerView::from_nbt(uuid, &root);
+            if let Some(layout) = &info.layout {
+                let world_uuid = root.get_i64("WorldUUIDMost").zip(root.get_i64("WorldUUIDLeast"));
+                v.dimension = layout.player_dimension(&v.dimension, world_uuid);
+            }
+            if summary.name.is_none() {
+                summary.name = v.name.clone();
+            }
+            summary.gamemode = Some(v.gamemode.clone());
+            summary.health = Some(v.health as f64);
+            summary.max_health = Some(v.max_health);
+            summary.food = Some(v.food as i64);
+            summary.xp_level = Some(v.xp_level as i64);
+            summary.dimension = Some(v.dimension.clone());
+            summary.pos = Some(v.pos);
+            summary.yaw = Some(v.rotation[0] as f64);
+            (Some(v), Some(mtime))
+        }
+        None => (None, None),
+    };
+    let (editable, channel) = match state {
+        OnlineState::Offline if data.is_some() => (true, "file"),
+        OnlineState::Online => (true, "console"),
+        _ => (false, "none"),
+    };
+    Ok(PlayerDetail {
+        summary,
+        source: if data.is_some() { "saved".into() } else { "none".into() },
+        data,
+        saved_at,
+        live: None,
+        online_state: state,
+        editable,
+        edit_channel: channel.into(),
+        plugin,
+    })
+}
+
+fn xp_for_level(level: i32) -> i32 {
+    match level {
+        0..=15 => 2 * level + 7,
+        16..=30 => 5 * level - 38,
+        _ => 9 * level - 158,
+    }
+}
+
+fn mc_name(name: &str) -> anyhow::Result<&str> {
+    if name.is_empty() || name.len() > 16 || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        anyhow::bail!("player has no valid name; this action needs the helper plugin");
+    }
+    Ok(name)
+}
+
+pub struct EditResult {
+    pub channel: &'static str,
+}
+
+/// Applies a patch through the best available channel.
+pub async fn update(ctx: &Ctx, uuid: uuid::Uuid, name: Option<&str>, patch: &PlayerPatch) -> anyhow::Result<EditResult> {
+    let plugin_players = ctx.bridge("players", json!({})).await.ok().map(|v| v["players"].as_array().cloned().unwrap_or_default());
+    let state = online_state(ctx, uuid, plugin_players.as_deref()).await;
+    match (state, plugin_players.is_some()) {
+        (OnlineState::Online, true) => {
+            ctx.bridge("player.update", json!({ "uuid": uuid, "patch": patch })).await?;
+            Ok(EditResult { channel: "plugin" })
+        }
+        (OnlineState::Offline, _) => {
+            let (mut root, compression, _) = load_saved(ctx, uuid).await?.ok_or_else(|| anyhow::anyhow!("this player has no saved data"))?;
+            let mut patch = patch.clone();
+            if let Some(l) = &mut patch.location
+                && l.dimension.starts_with("bukkit:")
+            {
+                anyhow::bail!("moving offline players into other Bukkit worlds needs the helper plugin");
+            }
+            if let Some(l) = &patch.location
+                && let Ok(layout) = ctx.layout().await
+                && layout.dimension(&l.dimension).is_none()
+                && !l.dimension.starts_with("minecraft:")
+            {
+                anyhow::bail!("unknown dimension {}", l.dimension);
+            }
+            patch.apply(&mut root);
+            save_saved(ctx, uuid, &root, compression).await?;
+            Ok(EditResult { channel: "file" })
+        }
+        (OnlineState::Online, false) => {
+            let name = mc_name(name.unwrap_or_default())?;
+            let mut unsupported = Vec::new();
+            let mut cmds = Vec::new();
+            if let Some(g) = &patch.gamemode {
+                cmds.push(format!("gamemode {g} {name}"));
+            }
+            if let Some(l) = patch.xp_level {
+                cmds.push(format!("xp set {name} {l} levels"));
+            }
+            if let Some(p) = patch.xp_progress {
+                let level = patch.xp_level.unwrap_or(0);
+                cmds.push(format!("xp set {name} {} points", (p * xp_for_level(level) as f32).floor() as i32));
+            }
+            if let Some(l) = &patch.location {
+                let rot = l.yaw.map(|y| format!(" {y} 0")).unwrap_or_default();
+                cmds.push(format!("execute in {} run tp {name} {} {} {}{rot}", l.dimension, l.x, l.y, l.z));
+            }
+            if let Some(effects) = &patch.effects {
+                cmds.push(format!("effect clear {name}"));
+                for e in effects {
+                    let secs = if e.duration < 0 { "infinite".to_string() } else { (e.duration / 20).max(1).to_string() };
+                    cmds.push(format!("effect give {name} {} {secs} {} {}", e.id, e.amplifier, !e.show_particles));
+                }
+            }
+            for (field, set) in [
+                ("health", patch.health.is_some()),
+                ("food", patch.food.is_some()),
+                ("saturation", patch.saturation.is_some()),
+                ("flying", patch.flying.is_some() || patch.may_fly.is_some()),
+                ("invulnerable", patch.invulnerable.is_some()),
+                ("speed", patch.walk_speed.is_some() || patch.fly_speed.is_some()),
+                ("fire", patch.fire.is_some()),
+                ("air", patch.air.is_some()),
+                ("absorption", patch.absorption.is_some()),
+            ] {
+                if set {
+                    unsupported.push(field);
+                }
+            }
+            if !unsupported.is_empty() {
+                anyhow::bail!(
+                    "changing {} of an online player needs the helper plugin (or wait until the player is offline)",
+                    unsupported.join(", ")
+                );
+            }
+            ctx.console(cmds).await?;
+            Ok(EditResult { channel: "console" })
+        }
+        _ => anyhow::bail!("can't tell whether this player is online; install the helper plugin or stop the server to edit"),
+    }
+}
+
+fn vanilla_slot(slot: SlotRef) -> String {
+    match slot {
+        SlotRef::Inventory(i) => format!("container.{i}"),
+        SlotRef::Ender(i) => format!("enderchest.{i}"),
+        SlotRef::Head => "armor.head".into(),
+        SlotRef::Chest => "armor.chest".into(),
+        SlotRef::Legs => "armor.legs".into(),
+        SlotRef::Feet => "armor.feet".into(),
+        SlotRef::Offhand => "weapon.offhand".into(),
+    }
+}
+
+fn plugin_item(compound: &Compound, dv: i32) -> anyhow::Result<Value> {
+    let mut with_dv = compound.clone();
+    with_dv.insert("DataVersion".into(), nbt::Tag::Int(dv));
+    let bytes = nbt::write_root("", &with_dv, nbt::Compression::Gzip)?;
+    let count = compound.get_i64("count").or_else(|| compound.get_i64("Count")).unwrap_or(1);
+    Ok(json!({
+        "nbt": base64::engine::general_purpose::STANDARD.encode(bytes),
+        "item": item::to_command_string(compound),
+        "count": count,
+    }))
+}
+
+pub async fn inventory(ctx: &Ctx, uuid: uuid::Uuid, name: Option<&str>, ops: &[InventoryOp]) -> anyhow::Result<EditResult> {
+    if ops.len() > 128 {
+        anyhow::bail!("too many operations");
+    }
+    let info = ctx.info(false).await?;
+    let dv = info.data_version.unwrap_or(item::DV_NBT_TEXT);
+    let plugin_players = ctx.bridge("players", json!({})).await.ok().map(|v| v["players"].as_array().cloned().unwrap_or_default());
+    let state = online_state(ctx, uuid, plugin_players.as_deref()).await;
+    match (state, plugin_players.is_some()) {
+        (OnlineState::Online, true) => {
+            let mut out = Vec::new();
+            for op in ops {
+                out.push(match op {
+                    InventoryOp::Set { slot, item: spec } => {
+                        player::parse_slot(slot)?;
+                        let item = match spec {
+                            Some(spec) => match item::build(spec, dv)? {
+                                Some(c) => plugin_item(&c, dv)?,
+                                None => Value::Null,
+                            },
+                            None => Value::Null,
+                        };
+                        json!({ "op": "set", "slot": slot, "item": item })
+                    }
+                    InventoryOp::Move { from, to } => {
+                        player::parse_slot(from)?;
+                        player::parse_slot(to)?;
+                        json!({ "op": "move", "from": from, "to": to })
+                    }
+                    InventoryOp::Clear { target } => json!({ "op": "clear", "target": target }),
+                });
+            }
+            ctx.bridge("player.inventory", json!({ "uuid": uuid, "ops": out })).await?;
+            Ok(EditResult { channel: "plugin" })
+        }
+        (OnlineState::Offline, _) => {
+            let (mut root, compression, _) = load_saved(ctx, uuid).await?.ok_or_else(|| anyhow::anyhow!("this player has no saved data"))?;
+            player::apply_inventory_ops(&mut root, ops)?;
+            save_saved(ctx, uuid, &root, compression).await?;
+            Ok(EditResult { channel: "file" })
+        }
+        (OnlineState::Online, false) => {
+            let name = mc_name(name.unwrap_or_default())?;
+            let mut cmds = Vec::new();
+            for op in ops {
+                match op {
+                    InventoryOp::Set { slot, item: spec } => {
+                        let s = player::parse_slot(slot)?;
+                        let with = match spec {
+                            Some(spec) => match item::build(spec, dv)? {
+                                Some(c) => {
+                                    let count = c.get_i64("count").or_else(|| c.get_i64("Count")).unwrap_or(1);
+                                    format!("{} {count}", item::to_command_string(&c))
+                                }
+                                None => "minecraft:air".into(),
+                            },
+                            None => "minecraft:air".into(),
+                        };
+                        cmds.push(format!("item replace entity {name} {} with {with}", vanilla_slot(s)));
+                    }
+                    InventoryOp::Move { .. } => anyhow::bail!("moving items of an online player needs the helper plugin"),
+                    InventoryOp::Clear { target } => match target.as_str() {
+                        "all" => cmds.push(format!("clear {name}")),
+                        "inventory" => (0..36).for_each(|i| cmds.push(format!("item replace entity {name} container.{i} with minecraft:air"))),
+                        "ender" => (0..27).for_each(|i| cmds.push(format!("item replace entity {name} enderchest.{i} with minecraft:air"))),
+                        "armor" => ["armor.head", "armor.chest", "armor.legs", "armor.feet", "weapon.offhand"]
+                            .iter()
+                            .for_each(|s| cmds.push(format!("item replace entity {name} {s} with minecraft:air"))),
+                        _ => anyhow::bail!("unknown clear target"),
+                    },
+                }
+            }
+            ctx.console(cmds).await?;
+            Ok(EditResult { channel: "console" })
+        }
+        _ => anyhow::bail!("can't tell whether this player is online; install the helper plugin or stop the server to edit"),
+    }
+}
+
+#[derive(Deserialize, Serialize, Clone, Debug, utoipa::ToSchema)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum PlayerAction {
+    Kick { reason: Option<String> },
+    Ban { reason: Option<String>, duration_minutes: Option<u32> },
+    Unban,
+    BanIp { reason: Option<String> },
+    Op,
+    Deop,
+    WhitelistAdd,
+    WhitelistRemove,
+    Message {
+        #[schema(value_type = Object)]
+        message: Value,
+    },
+    Title {
+        #[schema(value_type = Object)]
+        title: Value,
+        #[schema(value_type = Option<Object>)]
+        subtitle: Option<Value>,
+    },
+    Kill,
+    Heal,
+    Feed,
+    ClearEffects,
+    Strike,
+    TeleportToPlayer { target: String },
+    TeleportToSpawn,
+    Freeze { enabled: bool },
+    Mute { enabled: bool, minutes: Option<u32> },
+    SendToServer { server: String },
+}
+
+impl PlayerAction {
+    pub fn name(&self) -> &'static str {
+        match self {
+            PlayerAction::Kick { .. } => "kick",
+            PlayerAction::Ban { .. } => "ban",
+            PlayerAction::Unban => "unban",
+            PlayerAction::BanIp { .. } => "ban_ip",
+            PlayerAction::Op => "op",
+            PlayerAction::Deop => "deop",
+            PlayerAction::WhitelistAdd => "whitelist_add",
+            PlayerAction::WhitelistRemove => "whitelist_remove",
+            PlayerAction::Message { .. } => "message",
+            PlayerAction::Title { .. } => "title",
+            PlayerAction::Kill => "kill",
+            PlayerAction::Heal => "heal",
+            PlayerAction::Feed => "feed",
+            PlayerAction::ClearEffects => "clear_effects",
+            PlayerAction::Strike => "strike",
+            PlayerAction::TeleportToPlayer { .. } => "teleport_to_player",
+            PlayerAction::TeleportToSpawn => "teleport_to_spawn",
+            PlayerAction::Freeze { .. } => "freeze",
+            PlayerAction::Mute { .. } => "mute",
+            PlayerAction::SendToServer { .. } => "send_to_server",
+        }
+    }
+
+    /// Moderation actions (ban, op, whitelist) vs. actions on the player's state.
+    pub fn is_moderation(&self) -> bool {
+        matches!(
+            self,
+            PlayerAction::Kick { .. }
+                | PlayerAction::Ban { .. }
+                | PlayerAction::Unban
+                | PlayerAction::BanIp { .. }
+                | PlayerAction::Op
+                | PlayerAction::Deop
+                | PlayerAction::WhitelistAdd
+                | PlayerAction::WhitelistRemove
+                | PlayerAction::Freeze { .. }
+                | PlayerAction::Mute { .. }
+        )
+    }
+
+    pub fn validate(&self) -> Vec<String> {
+        let mut e = Vec::new();
+        let text_ok = |s: &Option<String>| s.as_ref().is_none_or(|s| s.len() <= 512 && !s.contains('\n'));
+        match self {
+            PlayerAction::Kick { reason } | PlayerAction::Ban { reason, .. } | PlayerAction::BanIp { reason } if !text_ok(reason) => {
+                e.push("reason: at most 512 characters, single line".into())
+            }
+            PlayerAction::Message { message } | PlayerAction::Title { title: message, .. } if serde_json::to_string(message).map(|s| s.len()).unwrap_or(0) > 32 * 1024 => {
+                e.push("message: too long".into())
+            }
+            PlayerAction::TeleportToPlayer { target } if parse_uuid(target).is_none() && mc_name(target).is_err() => {
+                e.push("target: must be a player name or uuid".into())
+            }
+            PlayerAction::SendToServer { server } if server.is_empty() || server.len() > 64 => e.push("server: invalid".into()),
+            _ => {}
+        }
+        e
+    }
+}
+
+fn now_ban_date() -> String {
+    chrono::Local::now().format("%Y-%m-%d %H:%M:%S %z").to_string()
+}
+
+async fn edit_json_list(ctx: &Ctx, file: &str, f: impl FnOnce(&mut Vec<Value>)) -> anyhow::Result<()> {
+    let mut list = json_list(&ctx.fs, file).await;
+    f(&mut list);
+    ctx.fs.write(file, serde_json::to_vec_pretty(&list)?).await
+}
+
+pub async fn action(ctx: &Ctx, uuid: uuid::Uuid, name: Option<&str>, action: &PlayerAction) -> anyhow::Result<EditResult> {
+    // the plugin can do everything, for online and offline players
+    match ctx.bridge("player.action", json!({ "uuid": uuid, "name": name, "action": action })).await {
+        Ok(_) => return Ok(EditResult { channel: "plugin" }),
+        Err(crate::bridge::BridgeError::Remote(e)) => anyhow::bail!(e),
+        Err(_) => {}
+    }
+
+    let running = server_running(ctx).await;
+    if running {
+        let name = mc_name(name.unwrap_or_default())?;
+        let quote = |s: &str| s.replace(['\n', '\r'], " ");
+        let cmds: Vec<String> = match action {
+            PlayerAction::Kick { reason } => vec![format!("kick {name} {}", quote(reason.as_deref().unwrap_or("")))],
+            PlayerAction::Ban { reason, duration_minutes: None } => vec![format!("ban {name} {}", quote(reason.as_deref().unwrap_or("")))],
+            PlayerAction::Unban => vec![format!("pardon {name}")],
+            PlayerAction::BanIp { reason } => vec![format!("ban-ip {name} {}", quote(reason.as_deref().unwrap_or("")))],
+            PlayerAction::Op => vec![format!("op {name}")],
+            PlayerAction::Deop => vec![format!("deop {name}")],
+            PlayerAction::WhitelistAdd => vec![format!("whitelist add {name}")],
+            PlayerAction::WhitelistRemove => vec![format!("whitelist remove {name}")],
+            PlayerAction::Message { message } => vec![format!("tellraw {name} {}", serde_json::to_string(message)?)],
+            PlayerAction::Title { title, subtitle } => {
+                let mut c = Vec::new();
+                if let Some(s) = subtitle {
+                    c.push(format!("title {name} subtitle {}", serde_json::to_string(s)?));
+                }
+                c.push(format!("title {name} title {}", serde_json::to_string(title)?));
+                c
+            }
+            PlayerAction::Kill => vec![format!("kill {name}")],
+            PlayerAction::Heal => vec![format!("effect give {name} minecraft:instant_health 1 10 true")],
+            PlayerAction::Feed => vec![format!("effect give {name} minecraft:saturation 1 20 true")],
+            PlayerAction::ClearEffects => vec![format!("effect clear {name}")],
+            PlayerAction::Strike => vec![format!("execute at {name} run summon minecraft:lightning_bolt ~ ~ ~")],
+            PlayerAction::TeleportToPlayer { target } => vec![format!("tp {name} {target}")],
+            other => anyhow::bail!("{} needs the helper plugin", other.name().replace('_', " ")),
+        };
+        ctx.console(cmds).await?;
+        return Ok(EditResult { channel: "console" });
+    }
+
+    // server stopped: edit the JSON lists directly (the server loads them on start)
+    let name_value = Value::from(name.unwrap_or_default());
+    match action {
+        PlayerAction::Op => {
+            edit_json_list(ctx, "ops.json", |l| {
+                l.retain(|e| e["uuid"].as_str().and_then(parse_uuid) != Some(uuid));
+                l.push(json!({ "uuid": uuid, "name": name_value, "level": 4, "bypassesPlayerLimit": false }));
+            })
+            .await?
+        }
+        PlayerAction::Deop => edit_json_list(ctx, "ops.json", |l| l.retain(|e| e["uuid"].as_str().and_then(parse_uuid) != Some(uuid))).await?,
+        PlayerAction::WhitelistAdd => {
+            edit_json_list(ctx, "whitelist.json", |l| {
+                l.retain(|e| e["uuid"].as_str().and_then(parse_uuid) != Some(uuid));
+                l.push(json!({ "uuid": uuid, "name": name_value }));
+            })
+            .await?
+        }
+        PlayerAction::WhitelistRemove => {
+            edit_json_list(ctx, "whitelist.json", |l| l.retain(|e| e["uuid"].as_str().and_then(parse_uuid) != Some(uuid))).await?
+        }
+        PlayerAction::Ban { reason, duration_minutes } => {
+            let expires = match duration_minutes {
+                Some(m) => (chrono::Local::now() + chrono::Duration::minutes(*m as i64)).format("%Y-%m-%d %H:%M:%S %z").to_string(),
+                None => "forever".into(),
+            };
+            let reason = reason.clone().unwrap_or_else(|| "Banned by an operator.".into());
+            edit_json_list(ctx, "banned-players.json", |l| {
+                l.retain(|e| e["uuid"].as_str().and_then(parse_uuid) != Some(uuid));
+                l.push(json!({ "uuid": uuid, "name": name_value, "created": now_ban_date(), "source": "Panel", "expires": expires, "reason": reason }));
+            })
+            .await?
+        }
+        PlayerAction::Unban => {
+            edit_json_list(ctx, "banned-players.json", |l| l.retain(|e| e["uuid"].as_str().and_then(parse_uuid) != Some(uuid))).await?
+        }
+        other => anyhow::bail!("{} needs a running server", other.name().replace('_', " ")),
+    }
+    Ok(EditResult { channel: "file" })
+}
+
+/// Raw statistics (`stats/<uuid>.json`), refreshed through the plugin for online players.
+pub async fn stats(ctx: &Ctx, uuid: uuid::Uuid) -> anyhow::Result<Value> {
+    let _ = ctx.bridge("player.save", json!({ "uuid": uuid })).await;
+    let layout = ctx.layout().await?;
+    let path = fs::join(&[&layout.stats, &format!("{uuid}.json")]);
+    Ok(fs::read_json::<Value>(&ctx.fs, &path).await.unwrap_or(json!({ "stats": {} })))
+}
+
+#[derive(Serialize, Clone, Debug, utoipa::ToSchema)]
+pub struct AdvancementProgress {
+    pub id: String,
+    pub done: bool,
+    pub criteria: indexmap::IndexMap<String, String>,
+}
+
+/// An advancement as defined by the game's data (only those with a display, i.e. shown in the game).
+#[derive(Serialize, Clone, Debug, utoipa::ToSchema)]
+pub struct AdvancementDef {
+    pub id: String,
+    pub parent: Option<String>,
+    #[schema(value_type = Object)]
+    pub title: Value,
+    #[schema(value_type = Object)]
+    pub description: Value,
+    pub icon: Option<String>,
+    pub frame: String,
+    pub hidden: bool,
+    pub requirements: usize,
+}
+
+#[derive(Serialize, Clone, Debug, utoipa::ToSchema)]
+pub struct Advancements {
+    pub progress: Vec<AdvancementProgress>,
+    pub definitions: Vec<AdvancementDef>,
+}
+
+fn advancement_defs(stack: &crate::mc::assets::AssetStack) -> Vec<AdvancementDef> {
+    let mut out = Vec::new();
+    for dir in ["data/minecraft/advancement/", "data/minecraft/advancements/"] {
+        for file in stack.list(dir) {
+            let Some(path) = file.strip_suffix(".json") else { continue };
+            if path.starts_with("recipes/") {
+                continue;
+            }
+            let Some(json) = stack.read_json(&format!("{dir}{file}")) else { continue };
+            let Some(display) = json.get("display") else { continue };
+            let icon = display["icon"]["id"].as_str().or_else(|| display["icon"]["item"].as_str()).map(str::to_string);
+            let requirements = json["requirements"]
+                .as_array()
+                .map(Vec::len)
+                .or_else(|| json["criteria"].as_object().map(|c| c.len()))
+                .unwrap_or(1);
+            out.push(AdvancementDef {
+                id: format!("minecraft:{path}"),
+                parent: json["parent"].as_str().map(str::to_string),
+                title: display["title"].clone(),
+                description: display["description"].clone(),
+                icon,
+                frame: display["frame"].as_str().unwrap_or("task").to_string(),
+                hidden: display["hidden"].as_bool().unwrap_or(false),
+                requirements,
+            });
+        }
+        if !out.is_empty() {
+            break;
+        }
+    }
+    out
+}
+
+pub async fn advancements(ctx: &Ctx, uuid: uuid::Uuid) -> anyhow::Result<Advancements> {
+    let _ = ctx.bridge("player.save", json!({ "uuid": uuid })).await;
+    let layout = ctx.layout().await?;
+    let path = fs::join(&[&layout.advancements, &format!("{uuid}.json")]);
+    let raw: serde_json::Map<String, Value> = fs::read_json(&ctx.fs, &path).await.unwrap_or_default();
+    let progress = raw
+        .into_iter()
+        .filter(|(k, _)| k != "DataVersion" && !k.contains(":recipes/"))
+        .map(|(id, v)| AdvancementProgress {
+            id,
+            done: v["done"].as_bool().unwrap_or(false),
+            criteria: v["criteria"]
+                .as_object()
+                .map(|c| c.iter().map(|(k, d)| (k.clone(), d.as_str().unwrap_or_default().to_string())).collect())
+                .unwrap_or_default(),
+        })
+        .collect();
+    let definitions = match ctx.assets().await {
+        Ok(stack) => tokio::task::spawn_blocking(move || advancement_defs(&stack)).await.unwrap_or_default(),
+        Err(_) => Vec::new(),
+    };
+    Ok(Advancements { progress, definitions })
+}
+
+/// Join/leave/death/... history recorded by the plugin (`plugins/CalagopusMcManager/history/<uuid>.jsonl`),
+/// readable even while the server is stopped.
+pub async fn history(ctx: &Ctx, uuid: uuid::Uuid, limit: usize) -> anyhow::Result<Vec<Value>> {
+    let path = format!("plugins/CalagopusMcManager/history/{uuid}.jsonl");
+    let Some(bytes) = ctx.fs.read(&path, 16 * 1024 * 1024).await? else {
+        return Ok(Vec::new());
+    };
+    let text = String::from_utf8_lossy(&bytes);
+    let mut out: Vec<Value> = text.lines().rev().filter_map(|l| serde_json::from_str(l).ok()).take(limit).collect();
+    out.reverse();
+    Ok(out)
+}

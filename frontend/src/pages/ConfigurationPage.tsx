@@ -1,0 +1,156 @@
+import { faBroom, faFloppyDisk } from '@fortawesome/free-solid-svg-icons';
+import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
+import { Text } from '@mantine/core';
+import { useEffect, useRef, useState } from 'react';
+import { httpErrorToHuman } from '@/api/axios.ts';
+import Button from '@/elements/buttons/Button.tsx';
+import TitleCard from '@/elements/data-display/TitleCard.tsx';
+import Spinner from '@/elements/feedback/Spinner.tsx';
+import NumberInput from '@/elements/input/NumberInput.tsx';
+import Switch from '@/elements/input/Switch.tsx';
+import TextInput from '@/elements/input/TextInput.tsx';
+import Group from '@/elements/layout/Group.tsx';
+import Stack from '@/elements/layout/Stack.tsx';
+import { useKeyboardShortcut } from '@/plugins/quick-actions/useKeyboardShortcuts.ts';
+import { useToast } from '@/providers/ToastProvider.tsx';
+import { adminApi } from '../lib/api.ts';
+import type { ExtensionSettings } from '../lib/types.ts';
+import { useExtTranslations } from '../translations.ts';
+
+export default function ConfigurationPage() {
+  const { t } = useExtTranslations();
+  const { addToast } = useToast();
+  const [settings, setSettings] = useState<ExtensionSettings | null>(null);
+  const [cacheSize, setCacheSize] = useState(0);
+  const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
+  savingRef.current = saving;
+
+  useEffect(() => {
+    adminApi
+      .settings()
+      .then((d) => {
+        setSettings(d.settings);
+        setCacheSize(d.cache_size);
+      })
+      .catch((e) => addToast(httpErrorToHuman(e), 'error'));
+  }, []);
+
+  const save = async () => {
+    if (!settings || savingRef.current) return;
+    setSaving(true);
+    try {
+      setSettings(await adminApi.save(settings));
+      addToast(t('config.saved', {}), 'success');
+    } catch (e) {
+      addToast(httpErrorToHuman(e), 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+  useKeyboardShortcut('s', () => void save(), { id: 'general.save' });
+
+  if (!settings) return <Spinner.Centered />;
+  const set = <K extends keyof ExtensionSettings>(k: K, v: ExtensionSettings[K]) =>
+    setSettings({ ...settings, [k]: v });
+
+  return (
+    <Stack>
+      <Button className='w-fit!' leftSection={<FontAwesomeIcon icon={faFloppyDisk} />} loading={saving} onClick={save}>
+        {t('common.save', {})}
+      </Button>
+      <TitleCard title={t('config.lookups', {})}>
+        <Stack>
+          <Switch
+            label={t('config.mcjars', {})}
+            description={t('config.mcjarsHelp', {})}
+            checked={settings.mcjars_lookups}
+            onChange={(e) => set('mcjars_lookups', e.currentTarget.checked)}
+          />
+          <Switch
+            label={t('config.mojang', {})}
+            description={t('config.mojangHelp', {})}
+            checked={settings.mojang_lookups}
+            onChange={(e) => set('mojang_lookups', e.currentTarget.checked)}
+          />
+        </Stack>
+      </TitleCard>
+      <TitleCard title={t('config.assets', {})}>
+        <Stack>
+          <Switch
+            label={t('config.gameAssets', {})}
+            description={t('config.gameAssetsHelp', {})}
+            checked={settings.game_assets}
+            onChange={(e) => set('game_assets', e.currentTarget.checked)}
+          />
+          <Switch
+            label={t('config.resourcePacks', {})}
+            description={t('config.resourcePacksHelp', {})}
+            checked={settings.resource_packs}
+            onChange={(e) => set('resource_packs', e.currentTarget.checked)}
+          />
+          <NumberInput
+            label={t('config.maxPack', {})}
+            min={1}
+            max={2048}
+            value={settings.max_resource_pack_mb}
+            onChange={(v) => set('max_resource_pack_mb', Number(v) || 1)}
+          />
+        </Stack>
+      </TitleCard>
+      <TitleCard title={t('config.maps', {})}>
+        <Stack>
+          <Switch
+            label={t('config.mapsEnabled', {})}
+            checked={settings.maps}
+            onChange={(e) => set('maps', e.currentTarget.checked)}
+          />
+          <NumberInput
+            label={t('config.maxRegion', {})}
+            min={1}
+            max={512}
+            value={settings.max_region_mb}
+            onChange={(v) => set('max_region_mb', Number(v) || 1)}
+          />
+        </Stack>
+      </TitleCard>
+      <TitleCard title={t('config.advanced', {})}>
+        <Stack>
+          <NumberInput
+            label={t('config.bridgeTimeout', {})}
+            min={1}
+            max={120}
+            value={settings.bridge_timeout_seconds}
+            onChange={(v) => set('bridge_timeout_seconds', Number(v) || 10)}
+          />
+          <TextInput
+            label={t('config.cacheDir', {})}
+            description={t('config.cacheDirHelp', {})}
+            value={settings.cache_directory}
+            onChange={(e) => set('cache_directory', e.currentTarget.value)}
+          />
+          <Group>
+            <Text size='sm'>{t('config.cacheSize', { size: `${(cacheSize / 1024 / 1024).toFixed(1)} MiB` })}</Text>
+            <Button
+              variant='light'
+              color='red'
+              size='xs'
+              leftSection={<FontAwesomeIcon icon={faBroom} />}
+              onClick={async () => {
+                try {
+                  await adminApi.clearCache();
+                  addToast(t('config.cacheCleared', {}), 'success');
+                  setCacheSize((await adminApi.settings()).cache_size);
+                } catch (e) {
+                  addToast(httpErrorToHuman(e), 'error');
+                }
+              }}
+            >
+              {t('config.clearCache', {})}
+            </Button>
+          </Group>
+        </Stack>
+      </TitleCard>
+    </Stack>
+  );
+}

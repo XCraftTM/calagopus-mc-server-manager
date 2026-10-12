@@ -1,0 +1,19 @@
+# Changelog
+
+All notable changes to this project are documented here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+
+## [0.1.0] - 2026-10-12
+
+### Added
+
+- "Minecraft" section in the server sidebar with Overview, Players and World Map.
+- Server identification by jar hash via mcjars.app, with `level.dat` and helper plugin fallbacks.
+- Player manager: list, player page with overview (3D skin, editable HUD bars, game mode, abilities, effects,
+  attributes), inventory and ender chest editing with drag & drop, shulker box and bundle tabs, item builder,
+  statistics, advancements, location with teleport, history, staff notes and moderation actions.
+- Item, block and text rendering from the game's own assets, with the server resource pack layered on top.
+- World map rendered from region files (1.13 – 26.x chunk formats).
+- Support for both world layouts: up to 1.21.11 and 26.1+.
+- Helper plugin for Spigot/Paper/Folia (1.18+) and Velocity (3.3+), installable from the panel, connected through a
+  Wings socket tunnel.

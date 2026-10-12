@@ -1,0 +1,213 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useServerStore } from '@/stores/server.ts';
+import { useGameLang } from '../lib/gameData.ts';
+import { colorHex, flatten, lines, type Segment, type Style } from '../lib/text.ts';
+import { loadAsset, makeCanvas } from '../lib/textures.ts';
+import type { TextComponent } from '../lib/types.ts';
+
+/** The game's ASCII bitmap font: 16×16 grid of glyphs, widths measured from the pixels. */
+interface BitmapFont {
+  img: HTMLImageElement;
+  cell: number;
+  widths: number[];
+}
+
+const fonts = new Map<string, Promise<BitmapFont | null>>();
+
+function loadFont(server: string) {
+  let p = fonts.get(server);
+  if (!p) {
+    p = loadAsset(server, 'assets/minecraft/textures/font/ascii.png').then((img) => {
+      if (!img) return null;
+      const cell = img.naturalWidth / 16;
+      const { canvas, ctx } = makeCanvas(img.naturalWidth, img.naturalHeight);
+      ctx.drawImage(img, 0, 0);
+      const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+      const widths: number[] = [];
+      for (let ch = 0; ch < 256; ch++) {
+        const cx = (ch % 16) * cell,
+          cy = Math.floor(ch / 16) * cell;
+        let max = -1;
+        for (let x = 0; x < cell; x++) {
+          for (let y = 0; y < cell; y++) {
+            if (data[((cy + y) * canvas.width + cx + x) * 4 + 3] > 0) {
+              max = Math.max(max, x);
+              break;
+            }
+          }
+        }
+        widths.push(ch === 32 ? Math.round(cell / 2) : max + 2);
+      }
+      return { img, cell, widths };
+    });
+    fonts.set(server, p);
+  }
+  return p;
+}
+
+const tinted = new Map<string, HTMLCanvasElement>();
+
+function tintedAtlas(font: BitmapFont, color: string) {
+  const key = `${font.img.src}|${color}`;
+  let c = tinted.get(key);
+  if (!c) {
+    const { canvas, ctx } = makeCanvas(font.img.naturalWidth, font.img.naturalHeight);
+    ctx.drawImage(font.img, 0, 0);
+    ctx.globalCompositeOperation = 'source-in';
+    ctx.fillStyle = color;
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    c = canvas;
+    tinted.set(key, c);
+  }
+  return c;
+}
+
+function shadowOf(hex: string) {
+  const n = parseInt(hex.slice(1), 16);
+  const r = ((n >> 16) & 255) >> 2,
+    g = ((n >> 8) & 255) >> 2,
+    b = (n & 255) >> 2;
+  return `rgb(${r},${g},${b})`;
+}
+
+const OBF = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+
+function measure(font: BitmapFont, s: Segment) {
+  let w = 0;
+  for (const ch of s.text) {
+    const code = ch.codePointAt(0)!;
+    const base = code < 256 && font.widths[code] > 1 ? font.widths[code] : 6;
+    w += base + (s.bold ? 1 : 0);
+  }
+  return w;
+}
+
+/** Draws lines of segments onto a canvas at `scale` screen pixels per font pixel (one font pixel = cell/8). */
+function draw(font: BitmapFont, rows: Segment[][], scale: number, shadow: boolean, lineGap: number) {
+  const unit = font.cell / 8;
+  const lineH = 10;
+  const widths = rows.map((r) => r.reduce((a, s) => a + measure(font, s), 0));
+  const w = Math.max(1, ...widths);
+  const h = rows.length * lineH + (rows.length > 1 ? lineGap : 0);
+  const { canvas, ctx } = makeCanvas((w + 3) * scale, (h + 1) * scale);
+  rows.forEach((row, ri) => {
+    let x = 0;
+    const y = ri * lineH + (ri > 0 ? lineGap : 0);
+    for (const s of row) {
+      const color = colorHex(s.color);
+      for (const ch of s.text) {
+        let code = ch.codePointAt(0)!;
+        if (s.obfuscated && code !== 32) code = OBF.charCodeAt(Math.floor(Math.random() * OBF.length));
+        const inFont = code < 256 && font.widths[code] > 1;
+        const adv = (inFont ? font.widths[code] : 6) + (s.bold ? 1 : 0);
+        const passes: [string, number][] = shadow
+          ? [
+              [shadowOf(color), 1],
+              [color, 0],
+            ]
+          : [[color, 0]];
+        for (const [c, off] of passes) {
+          ctx.save();
+          // draw every glyph in its own local space so italics slant around the glyph, not the canvas
+          ctx.translate((x + off) * scale, (y + off) * scale);
+          ctx.fillStyle = c;
+          if (s.underlined) ctx.fillRect(-scale, 9 * scale, (adv + 1) * scale, scale);
+          if (s.strikethrough) ctx.fillRect(-scale, 3.5 * scale, (adv + 1) * scale, scale);
+          if (s.italic) ctx.transform(1, 0, -0.25, 1, 2 * scale, 0);
+          if (inFont) {
+            const atlas = tintedAtlas(font, c);
+            const sx = (code % 16) * font.cell,
+              sy = Math.floor(code / 16) * font.cell;
+            ctx.drawImage(atlas, sx, sy, font.cell, font.cell, 0, 0, 8 * scale, 8 * scale);
+            if (s.bold) ctx.drawImage(atlas, sx, sy, font.cell, font.cell, scale, 0, 8 * scale, 8 * scale);
+          } else {
+            ctx.font = `${8 * scale}px monospace`;
+            ctx.textBaseline = 'top';
+            ctx.fillText(ch, 0, 0);
+          }
+          ctx.restore();
+        }
+        x += adv;
+      }
+    }
+  });
+  void unit;
+  return canvas;
+}
+
+interface Props {
+  component?: TextComponent | null;
+  segments?: Segment[];
+  base?: Style;
+  scale?: number;
+  shadow?: boolean;
+  className?: string;
+  /** extra gap below the first line (tooltips) */
+  firstLineGap?: number;
+}
+
+/** Renders Minecraft text with the game's font; falls back to styled HTML until the font has loaded. */
+export default function McText({
+  component,
+  segments,
+  base,
+  scale = 2,
+  shadow = true,
+  className,
+  firstLineGap = 0,
+}: Props) {
+  const server = useServerStore((s) => s.server.uuid);
+  const lang = useGameLang();
+  const [font, setFont] = useState<BitmapFont | null>(null);
+  const ref = useRef<HTMLSpanElement>(null);
+  const segs = useMemo(() => segments ?? flatten(component, lang, base), [segments, component, lang, base]);
+  const rows = useMemo(() => lines(segs), [segs]);
+  const obfuscated = segs.some((s) => s.obfuscated);
+  const [tick, setTick] = useState(0);
+
+  useEffect(() => {
+    let alive = true;
+    loadFont(server).then((f) => alive && setFont(f));
+    return () => {
+      alive = false;
+    };
+  }, [server]);
+
+  useEffect(() => {
+    if (!obfuscated) return;
+    const t = window.setInterval(() => setTick((v) => v + 1), 80);
+    return () => window.clearInterval(t);
+  }, [obfuscated]);
+
+  useEffect(() => {
+    if (!font || !ref.current) return;
+    const canvas = draw(font, rows, scale, shadow, firstLineGap);
+    canvas.style.imageRendering = 'pixelated';
+    canvas.style.display = 'block';
+    canvas.setAttribute('aria-hidden', 'true');
+    ref.current.replaceChildren(canvas);
+  }, [font, rows, scale, shadow, firstLineGap, tick]);
+
+  const label = segs.map((s) => s.text).join('');
+  if (!font) {
+    return (
+      <span className={className} style={{ fontFamily: 'monospace', whiteSpace: 'pre' }}>
+        {segs.map((s, i) => (
+          <span
+            key={i}
+            style={{
+              color: colorHex(s.color),
+              fontWeight: s.bold ? 700 : undefined,
+              fontStyle: s.italic ? 'italic' : undefined,
+              textDecoration:
+                [s.underlined && 'underline', s.strikethrough && 'line-through'].filter(Boolean).join(' ') || undefined,
+            }}
+          >
+            {s.text}
+          </span>
+        ))}
+      </span>
+    );
+  }
+  return <span ref={ref} className={className} role='img' aria-label={label} style={{ display: 'inline-block' }} />;
+}
