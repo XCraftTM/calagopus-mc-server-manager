@@ -2,14 +2,15 @@
 // head top at y=24, facing north, the player's right arm at x 12..16).
 import { api } from '../lib/api.ts';
 import { idPath } from '../lib/gameData.ts';
-import { loadAsset } from '../lib/textures.ts';
+import { loadAsset, makeCanvas } from '../lib/textures.ts';
 import type { BlockElement, BlockFace, Equipment, ItemView } from '../lib/types.ts';
-import { entityBox } from './block.ts';
-import { type ItemGeometry, itemGeometry } from './item.ts';
+import { entityBox, type TextureSource } from './block.ts';
+import { hasGlint, type ItemGeometry, itemGeometry } from './item.ts';
 
 type V3 = [number, number, number];
 type Slot = 'head' | 'chest' | 'legs' | 'feet';
-type Layer = { texture: string; tint: number | null };
+/** `texture` is an asset path, or a generated texture's key with `canvas` set. */
+type Layer = { texture: string; tint: number | null; glint: boolean; canvas?: HTMLCanvasElement };
 
 export interface ArmorPiece {
   slot: Slot;
@@ -23,7 +24,10 @@ export interface Worn {
   offHand: ItemGeometry | null;
   mainHandId: string | null;
   offHandId: string | null;
-  textures: Map<string, HTMLImageElement>;
+  /** Enchantment glint per held/head item. */
+  itemGlint: { head: boolean; main: boolean; off: boolean };
+  textures: Map<string, TextureSource>;
+  glintTexture: HTMLImageElement | null;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -64,6 +68,13 @@ function equipmentAsset(server: string, id: string) {
 async function armorLayers(server: string, slot: Slot, item: ItemView): Promise<Layer[]> {
   const id = assetId(item);
   if (!id) return [];
+  const glint = hasGlint(item);
+  const layers = (await baseLayers(server, slot, item, id)).map((l) => ({ ...l, glint }));
+  const trim = await trimLayer(server, slot, item, id).catch(() => null);
+  return trim ? [...layers, trim] : layers;
+}
+
+async function baseLayers(server: string, slot: Slot, item: ItemView, id: string): Promise<Omit<Layer, 'glint'>[]> {
   const legs = slot === 'legs';
   const type = legs ? 'humanoid_leggings' : 'humanoid';
   const asset = await equipmentAsset(server, id);
@@ -108,15 +119,22 @@ export async function loadWorn(server: string, equipment: Equipment | null, main
     equipment?.offhand ? itemGeometry(server, equipment.offhand).catch(() => null) : null,
   ]);
 
-  const textures = new Map<string, HTMLImageElement>();
+  const textures = new Map<string, TextureSource>();
   await Promise.all(
     armor
       .flatMap((p) => p.layers)
       .map(async (l) => {
-        const img = await loadAsset(server, l.texture);
+        const img = l.canvas ?? (await loadAsset(server, l.texture));
         if (img) textures.set(l.texture, img);
       }),
   );
+  const itemGlint = {
+    head: !!headItem && hasGlint(headItem),
+    main: !!mainHand && hasGlint(mainHand),
+    off: !!equipment?.offhand && hasGlint(equipment.offhand),
+  };
+  const anyGlint =
+    itemGlint.head || itemGlint.main || itemGlint.off || armor.some((p) => p.layers.some((l) => l.glint));
   for (const g of [head, main, off]) if (g) for (const [k, v] of g.textures) textures.set(k, v);
   return {
     armor: armor.map((p) => ({ ...p, layers: p.layers.filter((l) => textures.has(l.texture)) })),
@@ -125,8 +143,153 @@ export async function loadWorn(server: string, equipment: Equipment | null, main
     offHand: off,
     mainHandId: mainHand?.id ?? null,
     offHandId: equipment?.offhand?.id ?? null,
+    itemGlint,
     textures,
+    glintTexture: anyGlint ? await loadAsset(server, GLINT) : null,
   };
+}
+
+// ---------------------------------------------------------------------------------------------
+// armor trims: grayscale pattern textures recoloured from the key palette to the material's palette
+
+const split = (id: string) => (id.includes(':') ? id.split(':', 2) : ['minecraft', id]);
+
+async function firstImage(server: string, paths: string[]): Promise<[string, HTMLImageElement] | null> {
+  for (const path of paths) {
+    const img = await loadAsset(server, path);
+    if (img) return [path, img];
+  }
+  return null;
+}
+
+function pixels(img: HTMLImageElement) {
+  const { ctx } = makeCanvas(img.naturalWidth, img.naturalHeight);
+  ctx.drawImage(img, 0, 0);
+  return ctx.getImageData(0, 0, img.naturalWidth, img.naturalHeight);
+}
+
+const trims = new Map<string, HTMLCanvasElement>();
+
+function recolor(texture: HTMLImageElement, key: HTMLImageElement, palette: HTMLImageElement) {
+  const k = pixels(key).data;
+  const p = pixels(palette).data;
+  const map = new Map<number, number>();
+  for (let i = 0; i < Math.min(k.length, p.length); i += 4) {
+    map.set((k[i] << 16) | (k[i + 1] << 8) | k[i + 2], i);
+  }
+  const { canvas, ctx } = makeCanvas(texture.naturalWidth, texture.naturalHeight);
+  ctx.drawImage(texture, 0, 0);
+  const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  const d = img.data;
+  for (let i = 0; i < d.length; i += 4) {
+    if (d[i + 3] === 0) continue;
+    const at = map.get((d[i] << 16) | (d[i + 1] << 8) | d[i + 2]);
+    if (at === undefined) continue;
+    d[i] = p[at];
+    d[i + 1] = p[at + 1];
+    d[i + 2] = p[at + 2];
+  }
+  ctx.putImageData(img, 0, 0);
+  return canvas;
+}
+
+/**
+ * Trim layer: 1.21.2+ `trims/entity/<layer>/<pattern>`, 1.20–1.21.1 `trims/models/armor/<pattern>[_leggings]`;
+ * palettes in `palettes/` since 26.3, `trims/color_palettes/` before. A trim of the armor's own material uses
+ * the `_darker` palette.
+ */
+async function trimLayer(server: string, slot: Slot, item: ItemView, armorAsset: string): Promise<Layer | null> {
+  if (!item.trim) return null;
+  const legs = slot === 'legs';
+  const type = legs ? 'humanoid_leggings' : 'humanoid';
+  const [pns, pattern] = split(item.trim.pattern);
+  const [mns, material] = split(item.trim.material);
+  const names = idPath(armorAsset) === material ? [`${material}_darker`, material] : [material];
+  const [texture, key, palette] = await Promise.all([
+    firstImage(server, [
+      `assets/${pns}/textures/trims/entity/${type}/${pattern}.png`,
+      `assets/${pns}/textures/trims/models/armor/${pattern}${legs ? '_leggings' : ''}.png`,
+    ]),
+    firstImage(server, [
+      'assets/minecraft/textures/palettes/trim_base.png',
+      'assets/minecraft/textures/trims/color_palettes/trim_palette.png',
+    ]),
+    firstImage(
+      server,
+      names.flatMap((n) => [
+        `assets/${mns}/textures/palettes/trim/${n}.png`,
+        `assets/${mns}/textures/trims/color_palettes/${n}.png`,
+      ]),
+    ),
+  ]);
+  if (!texture || !key || !palette) return null;
+  const id = `trim|${server}|${texture[0]}|${palette[0]}`;
+  let canvas = trims.get(id);
+  if (!canvas) {
+    canvas = recolor(texture[1], key[1], palette[1]);
+    trims.set(id, canvas);
+  }
+  return { texture: id, tint: null, glint: false, canvas };
+}
+
+// ---------------------------------------------------------------------------------------------
+// enchantment glint: the game scrolls a glint texture over the model's texture space and adds it
+
+const GLINT = 'assets/minecraft/textures/misc/enchanted_glint_armor.png';
+const GLINT_SUFFIX = '#glint';
+const glintCanvases = new Map<string, { out: HTMLCanvasElement; layer: HTMLCanvasElement }>();
+
+const sizeOf = (t: TextureSource) =>
+  t instanceof HTMLImageElement ? [t.naturalWidth, t.naturalHeight] : [t.width, t.height];
+
+/** Glinted copies of the textures named by `keys` (`<texture>#glint`) for the time `now` (ms). */
+export function glintTextures(worn: Worn, keys: string[], now: number): Map<string, TextureSource> {
+  const out = new Map<string, TextureSource>();
+  const glint = worn.glintTexture;
+  if (!glint) return out;
+  // vanilla: offset by millis × 8 (default glint speed), 110 s / 30 s periods, rotated 10°, magnified by 1/0.16
+  const t = now * 8;
+  const fx = (t % 110000) / 110000;
+  const fy = (t % 30000) / 30000;
+  for (const key of keys) {
+    const base = worn.textures.get(key.slice(0, -GLINT_SUFFIX.length));
+    if (!base) continue;
+    const [w, h] = sizeOf(base);
+    let c = glintCanvases.get(key);
+    if (!c || c.out.width !== w || c.out.height !== h) {
+      c = { out: makeCanvas(w, h).canvas, layer: makeCanvas(w, h).canvas };
+      c.out.dataset.volatile = '';
+      glintCanvases.set(key, c);
+    }
+    const lctx = c.layer.getContext('2d')!;
+    lctx.globalCompositeOperation = 'source-over';
+    lctx.clearRect(0, 0, w, h);
+    lctx.imageSmoothingEnabled = true;
+    const pattern = lctx.createPattern(glint, 'repeat');
+    if (!pattern) continue;
+    pattern.setTransform(
+      new DOMMatrix()
+        .scale(w / 0.16)
+        .rotate(-10)
+        .translate(fx, -fy)
+        .scale(1 / glint.naturalWidth),
+    );
+    lctx.fillStyle = pattern;
+    lctx.fillRect(0, 0, w, h);
+    lctx.globalCompositeOperation = 'destination-in';
+    lctx.drawImage(base, 0, 0);
+
+    const ctx = c.out.getContext('2d')!;
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.globalAlpha = 1;
+    ctx.clearRect(0, 0, w, h);
+    ctx.drawImage(base, 0, 0);
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.globalAlpha = 0.75;
+    ctx.drawImage(c.layer, 0, 0);
+    out.set(key, c.out);
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -160,12 +323,17 @@ const about = (o: V3, m: M) => chain(T(o[0], o[1], o[2]), m, T(-o[0], -o[1], -o[
 /** Mirror across the body's centre plane (right hand → left hand). */
 const MIRROR: M = [-1, 0, 0, 16, 0, 1, 0, 0, 0, 0, 1, 0];
 
-function place(elements: BlockElement[], m: M, tintBase: number): BlockElement[] {
+function place(elements: BlockElement[], m: M, tintBase: number, glint: Set<string> | null): BlockElement[] {
   return elements.map((e) => {
     const faces: BlockElement['faces'] = {};
     for (const [k, f] of Object.entries(e.faces) as [keyof BlockElement['faces'], BlockFace][]) {
       if (!f) continue;
-      faces[k] = f.tintindex !== undefined && f.tintindex >= 0 ? { ...f, tintindex: tintBase + f.tintindex } : f;
+      let face = f.tintindex !== undefined && f.tintindex >= 0 ? { ...f, tintindex: tintBase + f.tintindex } : f;
+      if (glint && face.texture) {
+        glint.add(face.texture + GLINT_SUFFIX);
+        face = { ...face, texture: face.texture + GLINT_SUFFIX };
+      }
+      faces[k] = face;
     }
     return { ...e, faces, matrix: e.matrix ? mul(m, e.matrix) : m };
   });
@@ -205,10 +373,16 @@ function box(from: V3, to: V3, grow: number, tex: string, u: number, v: number, 
 const swing = (origin: V3, angle: number) => ({ origin, axis: 'x' as const, angle });
 
 /** Humanoid armor (vanilla HumanoidArmorModel: outer layer +1.0, leggings +0.5, legs 0.1 less). */
-function armorElements(piece: ArmorPiece, pose: number, tint: (t: number | null) => number): BlockElement[] {
+function armorElements(
+  piece: ArmorPiece,
+  pose: number,
+  tint: (t: number | null) => number,
+  glint: Set<string>,
+): BlockElement[] {
   const out: BlockElement[] = [];
   for (const layer of piece.layers) {
-    const tex = layer.texture;
+    const tex = layer.glint ? layer.texture + GLINT_SUFFIX : layer.texture;
+    if (layer.glint) glint.add(tex);
     const t = tint(layer.tint);
     const g = piece.slot === 'legs' ? 0.5 : 1;
     const body = () => box([4, 4, 6], [12, 16, 10], g, tex, 16, 16, [8, 12, 4], t);
@@ -269,22 +443,23 @@ export function wornElements(
   worn: Worn,
   pose: number,
   slim: boolean,
-): { elements: BlockElement[]; tint: (i: number) => number | null } {
+): { elements: BlockElement[]; tint: (i: number) => number | null; glint: string[] } {
   const tints: (number | null)[] = [];
   const tintIndex = (color: number | null) => {
     tints.push(color);
     return tints.length - 1;
   };
   const elements: BlockElement[] = [];
-  for (const piece of worn.armor) elements.push(...armorElements(piece, pose, tintIndex));
+  const glint = new Set<string>();
+  for (const piece of worn.armor) elements.push(...armorElements(piece, pose, tintIndex, glint));
 
-  const addItem = (g: ItemGeometry, m: M) => {
+  const addItem = (g: ItemGeometry, m: M, glinted: boolean) => {
     const base = tints.length;
     let max = -1;
     for (const e of g.elements)
       for (const f of Object.values(e.faces)) if (f?.tintindex !== undefined) max = Math.max(max, f.tintindex);
     for (let i = 0; i <= max; i++) tints.push(g.tint(i));
-    elements.push(...place(g.elements, m, base));
+    elements.push(...place(g.elements, m, base, glinted ? glint : null));
   };
 
   if (worn.head) {
@@ -293,15 +468,21 @@ export function wornElements(
     addItem(
       worn.head,
       isHead ? chain(T(8, 20, 8), S(1.1875), T(-8, -4, -8)) : chain(T(8, 20, 8), S(0.625), T(-8, -8, -8)),
+      worn.itemGlint.head,
     );
   }
   const armX = slim ? 13.5 : 14;
   if (worn.mainHand && worn.mainHandId)
-    addItem(worn.mainHand, chain(about([14, 15, 8], RX(-pose)), handPlacement(worn.mainHand, worn.mainHandId, armX)));
+    addItem(
+      worn.mainHand,
+      chain(about([14, 15, 8], RX(-pose)), handPlacement(worn.mainHand, worn.mainHandId, armX)),
+      worn.itemGlint.main,
+    );
   if (worn.offHand && worn.offHandId)
     addItem(
       worn.offHand,
       chain(about([2, 15, 8], RX(pose)), MIRROR, handPlacement(worn.offHand, worn.offHandId, armX)),
+      worn.itemGlint.off,
     );
-  return { elements, tint: (i) => tints[i] ?? null };
+  return { elements, tint: (i) => tints[i] ?? null, glint: [...glint] };
 }

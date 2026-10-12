@@ -7,9 +7,24 @@ type FaceName = 'north' | 'south' | 'east' | 'west' | 'up' | 'down';
 export interface BlockRenderInput {
   elements: BlockElement[];
   gui: { rotation?: number[]; translation?: number[]; scale?: number[] } | null;
-  textures: Map<string, HTMLImageElement>;
+  textures: Map<string, TextureSource>;
   /** tint color per tintindex (0xRRGGBB) */
   tint: (index: number) => number | null;
+}
+
+/** Images, or generated canvases (recoloured trims; `data-volatile` ones change every frame and aren't cached). */
+export type TextureSource = HTMLImageElement | HTMLCanvasElement;
+
+const canvasIds = new WeakMap<HTMLCanvasElement, number>();
+let nextCanvasId = 0;
+function sourceKey(img: TextureSource) {
+  if (img instanceof HTMLImageElement) return img.src;
+  let id = canvasIds.get(img);
+  if (id === undefined) {
+    id = nextCanvasId++;
+    canvasIds.set(img, id);
+  }
+  return `canvas:${id}`;
 }
 
 const DEG = Math.PI / 180;
@@ -190,22 +205,26 @@ export function renderBlock(input: BlockRenderInput, size: number, units = 16): 
         pts,
         depth,
         draw: () => {
-          const fw = img.naturalWidth;
+          const image = img instanceof HTMLImageElement;
+          const fw = image ? img.naturalWidth : img.width;
           const s = fw / 16;
-          const frameH = Math.min(img.naturalHeight, fw);
+          const frameH = Math.min(image ? img.naturalHeight : img.height, fw);
           const sx = uv[0] * s,
             sy = Math.min(uv[1] * s, frameH - 1);
           const sw = Math.max(1, (uv[2] - uv[0]) * s),
             sh = Math.max(1, Math.min((uv[3] - uv[1]) * s, frameH - sy));
-          const key = `${img.src}|${sx},${sy},${sw},${sh}|${tint}|${shade}`;
-          let tile = tiles.get(key);
+          const volatile = !image && img.dataset.volatile !== undefined;
+          const key = `${sourceKey(img)}|${sx},${sy},${sw},${sh}|${tint}|${shade}`;
+          let tile = volatile ? undefined : tiles.get(key);
           if (!tile) {
             const made = makeCanvas(sw, sh);
             made.ctx.drawImage(img, sx, sy, sw, sh, 0, 0, made.canvas.width, made.canvas.height);
             tintCanvas(made.canvas, tint, shade);
             tile = made.canvas;
-            if (tiles.size > 4000) tiles.clear();
-            tiles.set(key, tile);
+            if (!volatile) {
+              if (tiles.size > 4000) tiles.clear();
+              tiles.set(key, tile);
+            }
           }
           ctx.save();
           // slight overdraw hides seams between faces

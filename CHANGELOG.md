@@ -8,7 +8,8 @@ All notable changes to this project are documented here. The format follows
 ### Added
 
 - The inventory's 3D player model shows worn armor (dyed leather included), the held item, the off-hand item and
-  blocks or skulls worn on the head.
+  blocks or skulls worn on the head, with armor trims (palette-recoloured, `_darker` variants included) and the
+  animated enchantment glint on enchanted armor and items.
 - Advancements screen in the game's style: tabs, connecting paths, drag to pan; a readable details dialog on
   touch and narrow screens.
 - Pinch zoom on the world map.

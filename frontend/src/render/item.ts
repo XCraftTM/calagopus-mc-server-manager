@@ -85,6 +85,18 @@ export function potionColor(item: Pick<ItemView, 'potion'>): number {
   );
 }
 
+/** Whether the game draws the enchantment glint on an item. */
+export function hasGlint(item: Pick<ItemView, 'glint' | 'enchantments' | 'stored_enchantments' | 'id'>) {
+  if (item.glint !== null && item.glint !== undefined) return item.glint;
+  return (
+    item.enchantments.length > 0 ||
+    item.stored_enchantments.length > 0 ||
+    /:(enchanted_golden_apple|experience_bottle|nether_star|end_crystal|written_book|debug_stick|enchanted_book)$/.test(
+      item.id,
+    )
+  );
+}
+
 export type IconInput = Pick<ItemView, 'id' | 'dyed_color' | 'potion' | 'trim' | 'profile_name' | 'profile_texture'> &
   Partial<Pick<ItemView, 'extra'>>;
 

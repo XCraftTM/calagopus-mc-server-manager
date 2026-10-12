@@ -2,18 +2,7 @@ import { useEffect, useState } from 'react';
 import { useServerStore } from '@/stores/server.ts';
 import { assetUrl } from '../lib/api.ts';
 import type { ItemView } from '../lib/types.ts';
-import { type IconInput, itemIcon } from '../render/item.ts';
-
-export function hasGlint(item: Pick<ItemView, 'glint' | 'enchantments' | 'stored_enchantments' | 'id'>) {
-  if (item.glint !== null && item.glint !== undefined) return item.glint;
-  return (
-    item.enchantments.length > 0 ||
-    item.stored_enchantments.length > 0 ||
-    /:(enchanted_golden_apple|experience_bottle|nether_star|end_crystal|written_book|debug_stick|enchanted_book)$/.test(
-      item.id,
-    )
-  );
-}
+import { hasGlint, type IconInput, itemIcon } from '../render/item.ts';
 
 interface Props {
   item: IconInput & Partial<Pick<ItemView, 'glint' | 'enchantments' | 'stored_enchantments'>>;

@@ -3,9 +3,9 @@ import { useServerStore } from '@/stores/server.ts';
 import { assetUrl, skinUrl } from '../lib/api.ts';
 import { hasHat, loadImage, makeCanvas } from '../lib/textures.ts';
 import type { Equipment, ItemView } from '../lib/types.ts';
-import { renderBlock } from '../render/block.ts';
+import { renderBlock, type TextureSource } from '../render/block.ts';
 import { isHat, isSlim, playerElements } from '../render/player.ts';
-import { loadWorn, type Worn, wornElements } from '../render/worn.ts';
+import { glintTextures, loadWorn, type Worn, wornElements } from '../render/worn.ts';
 
 const DEFAULT_SKINS = ['steve', 'alex', 'ari', 'efe', 'kai', 'makena', 'noor', 'sunny', 'zuri'];
 
@@ -113,6 +113,9 @@ export function PlayerModel({
   const [yaw, setYaw] = useState(212);
   const [pitch, setPitch] = useState(18);
   const [pose, setPose] = useState(0);
+  // animation clock for the enchantment glint (only ticks while something glints)
+  const [clock, setClock] = useState(0);
+  const glinting = useRef(false);
   const drag = useRef<{ x: number; y: number; yaw: number; pitch: number } | null>(null);
 
   useEffect(() => {
@@ -124,6 +127,7 @@ export function PlayerModel({
       if (now - last > 40) {
         last = now;
         setPose(Math.round(Math.sin((now - start) / 900) * 120) / 10);
+        if (glinting.current) setClock(now);
       }
       raf = requestAnimationFrame(loop);
     };
@@ -152,7 +156,9 @@ export function PlayerModel({
     const legacy = skin.naturalHeight * 2 === skin.naturalWidth;
     const body = playerElements(skin.src, legacy, slim, pose);
     const extra = worn ? wornElements(worn, pose, slim) : null;
-    const textures = new Map([[skin.src, skin], ...(worn?.textures ?? [])]);
+    const textures = new Map<string, TextureSource>([[skin.src, skin], ...(worn?.textures ?? [])]);
+    glinting.current = !!extra?.glint.length;
+    if (worn && extra?.glint.length) for (const [k, v] of glintTextures(worn, extra.glint, clock)) textures.set(k, v);
     const canvas = renderBlock(
       {
         elements: [...(legacy && !hasHat(skin) ? body.filter((e) => !isHat(e)) : body), ...(extra?.elements ?? [])],
@@ -169,7 +175,7 @@ export function PlayerModel({
     ctx.imageSmoothingEnabled = false;
     ctx.clearRect(0, 0, target.width, target.height);
     ctx.drawImage(canvas, 0, 0);
-  }, [skin, slim, worn, yaw, pitch, pose, size]);
+  }, [skin, slim, worn, yaw, pitch, pose, clock, size]);
 
   return (
     <canvas
