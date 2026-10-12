@@ -636,8 +636,12 @@
 }
 .mcm-adv-popup-desc {
   margin: -6px 0 0 4px;
-  padding: 24px 26px;
-  line-height: 1.2;
+  padding: 22px 24px;
+  /* no inline line box under the text canvas (it would add descender space at the bottom) */
+  line-height: 0;
+}
+.mcm-adv-popup-desc .mantine-Text-root {
+  line-height: 1.4;
 }
 /* nine-slice boxes: the canvas sits behind the content */
 .mcm-nine {

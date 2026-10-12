@@ -261,7 +261,12 @@ function draw(font: BitmapFont, rows: Segment[][], scale: number, shadow: boolea
       for (const s of r)
         for (const ch of s.text) rise = Math.max(rise, (font.glyphs.get(ch.codePointAt(0)!)?.ascent ?? 7) - 7);
   const h = rows.length * lineH + (rows.length > 1 ? lineGap : 0) + rise;
-  const { canvas, ctx } = makeCanvas((w + (tight ? 0 : 3)) * scale, (h + (tight ? 0 : 1)) * scale);
+  // trim the empty space after the last line and glyph: glyph (8) + shadow (1) is the bottom edge,
+  // unless the last line is underlined; the last advance already leaves room for the shadow
+  const last = rows[rows.length - 1] ?? [];
+  const bottom = tight ? 0 : last.some((s) => s.underlined) ? 1 : -(lineH - 9);
+  const right = tight ? 0 : rows.some((r) => r.some((s) => s.italic)) ? 2 : 0;
+  const { canvas, ctx } = makeCanvas((w + right) * scale, (h + bottom) * scale);
   rows.forEach((row, ri) => {
     let x = 0;
     const y = rise + ri * lineH + (ri > 0 ? lineGap : 0);
