@@ -118,6 +118,11 @@ export function potSides(item: IconInput): string[] {
 
 const icons = new Map<string, Promise<string | null>>();
 
+/** Forget rendered icons (after the viewer's texture packs changed). */
+export function clearIconCache() {
+  icons.clear();
+}
+
 export function iconKey(server: string, item: IconInput, size: number) {
   return [
     server,

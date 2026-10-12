@@ -682,3 +682,28 @@
   background: var(--mantine-color-default-hover);
   color: var(--mantine-color-text);
 }
+
+/* texture packs */
+.mcm-pack-icon {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 48px;
+  height: 48px;
+  border-radius: 4px;
+  overflow: hidden;
+  background: var(--mantine-color-default-hover);
+  color: var(--mantine-color-dimmed);
+}
+.mcm-pack-icon img {
+  width: 48px;
+  height: 48px;
+  image-rendering: pixelated;
+}
+.mcm-pack-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  background: #3c3c3c;
+}

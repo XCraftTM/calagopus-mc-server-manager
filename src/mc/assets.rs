@@ -17,13 +17,15 @@ pub struct ZipSource {
     archive: Mutex<zip::ZipArchive<std::fs::File>>,
     /// Entry names (for listings such as "all item models").
     names: Vec<String>,
+    prefix: String,
 }
 
 impl ZipSource {
     pub fn open(path: &Path) -> anyhow::Result<Self> {
         let archive = zip::ZipArchive::new(std::fs::File::open(path)?)?;
-        let names = archive.file_names().map(str::to_string).collect();
-        Ok(Self { archive: Mutex::new(archive), names })
+        let names: Vec<String> = archive.file_names().map(str::to_string).collect();
+        let prefix = find_prefix(&names);
+        Ok(Self { archive: Mutex::new(archive), names, prefix })
     }
 
     pub fn read(&self, name: &str) -> Option<Vec<u8>> {
@@ -36,6 +38,29 @@ impl ZipSource {
         f.read_to_end(&mut buf).ok()?;
         Some(buf)
     }
+
+    pub fn names(&self) -> &[String] {
+        &self.names
+    }
+
+    /// Where a resource pack keeps `assets/` and `pack.mcmeta` (see [`find_prefix`]).
+    pub fn pack_prefix(&self) -> String {
+        self.prefix.clone()
+    }
+}
+
+/// The root, or the single sub folder of a zip made from a folder.
+fn find_prefix(names: &[String]) -> String {
+    names
+        .iter()
+        .filter_map(|n| {
+            n.find("assets/")
+                .map(|i| n[..i].to_string())
+                .or_else(|| n.strip_suffix("pack.mcmeta").map(str::to_string))
+        })
+        .filter(|p| p.is_empty() || p.ends_with('/'))
+        .min_by_key(|p| p.len())
+        .unwrap_or_default()
 }
 
 /// A stack of sources; earlier sources win.
@@ -214,26 +239,43 @@ impl AssetManager {
         Ok(source)
     }
 
-    /// Vanilla assets for `version`, with the server pack on top when given.
-    pub async fn stack(&self, version: &str, pack: Option<(&str, Option<&str>)>, max_pack_mb: u64) -> anyhow::Result<AssetStack> {
+    /// An opened pack by key (texture packs: `tp:<sha256>`).
+    pub fn cached_pack(&self, key: &str) -> Option<Arc<ZipSource>> {
+        self.packs.lock().get(key).cloned()
+    }
+
+    pub fn cache_pack(&self, key: &str, source: Arc<ZipSource>) {
+        self.packs.lock().insert(key.to_string(), source);
+    }
+
+    pub fn forget_pack(&self, key: &str) {
+        self.packs.lock().remove(key);
+    }
+
+    /// Vanilla assets for `version`, with the server pack on top when given and `layers` (the
+    /// viewer's texture packs, top first) between the two, like client packs below a server pack.
+    pub async fn stack(
+        &self,
+        version: &str,
+        pack: Option<(&str, Option<&str>)>,
+        max_pack_mb: u64,
+        layers: Vec<Arc<ZipSource>>,
+    ) -> anyhow::Result<AssetStack> {
         let vanilla = self.client_jar(version).await?;
         let mut sources = Vec::new();
         let mut prefixes = Vec::new();
         if let Some((url, sha1)) = pack {
             match self.resource_pack(url, sha1, max_pack_mb).await {
                 Ok(p) => {
-                    // find where `assets/` lives inside the pack (root or a single sub folder)
-                    let prefix = p
-                        .names
-                        .iter()
-                        .filter_map(|n| n.find("assets/").map(|i| n[..i].to_string()))
-                        .min_by_key(|p| p.len())
-                        .unwrap_or_default();
+                    prefixes.push(p.pack_prefix());
                     sources.push(p);
-                    prefixes.push(prefix);
                 }
                 Err(e) => tracing::warn!(url, "could not load server resource pack: {e:#}"),
             }
+        }
+        for layer in layers {
+            prefixes.push(layer.pack_prefix());
+            sources.push(layer);
         }
         sources.push(vanilla);
         prefixes.push(String::new());

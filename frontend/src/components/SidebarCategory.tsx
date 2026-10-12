@@ -14,6 +14,7 @@ export const SIDEBAR_ROUTES = [
   { path: '/minecraft', permission: [PERMS.read, PERMS.map, PERMS.plugin] },
   { path: '/minecraft/players', permission: [PERMS.read] },
   { path: '/minecraft/map', permission: [PERMS.map] },
+  { path: '/minecraft/texture-packs', permission: [PERMS.read, PERMS.map, PERMS.plugin] },
 ] as const;
 
 const COLLAPSED = z.boolean();

@@ -1,8 +1,9 @@
-import { faCube, faMapLocationDot, faPeopleGroup } from '@fortawesome/free-solid-svg-icons';
+import { faCube, faMapLocationDot, faPalette, faPeopleGroup } from '@fortawesome/free-solid-svg-icons';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import { lazy, type ReactElement } from 'react';
 import { Extension, type ExtensionContext } from 'shared';
 import Sidebar from '@/elements/navigation/Sidebar.tsx';
+import PackGate from './components/PackGate.tsx';
 import SidebarCategory, { isOurLink } from './components/SidebarCategory.tsx';
 import { PERMS } from './lib/hooks.ts';
 import ConfigurationPage from './pages/ConfigurationPage.tsx';
@@ -13,10 +14,33 @@ const LazyOverview = lazy(() => import('./pages/OverviewPage.tsx'));
 const LazyPlayers = lazy(() => import('./pages/PlayersPage.tsx'));
 const LazyPlayer = lazy(() => import('./pages/player/PlayerPage.tsx'));
 const LazyMap = lazy(() => import('./pages/MapPage.tsx'));
-const OverviewPage = () => <LazyOverview />;
-const PlayersPage = () => <LazyPlayers />;
-const PlayerPage = () => <LazyPlayer />;
-const MapPage = () => <LazyMap />;
+const LazyPacks = lazy(() => import('./pages/TexturePacksPage.tsx'));
+// every page waits for the viewer's texture pack version (it is part of all asset URLs)
+const OverviewPage = () => (
+  <PackGate>
+    <LazyOverview />
+  </PackGate>
+);
+const PlayersPage = () => (
+  <PackGate>
+    <LazyPlayers />
+  </PackGate>
+);
+const PlayerPage = () => (
+  <PackGate>
+    <LazyPlayer />
+  </PackGate>
+);
+const MapPage = () => (
+  <PackGate>
+    <LazyMap />
+  </PackGate>
+);
+const TexturePacksPage = () => (
+  <PackGate>
+    <LazyPacks />
+  </PackGate>
+);
 
 class DevXcrafttmMcmanagerExtension extends Extension {
   public cardConfigurationPage: React.FC | null = ConfigurationPage;
@@ -59,10 +83,19 @@ class DevXcrafttmMcmanagerExtension extends Extension {
           exact: true,
           element: MapPage,
           permission: PERMS.map,
+        })
+        .addServerRoute({
+          name: () => tr().t('sidebar.texturePacks', {}),
+          icon: faPalette,
+          path: '/minecraft/texture-packs',
+          exact: true,
+          element: TexturePacksPage,
+          permission: [PERMS.read, PERMS.map, PERMS.plugin],
         }),
     );
 
     ctx.extensionRegistry.permissionIcons.addServerPermissionIcon('mc-manager', <FontAwesomeIcon icon={faCube} />);
+    ctx.extensionRegistry.permissionIcons.addUserPermissionIcon('mc-manager', <FontAwesomeIcon icon={faPalette} />);
 
     // a "Minecraft" section in the server sidebar (the panel has no categories for server routes)
     Sidebar.Link.addRenderInterceptor((element, props) =>

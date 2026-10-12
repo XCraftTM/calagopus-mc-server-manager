@@ -13,9 +13,25 @@ import Group from '@/elements/layout/Group.tsx';
 import Stack from '@/elements/layout/Stack.tsx';
 import { useKeyboardShortcut } from '@/plugins/quick-actions/useKeyboardShortcuts.ts';
 import { useToast } from '@/providers/ToastProvider.tsx';
-import { adminApi } from '../lib/api.ts';
-import type { ExtensionSettings } from '../lib/types.ts';
+import PackList from '../components/PackList.tsx';
+import { adminApi, defaultPacks, packsApi } from '../lib/api.ts';
+import type { ExtensionSettings, TexturePack, TexturePackLimits } from '../lib/types.ts';
 import { useExtTranslations } from '../translations.ts';
+
+function DefaultPacks() {
+  const { addToast } = useToast();
+  const [data, setData] = useState<{ packs: TexturePack[]; limits: TexturePackLimits } | null>(null);
+  const load = () =>
+    packsApi
+      .listDefaults()
+      .then(setData)
+      .catch((e) => addToast(httpErrorToHuman(e), 'error'));
+  useEffect(() => {
+    void load();
+  }, []);
+  if (!data) return <Spinner.Centered />;
+  return <PackList endpoints={defaultPacks} packs={data.packs} canUpload maxMb={data.limits.max_mb} onChanged={load} />;
+}
 
 export default function ConfigurationPage() {
   const { t } = useExtTranslations();
@@ -96,6 +112,39 @@ export default function ConfigurationPage() {
             value={settings.max_resource_pack_mb}
             onChange={(v) => set('max_resource_pack_mb', Number(v) || 1)}
           />
+        </Stack>
+      </TitleCard>
+      <TitleCard title={t('config.texturePacks', {})}>
+        <Stack>
+          <Switch
+            label={t('config.userPacks', {})}
+            description={t('config.userPacksHelp', {})}
+            checked={settings.texture_packs}
+            onChange={(e) => set('texture_packs', e.currentTarget.checked)}
+          />
+          <Group grow>
+            <NumberInput
+              label={t('config.maxUserPacks', {})}
+              min={0}
+              max={50}
+              value={settings.max_user_texture_packs}
+              onChange={(v) => set('max_user_texture_packs', Number(v) || 0)}
+            />
+            <NumberInput
+              label={t('config.maxTexturePack', {})}
+              min={1}
+              max={2048}
+              value={settings.max_texture_pack_mb}
+              onChange={(v) => set('max_texture_pack_mb', Number(v) || 1)}
+            />
+          </Group>
+          <Text fw={600} size='sm'>
+            {t('config.defaultPacks', {})}
+          </Text>
+          <Text size='xs' c='dimmed'>
+            {t('config.defaultPacksHelp', {})}
+          </Text>
+          <DefaultPacks />
         </Stack>
       </TitleCard>
       <TitleCard title={t('config.maps', {})}>

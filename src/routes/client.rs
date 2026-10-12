@@ -280,7 +280,7 @@ struct AssetQuery {
     path: String,
 }
 
-async fn asset(state: GetState, permissions: GetPermissionManager, server: GetServer, Query(q): Query<AssetQuery>) -> ApiResponseResult {
+async fn asset(state: GetState, permissions: GetPermissionManager, server: GetServer, user: GetUser, Query(q): Query<AssetQuery>) -> ApiResponseResult {
     if [P_READ, P_MAP].iter().all(|p| permissions.has_server_permission(p).is_err()) {
         permissions.has_server_permission(P_READ)?;
     }
@@ -288,7 +288,7 @@ async fn asset(state: GetState, permissions: GetPermissionManager, server: GetSe
         return ApiResponse::error("asset not allowed").ok();
     }
     let ctx = ctx(&state, server).await?;
-    let stack = ctx.assets().await.map_err(|e| bad(format!("{e:#}")))?;
+    let stack = ctx.assets_for(user.uuid).await.map_err(|e| bad(format!("{e:#}")))?;
     let path = q.path.clone();
     let bytes = tokio::task::spawn_blocking(move || stack.read(&path)).await.map_err(bad)?;
     match bytes {
@@ -314,13 +314,13 @@ struct ModelsPayload {
     items: Vec<ModelRequest>,
 }
 
-async fn item_models(state: GetState, permissions: GetPermissionManager, server: GetServer, shared::Payload(data): shared::Payload<ModelsPayload>) -> ApiResponseResult {
+async fn item_models(state: GetState, permissions: GetPermissionManager, server: GetServer, user: GetUser, shared::Payload(data): shared::Payload<ModelsPayload>) -> ApiResponseResult {
     if data.items.len() > 512 {
         return ApiResponse::error("at most 512 items per request").ok();
     }
     permissions.has_server_permission(P_READ)?;
     let ctx = ctx(&state, server).await?;
-    let stack = ctx.assets().await.map_err(|e| bad(format!("{e:#}")))?;
+    let stack = ctx.assets_for(user.uuid).await.map_err(|e| bad(format!("{e:#}")))?;
     let models = tokio::task::spawn_blocking(move || {
         data.items
             .iter()
@@ -340,10 +340,10 @@ async fn item_models(state: GetState, permissions: GetPermissionManager, server:
     json(json!({ "models": models }))
 }
 
-async fn item_ids(state: GetState, permissions: GetPermissionManager, server: GetServer) -> ApiResponseResult {
+async fn item_ids(state: GetState, permissions: GetPermissionManager, server: GetServer, user: GetUser) -> ApiResponseResult {
     permissions.has_server_permission(P_READ)?;
     let ctx = ctx(&state, server).await?;
-    let stack = ctx.assets().await.map_err(|e| bad(format!("{e:#}")))?;
+    let stack = ctx.assets_for(user.uuid).await.map_err(|e| bad(format!("{e:#}")))?;
     let ids = tokio::task::spawn_blocking(move || models::item_ids(&stack)).await.map_err(bad)?;
     json(json!({ "items": ids }))
 }
@@ -413,5 +413,6 @@ pub fn router(state: &State) -> OpenApiRouter<State> {
         .route("/assets/file", get(asset))
         .route("/assets/models", post(item_models))
         .route("/assets/items", get(item_ids))
+        .nest("/texture-packs", super::texture_packs::client_router(state))
         .with_state(state.clone())
 }

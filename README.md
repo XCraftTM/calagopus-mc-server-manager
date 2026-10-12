@@ -42,6 +42,13 @@ optional helper plugin for Spigot, Paper (and forks, including Folia) and Veloci
   water depth and height shading; nether view below the roof
 - All online players as heads (with facing), optionally the last known position of offline players
 
+**Texture packs**
+- Every user can upload their own resource packs (Faithful 32x/64x, …) on the server's **Texture Packs** page;
+  only they see them, on every server. Item icons, 3D models, armor, text and the advancement screen use them
+- Admins can set panel-wide default packs; each user can switch them off for themselves
+- Order like in the game: server resource pack, the user's packs, the panel defaults, vanilla. The world map keeps the
+  shared textures
+
 | | |
 | --- | --- |
 | ![Inventory](docs/images/inventory.png) | ![Shulker box](docs/images/shulker.png) |
@@ -96,6 +103,9 @@ Velocity. It is also attached to every release if you prefer to install it by ha
 | `mc-manager.map` | The world map |
 | `mc-manager.plugin` | Installing the helper plugin |
 
+Texture packs are managed by everyone who can open the Minecraft section; the user permission
+`mc-manager.texture-packs` exists so API keys can be scoped. Admins choose the limits (on/off, packs per user, size).
+
 Every change is written to the server's activity log (`server:mcmanager.*`).
 
 ## FAQ
@@ -109,6 +119,10 @@ folder, which only processes in the container and Wings can reach. No ports, no 
 
 **Can I edit a player while they are online without the plugin?** Partly: game mode, XP, effects, teleports and
 single item slots go through console commands. Health, hunger and flight need the plugin or the player to be offline.
+
+**Where are uploaded texture packs stored?** In the panel database (in chunks, deduplicated by hash), so they survive
+a lost cache directory and are part of database backups. A copy is unpacked into the cache directory for reading.
+Uploads go in chunks of up to 4 MiB, smaller if a proxy rejects that.
 
 **What happens if I edit an offline player?** Their `.dat` file is rewritten (the previous one is kept as
 `<uuid>.dat_old`, like the game does) and the changes apply when they join.

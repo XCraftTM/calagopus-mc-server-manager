@@ -116,7 +116,8 @@ function Popup({ node, x, y, flip }: { node: Node; x: number; y: number; flip: b
     .filter(Boolean)
     .sort();
   const box = (sprite: string) => ({
-    borderImage: `url(${assetUrl(server, `${SPRITES}${sprite}.png`)}) 10 fill / ${10 * S}px stretch`,
+    // 10 px borders of a 200×26 sprite, as percentages so HD texture packs slice the same way
+    borderImage: `url(${assetUrl(server, `${SPRITES}${sprite}.png`)}) ${(1000 / 26).toFixed(3)}% 5% fill / ${10 * S}px stretch`,
   });
   const descColor = node.def.frame === 'challenge' ? 'light_purple' : 'green';
   return (
@@ -343,7 +344,10 @@ export default function AdvancementsTab({ uuid }: { uuid: string }) {
           className='mcm-adv-window'
           style={
             frame
-              ? { borderImage: `url(${frame}) 18 9 9 9 / ${18 * S}px ${9 * S}px ${9 * S}px ${9 * S}px stretch` }
+              ? {
+                  // 18/9/9/9 px of the 252×140 window, as percentages (HD packs)
+                  borderImage: `url(${frame}) ${(1800 / 140).toFixed(3)}% ${(900 / 252).toFixed(3)}% ${(900 / 140).toFixed(3)}% ${(900 / 252).toFixed(3)}% / ${18 * S}px ${9 * S}px ${9 * S}px ${9 * S}px stretch`,
+                }
               : undefined
           }
         >

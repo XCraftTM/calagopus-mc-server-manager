@@ -472,6 +472,37 @@ export interface BlockElement {
   matrix?: number[];
 }
 
+export interface TexturePack {
+  uuid: string;
+  name: string;
+  description: string;
+  size: number;
+  has_icon: boolean;
+  enabled: boolean;
+  position: number;
+  created: string;
+}
+
+export interface TexturePackLimits {
+  uploads_allowed: boolean;
+  max_packs: number;
+  max_mb: number;
+  chunk_size: number;
+}
+
+export interface TexturePackPreferences {
+  use_defaults: boolean;
+  disabled_defaults: string[];
+}
+
+export interface TexturePackList {
+  packs: TexturePack[];
+  defaults: TexturePack[];
+  preferences: TexturePackPreferences;
+  version: string;
+  limits: TexturePackLimits;
+}
+
 export interface ExtensionSettings {
   mojang_lookups: boolean;
   mcjars_lookups: boolean;
@@ -482,4 +513,7 @@ export interface ExtensionSettings {
   max_region_mb: number;
   cache_directory: string;
   bridge_timeout_seconds: number;
+  texture_packs: boolean;
+  max_texture_pack_mb: number;
+  max_user_texture_packs: number;
 }

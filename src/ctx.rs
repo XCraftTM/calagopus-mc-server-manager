@@ -199,8 +199,20 @@ impl Ctx {
         AssetManager::global(&self.settings.cache_dir(), &self.state.client)
     }
 
-    /// Vanilla assets for the server's version, with the server resource pack on top.
+    /// Vanilla assets for the server's version, with the server resource pack on top (used for
+    /// things everyone shares, like map colors).
     pub async fn assets(&self) -> anyhow::Result<AssetStack> {
+        self.stack(Vec::new()).await
+    }
+
+    /// What `user` sees: [`Self::assets`] with their texture packs between the server pack and vanilla.
+    pub async fn assets_for(&self, user: uuid::Uuid) -> anyhow::Result<AssetStack> {
+        let layers = crate::texture_packs::layers(&self.state, &self.settings, user).await?;
+        let sources = crate::texture_packs::sources(&self.state, &self.settings, &layers).await;
+        self.stack(sources).await
+    }
+
+    async fn stack(&self, layers: Vec<std::sync::Arc<crate::mc::assets::ZipSource>>) -> anyhow::Result<AssetStack> {
         if !self.settings.game_assets {
             anyhow::bail!("game assets are disabled by the administrator");
         }
@@ -212,7 +224,7 @@ impl Ctx {
         let pack_url = info.properties.get("resource-pack").filter(|u| !u.trim().is_empty()).cloned();
         let pack_sha = info.properties.get("resource-pack-sha1").filter(|u| !u.trim().is_empty()).cloned();
         let pack = if self.settings.resource_packs { pack_url.as_deref().map(|u| (u, pack_sha.as_deref())) } else { None };
-        self.assets_manager().stack(&version, pack, self.settings.max_resource_pack_mb as u64).await
+        self.assets_manager().stack(&version, pack, self.settings.max_resource_pack_mb as u64, layers).await
     }
 
     /// Runs console commands (vanilla fallback when no plugin is installed).

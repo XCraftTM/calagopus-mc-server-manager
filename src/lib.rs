@@ -23,6 +23,7 @@ mod players;
 mod plugin_jar;
 mod routes;
 mod settings;
+mod texture_packs;
 mod wings;
 
 pub const PACKAGE: &str = "dev.xcrafttm.mcmanager";
@@ -41,7 +42,18 @@ impl Extension for ExtensionStruct {
     }
 
     async fn initialize_permissions(&mut self, _state: State, builder: ExtensionPermissionsBuilder) -> ExtensionPermissionsBuilder {
-        builder.add_server_permission_group(
+        builder
+            .add_user_permission_group(
+                "mc-manager",
+                PermissionGroup {
+                    description: "Permissions for the Minecraft server manager.",
+                    permissions: IndexMap::from([(
+                        "texture-packs",
+                        "Allows managing one's own texture packs for the Minecraft server manager.",
+                    )]),
+                },
+            )
+            .add_server_permission_group(
             "mc-manager",
             PermissionGroup {
                 description: "Permissions for the Minecraft server manager.",
@@ -60,9 +72,20 @@ impl Extension for ExtensionStruct {
 
     async fn initialize_background_tasks(&mut self, _state: State, builder: BackgroundTaskBuilder) -> BackgroundTaskBuilder {
         builder
-            .add_task("dev-xcrafttm-mcmanager-bridge-reaper", |_state| async move {
+            .add_task("dev-xcrafttm-mcmanager-bridge-reaper", |state| async move {
                 tokio::time::sleep(std::time::Duration::from_secs(30)).await;
                 bridge::reap_idle();
+                texture_packs::expire_uploads();
+                // stored pack files of deleted users (their packs go with them) every few hours
+                static LAST_GC: parking_lot::Mutex<Option<std::time::Instant>> = parking_lot::Mutex::new(None);
+                let due = LAST_GC.lock().is_none_or(|t| t.elapsed() > std::time::Duration::from_secs(6 * 3600));
+                if due {
+                    *LAST_GC.lock() = Some(std::time::Instant::now());
+                    let settings = settings::get(&state).await;
+                    if let Err(e) = texture_packs::collect_garbage(&state, &settings, None).await {
+                        tracing::warn!("texture pack cleanup failed: {e:#}");
+                    }
+                }
                 Ok(())
             })
             .await;

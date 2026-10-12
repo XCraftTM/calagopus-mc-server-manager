@@ -33,6 +33,8 @@ async fn put_settings(
     let ext: &mut ExtensionSettingsData = settings.find_mut_extension_settings()?;
     *ext = data.clone();
     settings.save().await?;
+    // switching user packs on/off changes what everyone sees
+    crate::texture_packs::invalidate(None);
     logger
         .log("settings:extensions:update", json!({ "extension": "dev.xcrafttm.mcmanager" }))
         .await;
@@ -71,5 +73,6 @@ pub fn router(state: &State) -> OpenApiRouter<State> {
     OpenApiRouter::new()
         .route("/settings", get(get_settings).put(put_settings))
         .route("/cache", axum::routing::delete(clear_cache))
+        .nest("/texture-packs", super::texture_packs::admin_router(state))
         .with_state(state.clone())
 }

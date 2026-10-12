@@ -13,6 +13,10 @@ import type {
   PlayerPatch,
   ResolvedModel,
   Stats,
+  TexturePack,
+  TexturePackLimits,
+  TexturePackList,
+  TexturePackPreferences,
 } from './types.ts';
 
 export const PACKAGE = 'dev.xcrafttm.mcmanager';
@@ -22,8 +26,17 @@ export const qk = (...parts: unknown[]) => ['extensions', PACKAGE, ...parts];
 
 export const base = (server: string) => `/api/client/servers/${server}/extensions/${PACKAGE}`;
 
+/** Identifies the viewer's texture packs; part of every asset URL so caches never mix packs. */
+let assetVersion = '';
+export const getAssetVersion = () => assetVersion;
+export function setAssetVersion(version: string) {
+  const changed = version !== assetVersion;
+  assetVersion = version;
+  return changed;
+}
+
 export const assetUrl = (server: string, path: string) =>
-  `${base(server)}/assets/file?path=${encodeURIComponent(path)}`;
+  `${base(server)}/assets/file?path=${encodeURIComponent(path)}${assetVersion ? `&v=${assetVersion}` : ''}`;
 
 export const skinUrl = (server: string, uuid: string, name?: string | null, texture?: string | null) => {
   const params = new URLSearchParams();
@@ -78,6 +91,62 @@ export const api = {
   itemIds: async (server: string) =>
     (await axiosInstance.get<{ items: string[] }>(`${base(server)}/assets/items`)).data.items,
   json: async <T>(server: string, path: string) => (await axiosInstance.get<T>(assetUrl(server, path))).data,
+};
+
+/** Texture pack endpoints; the same shape for a user's own packs and the admin's defaults. */
+export interface PackEndpoints {
+  base: string;
+}
+
+export const userPacks = (server: string): PackEndpoints => ({ base: `${base(server)}/texture-packs` });
+export const defaultPacks: PackEndpoints = { base: `/api/admin/extensions/${PACKAGE}/texture-packs` };
+
+export const packsApi = {
+  list: async (server: string) => (await axiosInstance.get<TexturePackList>(userPacks(server).base)).data,
+  listDefaults: async () =>
+    (await axiosInstance.get<{ packs: TexturePack[]; limits: TexturePackLimits }>(defaultPacks.base)).data,
+  preferences: async (server: string, prefs: TexturePackPreferences) =>
+    (await axiosInstance.put(`${userPacks(server).base}/preferences`, prefs)).data,
+  update: async (e: PackEndpoints, pack: string, patch: { name?: string; enabled?: boolean }) =>
+    (await axiosInstance.patch<{ pack: TexturePack }>(`${e.base}/${pack}`, patch)).data.pack,
+  order: async (e: PackEndpoints, packs: string[]) => axiosInstance.post(`${e.base}/order`, { packs }),
+  remove: async (e: PackEndpoints, pack: string) => axiosInstance.delete(`${e.base}/${pack}`),
+  iconUrl: (e: PackEndpoints, pack: string) => `${e.base}/${pack}/icon`,
+
+  /**
+   * Uploads in chunks (proxies often limit request bodies). Starts at 4 MiB and halves the chunk
+   * size whenever a proxy answers 413.
+   */
+  upload: async (e: PackEndpoints, file: File, onProgress: (fraction: number) => void) => {
+    const { id } = (await axiosInstance.post<{ id: string }>(`${e.base}/uploads`, { name: file.name, size: file.size }))
+      .data;
+    let offset = 0;
+    let chunk = 4 * 1024 * 1024;
+    try {
+      while (offset < file.size) {
+        const blob = file.slice(offset, offset + chunk);
+        try {
+          await axiosInstance.put(`${e.base}/uploads/${id}`, blob, {
+            params: { offset },
+            headers: { 'Content-Type': 'application/octet-stream' },
+          });
+        } catch (err) {
+          const status = (err as { response?: { status?: number } }).response?.status;
+          if (status === 413 && chunk > 128 * 1024) {
+            chunk = Math.floor(chunk / 2);
+            continue;
+          }
+          throw err;
+        }
+        offset += blob.size;
+        onProgress(offset / file.size);
+      }
+      return (await axiosInstance.post<{ pack: TexturePack }>(`${e.base}/uploads/${id}/finish`)).data.pack;
+    } catch (err) {
+      axiosInstance.delete(`${e.base}/uploads/${id}`).catch(() => undefined);
+      throw err;
+    }
+  },
 };
 
 export const adminApi = {

@@ -23,6 +23,10 @@ pub struct ExtensionSettingsData {
     pub cache_directory: compact_str::CompactString,
     /// Seconds a plugin connection may take to answer.
     pub bridge_timeout_seconds: u32,
+    /// Let users upload their own texture packs (panel defaults apply either way).
+    pub texture_packs: bool,
+    pub max_texture_pack_mb: u32,
+    pub max_user_texture_packs: u32,
 }
 
 impl Default for ExtensionSettingsData {
@@ -37,6 +41,9 @@ impl Default for ExtensionSettingsData {
             max_region_mb: 32,
             cache_directory: compact_str::CompactString::default(),
             bridge_timeout_seconds: 10,
+            texture_packs: true,
+            max_texture_pack_mb: 200,
+            max_user_texture_packs: 3,
         }
     }
 }
@@ -52,6 +59,12 @@ impl ExtensionSettingsData {
         }
         if !(1..=120).contains(&self.bridge_timeout_seconds) {
             errors.push("bridge_timeout_seconds: must be between 1 and 120".into());
+        }
+        if !(1..=2048).contains(&self.max_texture_pack_mb) {
+            errors.push("max_texture_pack_mb: must be between 1 and 2048".into());
+        }
+        if self.max_user_texture_packs > 50 {
+            errors.push("max_user_texture_packs: must be between 0 and 50".into());
         }
         if self.cache_directory.len() > 512 || self.cache_directory.contains('\0') {
             errors.push("cache_directory: invalid path".into());
@@ -80,7 +93,10 @@ impl SettingsSerializeExt for ExtensionSettingsData {
             .write_raw_setting("maps", self.maps.to_compact_string())
             .write_raw_setting("max_region_mb", self.max_region_mb.to_compact_string())
             .write_raw_setting("cache_directory", self.cache_directory.clone())
-            .write_raw_setting("bridge_timeout_seconds", self.bridge_timeout_seconds.to_compact_string()))
+            .write_raw_setting("bridge_timeout_seconds", self.bridge_timeout_seconds.to_compact_string())
+            .write_raw_setting("texture_packs", self.texture_packs.to_compact_string())
+            .write_raw_setting("max_texture_pack_mb", self.max_texture_pack_mb.to_compact_string())
+            .write_raw_setting("max_user_texture_packs", self.max_user_texture_packs.to_compact_string()))
     }
 }
 
@@ -105,12 +121,17 @@ impl SettingsDeserializeExt for ExtensionSettingsDataDeserializer {
             max_region_mb: parse!("max_region_mb", defaults.max_region_mb),
             cache_directory: d.take_raw_setting("cache_directory").unwrap_or_default(),
             bridge_timeout_seconds: parse!("bridge_timeout_seconds", defaults.bridge_timeout_seconds),
+            texture_packs: parse!("texture_packs", defaults.texture_packs),
+            max_texture_pack_mb: parse!("max_texture_pack_mb", defaults.max_texture_pack_mb),
+            max_user_texture_packs: parse!("max_user_texture_packs", defaults.max_user_texture_packs),
         };
         if !data.validate().is_empty() {
             let d = ExtensionSettingsData::default();
             data.max_resource_pack_mb = data.max_resource_pack_mb.clamp(1, 2048);
             data.max_region_mb = data.max_region_mb.clamp(1, 512);
             data.bridge_timeout_seconds = data.bridge_timeout_seconds.clamp(1, 120);
+            data.max_texture_pack_mb = data.max_texture_pack_mb.clamp(1, 2048);
+            data.max_user_texture_packs = data.max_user_texture_packs.min(50);
             if data.cache_directory.contains('\0') {
                 data.cache_directory = d.cache_directory;
             }

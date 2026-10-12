@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useServerStore } from '@/stores/server.ts';
+import { assetUrl } from '../lib/api.ts';
 import { useGameLang } from '../lib/gameData.ts';
 import { colorHex, flatten, lines, type Segment, type Style } from '../lib/text.ts';
 import { loadAsset, makeCanvas } from '../lib/textures.ts';
@@ -14,10 +15,14 @@ interface BitmapFont {
 
 const fonts = new Map<string, Promise<BitmapFont | null>>();
 
+const FONT = 'assets/minecraft/textures/font/ascii.png';
+
 function loadFont(server: string) {
-  let p = fonts.get(server);
+  // keyed by URL: it changes with the viewer's texture packs
+  const key = assetUrl(server, FONT);
+  let p = fonts.get(key);
   if (!p) {
-    p = loadAsset(server, 'assets/minecraft/textures/font/ascii.png').then((img) => {
+    p = loadAsset(server, FONT).then((img) => {
       if (!img) return null;
       const cell = img.naturalWidth / 16;
       const { canvas, ctx } = makeCanvas(img.naturalWidth, img.naturalHeight);
@@ -36,11 +41,12 @@ function loadFont(server: string) {
             }
           }
         }
-        widths.push(ch === 32 ? Math.round(cell / 2) : max + 2);
+        // advance in the game's 8-unit glyph grid (HD fonts have bigger cells)
+        widths.push(ch === 32 ? 4 : max < 0 ? 0 : Math.ceil(((max + 1) * 8) / cell) + 1);
       }
       return { img, cell, widths };
     });
-    fonts.set(server, p);
+    fonts.set(key, p);
   }
   return p;
 }

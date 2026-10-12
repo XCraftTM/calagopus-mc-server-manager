@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { useCallback } from 'react';
 import { useServerStore } from '@/stores/server.ts';
-import { api, qk } from './api.ts';
+import { api, getAssetVersion, qk } from './api.ts';
 import type { ResolvedModel } from './types.ts';
 
 export type Lang = Record<string, string>;
@@ -10,7 +10,7 @@ export type Lang = Record<string, string>;
 export function useGameLang() {
   const server = useServerStore((s) => s.server.uuid);
   const { data } = useQuery({
-    queryKey: qk(server, 'lang'),
+    queryKey: qk(server, 'lang', getAssetVersion()),
     queryFn: () => api.json<Lang>(server, 'assets/minecraft/lang/en_us.json'),
     staleTime: Infinity,
     gcTime: Infinity,
@@ -85,6 +85,11 @@ export function useLangFns() {
 type Pending = { key: string; id: string; trim: string | null; resolve: (m: ResolvedModel | null) => void };
 
 const modelCache = new Map<string, Promise<ResolvedModel | null>>();
+
+/** Models come from the viewer's texture packs too: forget them when the packs change. */
+export function clearModelCache() {
+  modelCache.clear();
+}
 const queues = new Map<string, Pending[]>();
 const timers = new Map<string, number>();
 
