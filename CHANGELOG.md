@@ -10,6 +10,10 @@ All notable changes to this project are documented here. The format follows
 - Panel chat messages showed in aqua in game: the `[Panel]` tag's colour carried over to the message, which is
   white now.
 - Your own chat messages appear in the Chat tab immediately instead of with the next refresh.
+- The advancement page ends with the browser window instead of growing past it (compact progress row,
+  the window takes the remaining height).
+- Advancement popups had visible cut lines from CSS border-image scaling; the boxes are drawn on a canvas now.
+  Descriptions use the space next to the node before wrapping (the game wraps at the title's width).
 - ß, umlauts, accented letters, € and Cyrillic were drawn with the wrong glyphs in the game-font previews: the font
   is now read from `font/default.json` (all bitmap sheets with their character tables, heights and ascents, space
   widths), so resource-pack fonts apply too.

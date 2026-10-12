@@ -1,7 +1,6 @@
 import { Progress, Text } from '@mantine/core';
 import { useQuery } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import Card from '@/elements/data-display/Card.tsx';
 import Alert from '@/elements/feedback/Alert.tsx';
 import Spinner from '@/elements/feedback/Spinner.tsx';
 import Switch from '@/elements/input/Switch.tsx';
@@ -12,6 +11,7 @@ import { useServerStore } from '@/stores/server.ts';
 import { viewFromSpec } from '../../components/ItemBuilder.tsx';
 import ItemIcon from '../../components/ItemIcon.tsx';
 import McText, { optimalWrap, textWidth, useBitmapFont } from '../../components/McText.tsx';
+import NineSliceBox from '../../components/NineSlice.tsx';
 import { api, assetUrl, qk } from '../../lib/api.ts';
 import { useGameLang } from '../../lib/gameData.ts';
 import { useServerUuid } from '../../lib/hooks.ts';
@@ -20,6 +20,9 @@ import { flatten, plainText } from '../../lib/text.ts';
 import { loadAsset, makeCanvas } from '../../lib/textures.ts';
 import type { AdvancementDef, AdvancementProgress } from '../../lib/types.ts';
 import { useExtTranslations } from '../../translations.ts';
+
+/** Smallest advancement window; on short screens the page scrolls rather than going below this. */
+const MIN_VIEWPORT = 200;
 
 /** Everything is drawn at twice the game's GUI scale. */
 const S = 2;
@@ -109,17 +112,28 @@ function Frame({ node }: { node: Node }) {
 }
 
 /** The hover widget: coloured title box with the frame, description box below, like the game. */
-function Popup({ node, x, y, flip }: { node: Node; x: number; y: number; flip: boolean }) {
+function Popup({
+  node,
+  x,
+  y,
+  flip,
+  room,
+}: {
+  node: Node;
+  x: number;
+  y: number;
+  flip: boolean;
+  /** font units of space beside the node; the description uses it before it wraps */
+  room: number;
+}) {
   const server = useServerStore((s) => s.server.uuid);
   const { t } = useExtTranslations();
   const got = Object.keys(node.progress?.criteria ?? {}).length;
   const dates = Object.values(node.progress?.criteria ?? {})
     .filter(Boolean)
     .sort();
-  const box = (sprite: string) => ({
-    // 10 px borders of a 200×26 sprite, as percentages so HD texture packs slice the same way
-    borderImage: `url(${assetUrl(server, `${SPRITES}${sprite}.png`)}) ${(1000 / 26).toFixed(3)}% 5% fill / ${10 * S}px stretch`,
-  });
+  // 200×26 sprites with 10 px borders, drawn seamlessly
+  const sprite = (name: string) => assetUrl(server, `${SPRITES}${name}.png`);
   const descColor = node.def.frame === 'challenge' ? 'light_purple' : 'green';
   // vanilla AdvancementWidget: wrap the description near the title's width (29 = frame + gaps,
   // plus room for the "n/m" progress), choosing the most even split
@@ -129,27 +143,35 @@ function Popup({ node, x, y, flip }: { node: Node; x: number; y: number; flip: b
     if (!font) return undefined;
     const digits = String(node.def.requirements).length;
     const progress = node.def.requirements > 1 ? textWidth(font, flatten(`  ${'0'.repeat(digits * 2)}/`, lang)) : 0;
-    const target = 29 + textWidth(font, flatten(node.def.title, lang)) + progress;
+    const vanilla = 29 + textWidth(font, flatten(node.def.title, lang)) + progress;
+    // the game wraps near the title's width; with room to the side, use it (up to a readable width)
+    const target = Math.max(vanilla, Math.min(room, 240));
     return optimalWrap(font, flatten(node.def.description, lang, { color: descColor }), target);
-  }, [font, lang, node, descColor]);
+  }, [font, lang, node, descColor, room]);
   return (
     <div className={`mcm-adv-popup ${flip ? 'mcm-adv-popup-left' : ''}`} style={{ left: x, top: y }}>
-      <div className='mcm-adv-popup-title' style={box(node.done ? 'box_obtained' : 'box_unobtained')}>
+      <NineSliceBox
+        className='mcm-adv-popup-title'
+        src={sprite(node.done ? 'box_obtained' : 'box_unobtained')}
+        spriteWidth={200}
+        border={10}
+        scale={S}
+      >
         <McText component={node.def.title} base={{ color: 'white' }} scale={S} />
         {!node.done && node.def.requirements > 1 && (
           <span className='mcm-adv-popup-progress'>
             <McText component={`${got}/${node.def.requirements}`} base={{ color: 'white' }} scale={S} />
           </span>
         )}
-      </div>
-      <div className='mcm-adv-popup-desc' style={box('title_box')}>
+      </NineSliceBox>
+      <NineSliceBox className='mcm-adv-popup-desc' src={sprite('title_box')} spriteWidth={200} border={10} scale={S}>
         <McText component={node.def.description} base={{ color: descColor }} scale={S} wrap={wrap} />
         {node.done && dates.length > 0 && (
           <Text size='xs' c='dimmed' mt={4}>
             {t('advancements.completedOn', { date: parseMcDate(dates[dates.length - 1]) })}
           </Text>
         )}
-      </div>
+      </NineSliceBox>
       <span className='mcm-adv-popup-frame'>
         <Frame node={node} />
       </span>
@@ -230,6 +252,8 @@ export default function AdvancementsTab({ uuid }: { uuid: string }) {
   const [detail, setDetail] = useState<Node | null>(null);
   const pointerType = useRef('mouse');
   const viewport = useRef<HTMLDivElement>(null);
+  // the window fills the rest of the page, down to its end, without making the page scroll
+  const [fitHeight, setFitHeight] = useState<number | null>(null);
   const [size, setSize] = useState({ w: 800, h: 420 });
   const drag = useRef<{ x: number; y: number; ox: number; oy: number } | null>(null);
   // zoom: mouse wheel around the cursor, two-finger pinch around the fingers
@@ -245,6 +269,44 @@ export default function AdvancementsTab({ uuid }: { uuid: string }) {
     const ro = new ResizeObserver(() => setSize({ w: el.clientWidth, h: el.clientHeight }));
     ro.observe(el);
     return () => ro.disconnect();
+  }, [data]);
+
+  useEffect(() => {
+    const el = viewport.current;
+    if (!el) return;
+    const scroller = (() => {
+      for (let n = el.parentElement; n; n = n.parentElement) {
+        const o = getComputedStyle(n).overflowY;
+        if (o === 'auto' || o === 'scroll') return n;
+      }
+      return (document.scrollingElement ?? document.documentElement) as HTMLElement;
+    })();
+    let frame = 0;
+    const fit = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        const viewportTop = el.getBoundingClientRect().top;
+        const visibleBottom =
+          scroller === document.scrollingElement || scroller === document.documentElement
+            ? window.innerHeight
+            : scroller.getBoundingClientRect().bottom;
+        // first guess: everything to the bottom of the screen, then take back what still overflows
+        // (the help text, the page padding and footer below the window)
+        let h = visibleBottom - viewportTop;
+        el.style.height = `${Math.max(MIN_VIEWPORT, h)}px`;
+        const overflow = scroller.scrollHeight - scroller.clientHeight;
+        if (overflow > 0) h -= overflow;
+        const final = Math.max(MIN_VIEWPORT, Math.floor(h));
+        el.style.height = `${final}px`;
+        setFitHeight(final);
+      });
+    };
+    fit();
+    window.addEventListener('resize', fit);
+    return () => {
+      cancelAnimationFrame(frame);
+      window.removeEventListener('resize', fit);
+    };
   }, [data]);
 
   // build one tree per tab (tab = the root advancement)
@@ -336,6 +398,12 @@ export default function AdvancementsTab({ uuid }: { uuid: string }) {
   const doneCount = data.progress.filter((p) => p.done && data.definitions.some((d) => d.id === p.id)).length;
   const pos = (n: Node) => ({ x: n.depth * COL + PAD, y: n.row * ROW + PAD });
 
+  // space next to the hovered node (popups open towards the wider side), in font units at this zoom,
+  // minus the popup's own padding and frame
+  const hoverX = hover ? pos(hover).x * zoom + offset.x : 0;
+  const popupFlip = hoverX > size.w / 2;
+  const popupRoom = Math.floor((popupFlip ? hoverX + NODE * zoom : size.w - hoverX) / (S * zoom)) - 50;
+
   // the game's connector: right from the parent, down/up, right into the child (black outline, white core)
   const lines = current.nodes
     .filter((n) => n.parent)
@@ -353,17 +421,19 @@ export default function AdvancementsTab({ uuid }: { uuid: string }) {
 
   return (
     <Stack>
-      <Card withBorder>
-        <Group justify='space-between' mb='xs'>
-          <Text fw={600}>{t('advancements.progress', { done: String(doneCount), total: String(total) })}</Text>
-          <Switch
-            label={t('advancements.vanillaVisibility', {})}
-            checked={vanilla}
-            onChange={(e) => setVanilla(e.currentTarget.checked)}
-          />
-        </Group>
-        <Progress value={total ? (doneCount / total) * 100 : 0} />
-      </Card>
+      {/* one compact row, so the advancement window gets the height */}
+      <Group gap='md' wrap='wrap'>
+        <Text fw={600} size='sm'>
+          {t('advancements.progress', { done: String(doneCount), total: String(total) })}
+        </Text>
+        <Progress className='flex-1 min-w-[120px]' value={total ? (doneCount / total) * 100 : 0} />
+        <Switch
+          size='sm'
+          label={t('advancements.vanillaVisibility', {})}
+          checked={vanilla}
+          onChange={(e) => setVanilla(e.currentTarget.checked)}
+        />
+      </Group>
 
       <div className='mcm-adv-screen'>
         <div className='mcm-adv-tabs' role='tablist'>
@@ -406,6 +476,7 @@ export default function AdvancementsTab({ uuid }: { uuid: string }) {
             ref={viewport}
             className='mcm-adv-viewport'
             style={{
+              ...(fitHeight ? { height: fitHeight } : {}),
               backgroundImage: current.root.def.background
                 ? `url(${assetUrl(server, current.root.def.background)})`
                 : undefined,
@@ -514,12 +585,7 @@ export default function AdvancementsTab({ uuid }: { uuid: string }) {
                 );
               })}
               {hover && current.nodes.includes(hover) && (
-                <Popup
-                  node={hover}
-                  x={pos(hover).x}
-                  y={pos(hover).y}
-                  flip={pos(hover).x * zoom + offset.x > size.w / 2}
-                />
+                <Popup node={hover} x={pos(hover).x} y={pos(hover).y} flip={popupFlip} room={popupRoom} />
               )}
             </div>
           </div>

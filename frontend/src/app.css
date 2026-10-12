@@ -552,8 +552,8 @@
 }
 .mcm-adv-viewport {
   position: relative;
-  /* as tall as the screen allows (tabs + window frame ≈ 110 px) */
-  height: max(320px, calc(100dvh - 120px));
+  /* until measured; then sized to end with the page (AdvancementsTab) */
+  height: max(200px, 50dvh);
   overflow: hidden;
   cursor: grab;
   touch-action: none;
@@ -624,26 +624,34 @@
   justify-content: space-between;
   gap: 16px;
   height: 52px;
-  padding: 0 4px 0 40px;
-  border-style: solid;
-  border-width: 20px;
-  border-color: transparent;
+  padding: 0 24px 0 60px;
   box-sizing: border-box;
   line-height: 0;
 }
 .mcm-adv-popup-left .mcm-adv-popup-title {
-  padding: 0 40px 0 4px;
+  padding: 0 60px 0 24px;
 }
 .mcm-adv-popup-progress {
   line-height: 0;
 }
 .mcm-adv-popup-desc {
   margin: -6px 0 0 4px;
-  padding: 4px 6px;
-  border-style: solid;
-  border-width: 20px;
-  border-color: transparent;
+  padding: 24px 26px;
   line-height: 1.2;
+}
+/* nine-slice boxes: the canvas sits behind the content */
+.mcm-nine {
+  position: relative;
+  isolation: isolate;
+}
+.mcm-nine-bg {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  width: 100%;
+  height: 100%;
+  image-rendering: pixelated;
+  pointer-events: none;
 }
 .mcm-adv-popup-frame {
   position: absolute;
