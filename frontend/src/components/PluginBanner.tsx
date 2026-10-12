@@ -23,7 +23,13 @@ export default function PluginBanner({ compact = false }: { compact?: boolean })
   if (!data) return null;
   const info = data.info;
   if (info.plugin) {
-    if (info.plugin.plugin_version !== data.plugin_bundled_version && can.plugin && info.plugin_platform !== 'none') {
+    // a different version, or the same version number from a different build
+    const outdated =
+      info.plugin.plugin_version !== data.plugin_bundled_version ||
+      (!!info.plugin.jar_sha256 &&
+        !!data.plugin_bundled_sha256 &&
+        info.plugin.jar_sha256 !== data.plugin_bundled_sha256);
+    if (outdated && can.plugin && info.plugin_platform !== 'none') {
       return (
         <Alert color='blue' icon={<FontAwesomeIcon icon={faPlug} />} title={t('plugin.updateTitle', {})}>
           {t('plugin.updateText', { installed: info.plugin.plugin_version, bundled: data.plugin_bundled_version })}

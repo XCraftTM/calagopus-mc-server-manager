@@ -47,6 +47,8 @@ public final class McManagerBukkit extends JavaPlugin {
         JsonObject hello = new JsonObject();
         hello.addProperty("protocol", BridgeServer.PROTOCOL);
         hello.addProperty("plugin_version", getDescription().getVersion());
+        String sha = BridgeServer.sha256(getFile().toPath());
+        if (sha != null) hello.addProperty("jar_sha256", sha);
         hello.addProperty("platform", "bukkit");
         hello.addProperty("software", Bukkit.getName() + (Sync.FOLIA ? " (Folia)" : ""));
         hello.addProperty("software_version", Bukkit.getVersion());

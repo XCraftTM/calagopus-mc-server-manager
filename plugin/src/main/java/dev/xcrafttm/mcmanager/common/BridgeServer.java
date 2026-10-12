@@ -165,4 +165,17 @@ public final class BridgeServer {
             out.flush();
         }
     }
+
+    /** Hex SHA-256 of a file (the plugin's own jar, so the panel can tell builds apart). */
+    public static String sha256(java.nio.file.Path file) {
+        try {
+            java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+            byte[] hash = md.digest(java.nio.file.Files.readAllBytes(file));
+            StringBuilder sb = new StringBuilder();
+            for (byte b : hash) sb.append(String.format("%02x", b));
+            return sb.toString();
+        } catch (Exception e) {
+            return null;
+        }
+    }
 }

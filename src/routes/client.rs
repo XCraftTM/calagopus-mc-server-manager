@@ -65,7 +65,11 @@ async fn overview(state: GetState, permissions: GetPermissionManager, server: Ge
         crate::bridge::forget(ctx.uuid());
     }
     let info = ctx.info(q.refresh).await.map_err(bad)?;
-    json(json!({ "info": info, "plugin_bundled_version": plugin_jar::VERSION }))
+    json(json!({
+        "info": info,
+        "plugin_bundled_version": plugin_jar::VERSION,
+        "plugin_bundled_sha256": plugin_jar::sha256(),
+    }))
 }
 
 async fn install_plugin(state: GetState, permissions: GetPermissionManager, server: GetServer, logger: GetServerActivityLogger) -> ApiResponseResult {

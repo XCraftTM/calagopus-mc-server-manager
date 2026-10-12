@@ -49,6 +49,12 @@ public final class McManagerVelocity {
         JsonObject hello = new JsonObject();
         hello.addProperty("protocol", BridgeServer.PROTOCOL);
         hello.addProperty("plugin_version", proxy.getPluginManager().fromInstance(this).flatMap(c -> c.getDescription().getVersion()).orElse("?"));
+        try {
+            String sha = dev.xcrafttm.mcmanager.common.BridgeServer.sha256(java.nio.file.Path.of(McManagerVelocity.class.getProtectionDomain().getCodeSource().getLocation().toURI()));
+            if (sha != null) hello.addProperty("jar_sha256", sha);
+        } catch (Exception ignored) {
+            // not running from a jar file
+        }
         hello.addProperty("platform", "velocity");
         hello.addProperty("software", proxy.getVersion().getName());
         hello.addProperty("software_version", proxy.getVersion().getVersion());

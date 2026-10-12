@@ -30,6 +30,9 @@ pub struct Hello {
     pub protocol: i64,
     #[serde(default)]
     pub plugin_version: String,
+    /// SHA-256 of the plugin's jar, to spot builds that kept the version number.
+    #[serde(default)]
+    pub jar_sha256: Option<String>,
     /// `bukkit` or `velocity`
     #[serde(default)]
     pub platform: String,

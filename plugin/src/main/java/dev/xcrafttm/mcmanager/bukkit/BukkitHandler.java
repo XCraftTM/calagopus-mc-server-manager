@@ -566,7 +566,7 @@ final class BukkitHandler implements BridgeServer.Handler {
         // nobody online: "No player was found" would be the only effect
         Sync.global(plugin, () -> Bukkit.getOnlinePlayers().isEmpty() || Bukkit.dispatchCommand(Bukkit.getConsoleSender(), "tellraw @a " + text));
         plugin.getLogger().info("[Panel] <" + name + "> " + message);
-        plugin.chat.add("panel", null, name, message);
+        plugin.chat.add("panel", null, name, message, req.has("component") && req.get("component").isJsonObject() ? req.get("component") : null);
         return new JsonObject();
     }
 

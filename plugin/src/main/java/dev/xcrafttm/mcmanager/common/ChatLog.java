@@ -1,6 +1,7 @@
 package dev.xcrafttm.mcmanager.common;
 
 import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 
 import java.util.ArrayDeque;
@@ -17,6 +18,11 @@ public final class ChatLog {
     private long nextId = 1;
 
     public synchronized void add(String kind, UUID uuid, String name, String message) {
+        add(kind, uuid, name, message, null);
+    }
+
+    /** `component`: the formatted message as a text component (panel messages with colours). */
+    public synchronized void add(String kind, UUID uuid, String name, String message, JsonElement component) {
         JsonObject m = new JsonObject();
         m.addProperty("id", nextId++);
         m.addProperty("t", System.currentTimeMillis());
@@ -24,6 +30,7 @@ public final class ChatLog {
         if (uuid != null) m.addProperty("uuid", uuid.toString());
         m.addProperty("name", name);
         m.addProperty("message", message);
+        if (component != null) m.add("component", component.deepCopy());
         messages.addLast(m);
         while (messages.size() > MAX) messages.removeFirst();
     }

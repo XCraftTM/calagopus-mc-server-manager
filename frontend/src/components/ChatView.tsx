@@ -15,13 +15,37 @@ import { api } from '../lib/api.ts';
 import { parseFormatted, plainFormatted } from '../lib/format.ts';
 import { useServerUuid } from '../lib/hooks.ts';
 import { formatTime } from '../lib/locale.ts';
-import type { ChatMessage } from '../lib/types.ts';
+import { colorHex, flatten } from '../lib/text.ts';
+import type { ChatMessage, TextComponent } from '../lib/types.ts';
 import { useExtTranslations } from '../translations.ts';
 import { useMiniMessage } from './FormattedInput.tsx';
 import McText from './McText.tsx';
 import { PlayerHead } from './Skin.tsx';
 
 const POLL_MS = 3000;
+
+/** Styled text as HTML (wraps with the chat), for formatted messages and `§` codes. */
+function FormattedSpans({ component }: { component: TextComponent }) {
+  const segs = flatten(component, null);
+  return (
+    <>
+      {segs.map((s, i) => (
+        <span
+          key={i}
+          style={{
+            color: s.color ? colorHex(s.color) : undefined,
+            fontWeight: s.bold ? 700 : undefined,
+            fontStyle: s.italic ? 'italic' : undefined,
+            textDecoration:
+              [s.underlined && 'underline', s.strikethrough && 'line-through'].filter(Boolean).join(' ') || undefined,
+          }}
+        >
+          {s.text}
+        </span>
+      ))}
+    </>
+  );
+}
 
 /** The server's chat (players only, no other console output) with a box to talk as yourself. */
 export default function ChatView() {
@@ -131,7 +155,7 @@ export default function ChatView() {
                   <PlayerHead uuid={m.uuid ?? '00000000-0000-0000-0000-000000000000'} name={m.name} size={18} />
                 )}
                 <span className='mcm-chat-text'>
-                  <b>{`<${m.name}>`}</b> {m.message}
+                  <b>{`<${m.name}>`}</b> <FormattedSpans component={m.component ?? m.message} />
                 </span>
               </div>
             ))

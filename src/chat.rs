@@ -24,6 +24,9 @@ pub struct ChatMessage {
     pub uuid: Option<String>,
     pub name: String,
     pub message: String,
+    /// The formatted message (panel messages sent with colour codes / MiniMessage).
+    #[serde(default)]
+    pub component: Option<serde_json::Value>,
 }
 
 #[derive(Serialize, Clone, Debug, utoipa::ToSchema)]
@@ -70,7 +73,7 @@ async fn from_log(ctx: &Ctx, since: i64) -> anyhow::Result<ChatHistory> {
                 .and_then(|time| today.and_time(time).and_local_timezone(chrono::Local).single())
                 .map(|d| d.timestamp_millis())
                 .unwrap_or_else(now_ms);
-            messages.push(ChatMessage { id, t, kind: "player".into(), uuid: None, name: m.1.into(), message: m.2.into() });
+            messages.push(ChatMessage { id, t, kind: "player".into(), uuid: None, name: m.1.into(), message: m.2.into(), component: None });
         }
     }
     // our own messages since the log was last read, in time order
@@ -172,7 +175,7 @@ pub async fn send(ctx: &Ctx, name: &str, message: &str, component: Option<&serde
     if ctx.bridge("chat.send", req).await.is_ok() {
         return Ok(());
     }
-    let body = component.unwrap_or_else(|| json!({ "text": message }));
+    let body = component.clone().unwrap_or_else(|| json!({ "text": message }));
     let text = json!([
         { "text": "[Panel] ", "color": "aqua" },
         { "text": format!("<{name}> "), "color": "white" },
@@ -183,7 +186,7 @@ pub async fn send(ctx: &Ctx, name: &str, message: &str, component: Option<&serde
     let q = sent.entry(ctx.uuid()).or_default();
     // ids above any log line number, so polls with `since` pick them up once
     let id = i64::MAX / 2 + now_ms();
-    q.push_back(ChatMessage { id, t: now_ms(), kind: "panel".into(), uuid: None, name: name.into(), message });
+    q.push_back(ChatMessage { id, t: now_ms(), kind: "panel".into(), uuid: None, name: name.into(), message, component });
     while q.len() > 100 {
         q.pop_front();
     }

@@ -11,6 +11,13 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const FILE_NAME: &str = "CalagopusMcManager.jar";
 static JAR: &[u8] = include_bytes!("assets/CalagopusMcManager.jar");
 
+/// SHA-256 of the bundled jar (the plugin reports the hash of the jar it runs from).
+pub fn sha256() -> &'static str {
+    use sha2::Digest;
+    static HASH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| hex::encode(sha2::Sha256::digest(JAR)));
+    &HASH
+}
+
 pub async fn install(ctx: &Ctx, info: &ServerInfo) -> anyhow::Result<String> {
     if info.plugin_platform == PluginPlatform::None {
         anyhow::bail!(

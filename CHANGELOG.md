@@ -3,6 +3,15 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.2.1] - 2026-10-12
+
+### Fixed
+
+- Colour codes in panel chat messages were sent as plain text: servers kept a 0.2.0 plugin built before
+  formatted chat, and the panel didn't offer the update because the version number was the same. The plugin now
+  reports the SHA-256 of its jar and the panel offers an update whenever the build differs.
+- The Chat tab shows panel messages with their formatting (and `§` codes in player messages).
+
 ## [0.2.0] - 2026-10-12
 
 ### Added

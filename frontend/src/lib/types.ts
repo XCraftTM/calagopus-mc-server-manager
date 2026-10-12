@@ -321,6 +321,8 @@ export type PlayerAction =
 export interface Hello {
   protocol: number;
   plugin_version: string;
+  /** SHA-256 of the running plugin jar (0.2.1+) */
+  jar_sha256?: string | null;
   platform: string;
   software: string;
   software_version: string;
@@ -373,6 +375,7 @@ export interface ServerInfo {
 export interface Overview {
   info: ServerInfo;
   plugin_bundled_version: string;
+  plugin_bundled_sha256: string;
 }
 
 export interface Stats {
@@ -538,6 +541,8 @@ export interface ChatMessage {
   uuid: string | null;
   name: string;
   message: string;
+  /** formatted panel messages */
+  component?: TextComponent | null;
 }
 
 export interface ChatHistory {
