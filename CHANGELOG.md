@@ -10,6 +10,9 @@ All notable changes to this project are documented here. The format follows
 - Panel chat messages showed in aqua in game: the `[Panel]` tag's colour carried over to the message, which is
   white now.
 - Your own chat messages appear in the Chat tab immediately instead of with the next refresh.
+- ß, umlauts, accented letters, € and Cyrillic were drawn with the wrong glyphs in the game-font previews: the font
+  is now read from `font/default.json` (all bitmap sheets with their character tables, heights and ascents, space
+  widths), so resource-pack fonts apply too.
 
 ## [0.2.1] - 2026-10-12
 

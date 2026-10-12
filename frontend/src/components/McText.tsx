@@ -1,51 +1,143 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useServerStore } from '@/stores/server.ts';
-import { assetUrl } from '../lib/api.ts';
+import { api, assetUrl } from '../lib/api.ts';
 import { useGameLang } from '../lib/gameData.ts';
 import { colorHex, flatten, lines, type Segment, type Style } from '../lib/text.ts';
 import { loadAsset, makeCanvas } from '../lib/textures.ts';
 import type { TextComponent } from '../lib/types.ts';
 
-/** The game's ASCII bitmap font: 16×16 grid of glyphs, widths measured from the pixels. */
-export interface BitmapFont {
+/** One glyph from a bitmap sheet: the source cell, its size in game units and its advance. */
+interface Glyph {
   img: HTMLImageElement;
-  cell: number;
-  widths: number[];
+  sx: number;
+  sy: number;
+  sw: number;
+  sh: number;
+  /** drawn size and placement in font units (8 = one line of ASCII) */
+  width: number;
+  height: number;
+  ascent: number;
+  advance: number;
 }
+
+/**
+ * The game's font as `font/default.json` describes it since 1.13: bitmap sheets (ASCII, accented,
+ * non-Latin European, …) with their character rows, plus `space` advances. The first provider that
+ * has a character wins, like in the game; characters only the Unifont fallback covers are drawn
+ * with a system font.
+ */
+export interface BitmapFont {
+  glyphs: Map<number, Glyph>;
+  spaces: Map<number, number>;
+}
+
+type Provider = {
+  type: string;
+  id?: string;
+  file?: string;
+  height?: number;
+  ascent?: number;
+  chars?: string[];
+  advances?: Record<string, number>;
+};
 
 const fonts = new Map<string, Promise<BitmapFont | null>>();
 
-const FONT = 'assets/minecraft/textures/font/ascii.png';
+const FONT = 'assets/minecraft/font/default.json';
+const ASCII = 'assets/minecraft/textures/font/ascii.png';
+
+const resourcePath = (id: string, kind: string, ext: string) => {
+  const [ns, path] = id.includes(':') ? id.split(':') : ['minecraft', id];
+  return `assets/${ns}/${kind}/${path}${ext}`;
+};
+
+async function providers(server: string, path: string, depth = 0): Promise<Provider[]> {
+  if (depth > 4) return [];
+  const json = await api.json<{ providers?: Provider[] }>(server, path).catch(() => null);
+  const out: Provider[] = [];
+  for (const p of json?.providers ?? []) {
+    if (p.type === 'reference' && p.id)
+      out.push(...(await providers(server, resourcePath(p.id, 'font', '.json'), depth + 1)));
+    else out.push(p);
+  }
+  return out;
+}
+
+function addSheet(font: BitmapFont, img: HTMLImageElement, rows: string[], height: number, ascent: number) {
+  const cps = rows.map((r) => [...r].map((c) => c.codePointAt(0)!));
+  const cols = Math.max(1, ...cps.map((r) => r.length));
+  const cw = img.naturalWidth / cols;
+  const ch = img.naturalHeight / cps.length;
+  if (!cw || !ch) return;
+  const { canvas, ctx } = makeCanvas(img.naturalWidth, img.naturalHeight);
+  ctx.drawImage(img, 0, 0);
+  const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+  const k = height / ch;
+  cps.forEach((row, r) =>
+    row.forEach((cp, c) => {
+      if (cp === 0 || font.glyphs.has(cp) || font.spaces.has(cp)) return;
+      const sx = Math.round(c * cw),
+        sy = Math.round(r * ch);
+      let max = -1;
+      for (let x = Math.ceil(cw) - 1; x >= 0 && max < 0; x--) {
+        for (let y = 0; y < ch; y++) {
+          if (data[((sy + y) * canvas.width + sx + x) * 4 + 3] > 0) {
+            max = x;
+            break;
+          }
+        }
+      }
+      if (max < 0) return;
+      // vanilla: advance = round(width × scale) + 1
+      font.glyphs.set(cp, {
+        img,
+        sx,
+        sy,
+        sw: max + 1,
+        sh: ch,
+        width: (max + 1) * k,
+        height,
+        ascent,
+        advance: Math.floor(0.5 + (max + 1) * k) + 1,
+      });
+    }),
+  );
+}
 
 function loadFont(server: string) {
   // keyed by URL: it changes with the viewer's texture packs
   const key = assetUrl(server, FONT);
   let p = fonts.get(key);
   if (!p) {
-    p = loadAsset(server, FONT).then((img) => {
-      if (!img) return null;
-      const cell = img.naturalWidth / 16;
-      const { canvas, ctx } = makeCanvas(img.naturalWidth, img.naturalHeight);
-      ctx.drawImage(img, 0, 0);
-      const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
-      const widths: number[] = [];
-      for (let ch = 0; ch < 256; ch++) {
-        const cx = (ch % 16) * cell,
-          cy = Math.floor(ch / 16) * cell;
-        let max = -1;
-        for (let x = 0; x < cell; x++) {
-          for (let y = 0; y < cell; y++) {
-            if (data[((cy + y) * canvas.width + cx + x) * 4 + 3] > 0) {
-              max = Math.max(max, x);
-              break;
-            }
+    p = (async () => {
+      const font: BitmapFont = { glyphs: new Map(), spaces: new Map() };
+      const list = await providers(server, FONT);
+      for (const pr of list) {
+        if (pr.type === 'space') {
+          for (const [ch, adv] of Object.entries(pr.advances ?? {})) {
+            const cp = ch.codePointAt(0);
+            if (cp !== undefined && !font.glyphs.has(cp) && !font.spaces.has(cp)) font.spaces.set(cp, adv);
           }
+        } else if (pr.type === 'bitmap' && pr.file && pr.chars) {
+          const img = await loadAsset(server, resourcePath(pr.file, 'textures', ''));
+          if (img) addSheet(font, img, pr.chars, pr.height ?? 8, pr.ascent ?? 7);
         }
-        // advance in the game's 8-unit glyph grid (HD fonts have bigger cells)
-        widths.push(ch === 32 ? 4 : max < 0 ? 0 : Math.ceil(((max + 1) * 8) / cell) + 1);
       }
-      return { img, cell, widths };
-    });
+      if (font.glyphs.size === 0) {
+        // before 1.13 (no font definitions): the 16×16 ASCII sheet, printable ASCII only
+        const img = await loadAsset(server, ASCII);
+        if (!img) return null;
+        const rows = Array.from({ length: 16 }, (_, r) =>
+          Array.from({ length: 16 }, (_, c) => {
+            const cp = r * 16 + c;
+            return cp >= 33 && cp < 127 ? String.fromCodePoint(cp) : '\u0000';
+          }).join(''),
+        );
+        addSheet(font, img, rows, 8, 7);
+      }
+      if (!font.spaces.has(32)) font.spaces.set(32, 4);
+      return font;
+    })();
     fonts.set(key, p);
   }
   return p;
@@ -53,12 +145,12 @@ function loadFont(server: string) {
 
 const tinted = new Map<string, HTMLCanvasElement>();
 
-function tintedAtlas(font: BitmapFont, color: string) {
-  const key = `${font.img.src}|${color}`;
+function tintedAtlas(img: HTMLImageElement, color: string) {
+  const key = `${img.src}|${color}`;
   let c = tinted.get(key);
   if (!c) {
-    const { canvas, ctx } = makeCanvas(font.img.naturalWidth, font.img.naturalHeight);
-    ctx.drawImage(font.img, 0, 0);
+    const { canvas, ctx } = makeCanvas(img.naturalWidth, img.naturalHeight);
+    ctx.drawImage(img, 0, 0);
     ctx.globalCompositeOperation = 'source-in';
     ctx.fillStyle = color;
     ctx.fillRect(0, 0, canvas.width, canvas.height);
@@ -78,13 +170,14 @@ function shadowOf(hex: string) {
 
 const OBF = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
 
+/** Advance of one character in font units (system-font fallback: 6). */
+function advance(font: BitmapFont, cp: number) {
+  return font.spaces.get(cp) ?? font.glyphs.get(cp)?.advance ?? 6;
+}
+
 function measure(font: BitmapFont, s: Segment) {
   let w = 0;
-  for (const ch of s.text) {
-    const code = ch.codePointAt(0)!;
-    const base = code < 256 && font.widths[code] > 1 ? font.widths[code] : 6;
-    w += base + (s.bold ? 1 : 0);
-  }
+  for (const ch of s.text) w += advance(font, ch.codePointAt(0)!) + (s.bold ? 1 : 0);
   return w;
 }
 
@@ -157,23 +250,28 @@ export function useBitmapFont() {
 
 /** Draws lines of segments onto a canvas at `scale` screen pixels per font pixel (one font pixel = cell/8). */
 function draw(font: BitmapFont, rows: Segment[][], scale: number, shadow: boolean, lineGap: number, tight = false) {
-  const unit = font.cell / 8;
   // tight: just the glyphs (8 px + 1 px shadow), e.g. for stack counts
   const lineH = tight ? 9 : 10;
   const widths = rows.map((r) => r.reduce((a, s) => a + measure(font, s), 0));
   const w = Math.max(1, ...widths);
-  const h = rows.length * lineH + (rows.length > 1 ? lineGap : 0);
+  // accented capitals reach above the line (ascent > 7), like in the game
+  let rise = 0;
+  if (!tight)
+    for (const r of rows)
+      for (const s of r)
+        for (const ch of s.text) rise = Math.max(rise, (font.glyphs.get(ch.codePointAt(0)!)?.ascent ?? 7) - 7);
+  const h = rows.length * lineH + (rows.length > 1 ? lineGap : 0) + rise;
   const { canvas, ctx } = makeCanvas((w + (tight ? 0 : 3)) * scale, (h + (tight ? 0 : 1)) * scale);
   rows.forEach((row, ri) => {
     let x = 0;
-    const y = ri * lineH + (ri > 0 ? lineGap : 0);
+    const y = rise + ri * lineH + (ri > 0 ? lineGap : 0);
     for (const s of row) {
       const color = colorHex(s.color);
       for (const ch of s.text) {
         let code = ch.codePointAt(0)!;
         if (s.obfuscated && code !== 32) code = OBF.charCodeAt(Math.floor(Math.random() * OBF.length));
-        const inFont = code < 256 && font.widths[code] > 1;
-        const adv = (inFont ? font.widths[code] : 6) + (s.bold ? 1 : 0);
+        const glyph = font.glyphs.get(code);
+        const adv = advance(font, code) + (s.bold ? 1 : 0);
         const passes: [string, number][] = shadow
           ? [
               [shadowOf(color), 1],
@@ -188,13 +286,14 @@ function draw(font: BitmapFont, rows: Segment[][], scale: number, shadow: boolea
           if (s.underlined) ctx.fillRect(-scale, 9 * scale, (adv + 1) * scale, scale);
           if (s.strikethrough) ctx.fillRect(-scale, 3.5 * scale, (adv + 1) * scale, scale);
           if (s.italic) ctx.transform(1, 0, -0.25, 1, 2 * scale, 0);
-          if (inFont) {
-            const atlas = tintedAtlas(font, c);
-            const sx = (code % 16) * font.cell,
-              sy = Math.floor(code / 16) * font.cell;
-            ctx.drawImage(atlas, sx, sy, font.cell, font.cell, 0, 0, 8 * scale, 8 * scale);
-            if (s.bold) ctx.drawImage(atlas, sx, sy, font.cell, font.cell, scale, 0, 8 * scale, 8 * scale);
-          } else {
+          if (glyph) {
+            const atlas = tintedAtlas(glyph.img, c);
+            const top = (7 - glyph.ascent) * scale;
+            const dw = glyph.width * scale,
+              dh = glyph.height * scale;
+            ctx.drawImage(atlas, glyph.sx, glyph.sy, glyph.sw, glyph.sh, 0, top, dw, dh);
+            if (s.bold) ctx.drawImage(atlas, glyph.sx, glyph.sy, glyph.sw, glyph.sh, scale, top, dw, dh);
+          } else if (!font.spaces.has(code)) {
             ctx.font = `${8 * scale}px monospace`;
             ctx.textBaseline = 'top';
             ctx.fillText(ch, 0, 0);
@@ -205,7 +304,6 @@ function draw(font: BitmapFont, rows: Segment[][], scale: number, shadow: boolea
       }
     }
   });
-  void unit;
   return canvas;
 }
 
