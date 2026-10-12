@@ -11,15 +11,36 @@ import { useExtTranslations } from '../translations.ts';
 
 /** Our sidebar routes, in display order, with the permissions that make them visible. */
 export const SIDEBAR_ROUTES = [
-  { path: '/minecraft', permission: [PERMS.read, PERMS.map, PERMS.plugin] },
-  { path: '/minecraft/players', permission: [PERMS.read] },
-  { path: '/minecraft/map', permission: [PERMS.map] },
-  { path: '/minecraft/texture-packs', permission: [PERMS.read, PERMS.map, PERMS.plugin] },
+  { path: '/minecraft/players', permission: [PERMS.read, PERMS.map, PERMS.chat] },
+  { path: '/minecraft/settings', permission: [PERMS.settings, PERMS.read, PERMS.map, PERMS.plugin] },
 ] as const;
 
 const COLLAPSED = z.boolean();
 
-export const isOurLink = (to: string | undefined) => !!to && SIDEBAR_ROUTES.some((r) => to.endsWith(r.path));
+export const isOurLink = (to: string | undefined) =>
+  !!to && !to.startsWith('/account') && SIDEBAR_ROUTES.some((r) => to.endsWith(r.path));
+
+const ACCOUNT_PATH = '/account/minecraft/texture-packs';
+export const isOurAccountLink = (to: string | undefined) => to === ACCOUNT_PATH;
+
+/** The account sidebar has no categories either: our entry gets its own "Minecraft" header. */
+export function AccountCategory({ children }: { children: ReactNode }) {
+  const { t } = useExtTranslations();
+  return (
+    <>
+      <Divider
+        className='my-2 mcm-sidebar-category'
+        label={
+          <span className='mcm-sidebar-toggle'>
+            <FontAwesomeIcon icon={faCube} />
+            <span>{t('sidebar.category', {})}</span>
+          </span>
+        }
+      />
+      {children}
+    </>
+  );
+}
 
 /**
  * Wraps each of our sidebar links. The panel has no categories for server routes, so the first
@@ -33,7 +54,6 @@ export default function SidebarCategory({ to, children }: { to: string; children
   const visible = [
     useServerCan([...SIDEBAR_ROUTES[0].permission], true),
     useServerCan([...SIDEBAR_ROUTES[1].permission], true),
-    useServerCan([...SIDEBAR_ROUTES[2].permission], true),
   ];
 
   if (!isMinecraftServer(server)) return null;

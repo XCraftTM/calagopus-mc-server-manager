@@ -1,0 +1,165 @@
+//! In-game chat for the panel: what players say, and messages panel users send under their own name.
+//!
+//! With the helper plugin, messages come from its chat log and are sent as `[Panel] <name> message`.
+//! Without it, player chat is read from `logs/latest.log` and messages go out through `tellraw`;
+//! the panel remembers what it sent itself, since the log doesn't show `tellraw` output.
+
+use crate::ctx::Ctx;
+use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::{
+    collections::{HashMap, VecDeque},
+    sync::LazyLock,
+};
+
+#[derive(Serialize, Deserialize, Clone, Debug, utoipa::ToSchema)]
+pub struct ChatMessage {
+    /// Increasing within a source (plugin log id, or log line number).
+    pub id: i64,
+    /// Unix milliseconds.
+    pub t: i64,
+    /// `player` or `panel`
+    pub kind: String,
+    pub uuid: Option<String>,
+    pub name: String,
+    pub message: String,
+}
+
+#[derive(Serialize, Clone, Debug, utoipa::ToSchema)]
+pub struct ChatHistory {
+    /// `plugin` or `log`
+    pub source: String,
+    pub messages: Vec<ChatMessage>,
+    /// Pass back as `since` for the next poll.
+    pub last: i64,
+}
+
+/// Panel messages sent without the plugin (per server), newest last.
+static SENT: LazyLock<Mutex<HashMap<uuid::Uuid, VecDeque<ChatMessage>>>> = LazyLock::new(Default::default);
+
+const MAX_LOG: u64 = 8 * 1024 * 1024;
+
+fn now_ms() -> i64 {
+    chrono::Utc::now().timestamp_millis()
+}
+
+pub async fn history(ctx: &Ctx, since: i64) -> anyhow::Result<ChatHistory> {
+    if let Ok(v) = ctx.bridge("chat.history", json!({ "since": since })).await {
+        let messages: Vec<ChatMessage> = serde_json::from_value(v["messages"].clone()).unwrap_or_default();
+        return Ok(ChatHistory { source: "plugin".into(), messages, last: v["last"].as_i64().unwrap_or(since) });
+    }
+    from_log(ctx, since).await
+}
+
+/// Chat lines of the current log: `[12:34:56] [Server thread/INFO]: <Name> message`, also with
+/// Paper's `[Async Chat Thread - #0/INFO]` and `[Not Secure]` prefixes.
+async fn from_log(ctx: &Ctx, since: i64) -> anyhow::Result<ChatHistory> {
+    let text = crate::mc::fs::read_string(&ctx.fs, "logs/latest.log", MAX_LOG).await?.unwrap_or_default();
+    let today = chrono::Local::now().date_naive();
+    let mut messages: Vec<ChatMessage> = Vec::new();
+    let lines: Vec<&str> = text.lines().collect();
+    for (i, line) in lines.iter().enumerate() {
+        let id = i as i64 + 1;
+        if id <= since {
+            continue;
+        }
+        if let Some(m) = parse_chat_line(line) {
+            let t = chrono::NaiveTime::parse_from_str(m.0, "%H:%M:%S")
+                .ok()
+                .and_then(|time| today.and_time(time).and_local_timezone(chrono::Local).single())
+                .map(|d| d.timestamp_millis())
+                .unwrap_or_else(now_ms);
+            messages.push(ChatMessage { id, t, kind: "player".into(), uuid: None, name: m.1.into(), message: m.2.into() });
+        }
+    }
+    // our own messages since the log was last read, in time order
+    let last_line = lines.len() as i64;
+    let sent: Vec<ChatMessage> = SENT.lock().get(&ctx.uuid()).map(|q| q.iter().cloned().collect()).unwrap_or_default();
+    let first_t = messages.first().map(|m| m.t).unwrap_or(0);
+    for m in sent {
+        if since == 0 && m.t >= first_t || since > 0 && m.id > since {
+            messages.push(m);
+        }
+    }
+    messages.sort_by_key(|m| (m.t, m.id));
+    if messages.len() > 300 {
+        messages.drain(..messages.len() - 300);
+    }
+    Ok(ChatHistory { source: "log".into(), messages, last: last_line.max(since) })
+}
+
+/// `(time, name, message)` of a chat line.
+fn parse_chat_line(line: &str) -> Option<(&str, &str, &str)> {
+    let rest = line.strip_prefix('[')?;
+    let (time, rest) = rest.split_once(']')?;
+    let (thread, rest) = rest.trim_start().strip_prefix('[')?.split_once("]: ")?;
+    if !thread.ends_with("/INFO") {
+        return None;
+    }
+    let rest = rest.strip_prefix("[Not Secure] ").unwrap_or(rest);
+    let rest = rest.strip_prefix('<')?;
+    let (name, message) = rest.split_once("> ")?;
+    if name.is_empty() || name.len() > 32 || name.contains(' ') {
+        return None;
+    }
+    Some((time, name, message))
+}
+
+pub fn validate(message: &str) -> anyhow::Result<String> {
+    // no control characters and no formatting codes (§ and the code character after it)
+    let mut cleaned = String::new();
+    let mut chars = message.chars();
+    while let Some(c) = chars.next() {
+        if c == '§' {
+            chars.next();
+        } else if !c.is_control() {
+            cleaned.push(c);
+        }
+    }
+    let cleaned = cleaned.trim().to_string();
+    if cleaned.is_empty() || cleaned.chars().count() > 256 {
+        anyhow::bail!("message: between 1 and 256 characters");
+    }
+    Ok(cleaned)
+}
+
+pub async fn send(ctx: &Ctx, name: &str, message: &str) -> anyhow::Result<()> {
+    let message = validate(message)?;
+    if ctx.bridge("chat.send", json!({ "name": name, "message": message })).await.is_ok() {
+        return Ok(());
+    }
+    let text = json!([
+        { "text": "[Panel] ", "color": "aqua" },
+        { "text": format!("<{name}> {message}"), "color": "white" }
+    ]);
+    ctx.console(vec![format!("tellraw @a {text}")]).await?;
+    let mut sent = SENT.lock();
+    let q = sent.entry(ctx.uuid()).or_default();
+    // ids above any log line number, so polls with `since` pick them up once
+    let id = i64::MAX / 2 + now_ms();
+    q.push_back(ChatMessage { id, t: now_ms(), kind: "panel".into(), uuid: None, name: name.into(), message });
+    while q.len() > 100 {
+        q.pop_front();
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chat_lines() {
+        assert_eq!(
+            parse_chat_line("[12:34:56] [Server thread/INFO]: <Steve> hello world"),
+            Some(("12:34:56", "Steve", "hello world"))
+        );
+        assert_eq!(
+            parse_chat_line("[12:34:56] [Async Chat Thread - #3/INFO]: [Not Secure] <Alex> hi > there"),
+            Some(("12:34:56", "Alex", "hi > there"))
+        );
+        assert_eq!(parse_chat_line("[12:34:56] [Server thread/INFO]: Steve joined the game"), None);
+        assert_eq!(parse_chat_line("[12:34:56] [Server thread/WARN]: <Steve> nope"), None);
+    }
+}

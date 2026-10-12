@@ -42,8 +42,13 @@ optional helper plugin for Spigot, Paper (and forks, including Folia) and Veloci
   water depth and height shading; nether view below the roof
 - All online players as heads (with facing), optionally the last known position of offline players
 
+**Chat and Quick Settings**
+- Chat tab on the Players page: the players' chat (nothing else from the console) and a box to talk as yourself
+- Quick Settings: MOTD (with preview), difficulty, default game mode, whitelist, view distance, … and common game
+  rules, for every world format; applied live where possible, otherwise with a restart button
+
 **Texture packs**
-- Every user can upload their own resource packs (Faithful 32x/64x, …) on the server's **Texture Packs** page;
+- Every user can upload their own resource packs (Faithful 32x/64x, …) in their **account settings**;
   only they see them, on every server. Item icons, 3D models, armor, text and the advancement screen use them
 - Admins can set panel-wide default packs; each user can switch them off for themselves
 - Order like in the game: server resource pack, the user's packs, the panel defaults, vanilla. The world map keeps the
@@ -102,6 +107,8 @@ Velocity. It is also attached to every release if you prefer to install it by ha
 | `mc-manager.players-notes` | Reading and writing staff notes |
 | `mc-manager.map` | The world map |
 | `mc-manager.plugin` | Installing the helper plugin |
+| `mc-manager.chat` | Reading the chat and sending messages under one's own panel name |
+| `mc-manager.settings` | Changing common server.properties keys and game rules (Quick Settings) |
 
 Texture packs are managed by everyone who can open the Minecraft section; the user permission
 `mc-manager.texture-packs` exists so API keys can be scoped. Admins choose the limits (on/off, packs per user, size).

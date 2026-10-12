@@ -1,26 +1,21 @@
-import { faCube, faMapLocationDot, faPalette, faPeopleGroup } from '@fortawesome/free-solid-svg-icons';
+import { faCube, faPalette, faPeopleGroup, faSliders } from '@fortawesome/free-solid-svg-icons';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import { lazy, type ReactElement } from 'react';
+import { Navigate, useParams } from 'react-router';
 import { Extension, type ExtensionContext } from 'shared';
 import Sidebar from '@/elements/navigation/Sidebar.tsx';
 import PackGate from './components/PackGate.tsx';
-import SidebarCategory, { isOurLink } from './components/SidebarCategory.tsx';
+import SidebarCategory, { AccountCategory, isOurAccountLink, isOurLink } from './components/SidebarCategory.tsx';
 import { PERMS } from './lib/hooks.ts';
 import ConfigurationPage from './pages/ConfigurationPage.tsx';
 import { getExtTranslations } from './translations.ts';
 
 // pages are split into their own chunks; the panel renders routes inside <Suspense>
-const LazyOverview = lazy(() => import('./pages/OverviewPage.tsx'));
 const LazyPlayers = lazy(() => import('./pages/PlayersPage.tsx'));
 const LazyPlayer = lazy(() => import('./pages/player/PlayerPage.tsx'));
-const LazyMap = lazy(() => import('./pages/MapPage.tsx'));
+const LazySettings = lazy(() => import('./pages/QuickSettingsPage.tsx'));
 const LazyPacks = lazy(() => import('./pages/TexturePacksPage.tsx'));
-// every page waits for the viewer's texture pack version (it is part of all asset URLs)
-const OverviewPage = () => (
-  <PackGate>
-    <LazyOverview />
-  </PackGate>
-);
+// every server page waits for the viewer's texture pack version (it is part of all asset URLs)
 const PlayersPage = () => (
   <PackGate>
     <LazyPlayers />
@@ -31,16 +26,17 @@ const PlayerPage = () => (
     <LazyPlayer />
   </PackGate>
 );
-const MapPage = () => (
+const QuickSettingsPage = () => (
   <PackGate>
-    <LazyMap />
+    <LazySettings />
   </PackGate>
 );
-const TexturePacksPage = () => (
-  <PackGate>
-    <LazyPacks />
-  </PackGate>
-);
+const TexturePacksPage = () => <LazyPacks />;
+/** Old links (overview, map) land on the players page. */
+const ToPlayers = ({ view }: { view?: string }) => {
+  const { id } = useParams<{ id: string }>();
+  return <Navigate to={`/server/${id}/minecraft/players${view ? `?view=${view}` : ''}`} replace />;
+};
 
 class DevXcrafttmMcmanagerExtension extends Extension {
   public cardConfigurationPage: React.FC | null = ConfigurationPage;
@@ -53,20 +49,12 @@ class DevXcrafttmMcmanagerExtension extends Extension {
     ctx.extensionRegistry.enterRoutes((routes) =>
       routes
         .addServerRoute({
-          name: () => tr().t('sidebar.overview', {}),
-          icon: faCube,
-          path: '/minecraft',
-          exact: true,
-          element: OverviewPage,
-          permission: [PERMS.read, PERMS.map, PERMS.plugin],
-        })
-        .addServerRoute({
           name: () => tr().t('sidebar.players', {}),
           icon: faPeopleGroup,
           path: '/minecraft/players',
           exact: true,
           element: PlayersPage,
-          permission: PERMS.read,
+          permission: [PERMS.read, PERMS.map, PERMS.chat],
           activeMatches: ['/server/:id/minecraft/players/*'],
         })
         // detail page: no name, so it isn't listed in the sidebar
@@ -77,20 +65,33 @@ class DevXcrafttmMcmanagerExtension extends Extension {
           permission: PERMS.read,
         })
         .addServerRoute({
-          name: () => tr().t('sidebar.map', {}),
-          icon: faMapLocationDot,
+          name: () => tr().t('sidebar.settings', {}),
+          icon: faSliders,
+          path: '/minecraft/settings',
+          exact: true,
+          element: QuickSettingsPage,
+          permission: [PERMS.settings, PERMS.read, PERMS.map, PERMS.plugin],
+        })
+        .addServerRoute({ name: undefined, path: '/minecraft', exact: true, element: () => <ToPlayers /> })
+        .addServerRoute({
+          name: undefined,
           path: '/minecraft/map',
           exact: true,
-          element: MapPage,
-          permission: PERMS.map,
+          element: () => <ToPlayers view='map' />,
         })
         .addServerRoute({
+          name: undefined,
+          path: '/minecraft/texture-packs',
+          exact: true,
+          element: () => <Navigate to='/account/minecraft/texture-packs' replace />,
+        })
+        // per user, in the account settings (with its own "Minecraft" header in the sidebar)
+        .addAccountRoute({
           name: () => tr().t('sidebar.texturePacks', {}),
           icon: faPalette,
           path: '/minecraft/texture-packs',
           exact: true,
           element: TexturePacksPage,
-          permission: [PERMS.read, PERMS.map, PERMS.plugin],
         }),
     );
 
@@ -101,7 +102,9 @@ class DevXcrafttmMcmanagerExtension extends Extension {
     Sidebar.Link.addRenderInterceptor((element, props) =>
       isOurLink(props.to)
         ? ((<SidebarCategory to={props.to}>{element}</SidebarCategory>) as unknown as ReactElement<typeof props>)
-        : element,
+        : isOurAccountLink(props.to)
+          ? ((<AccountCategory>{element}</AccountCategory>) as unknown as ReactElement<typeof props>)
+          : element,
     );
   }
 }

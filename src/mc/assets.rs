@@ -239,6 +239,28 @@ impl AssetManager {
         Ok(source)
     }
 
+    /// A version to preview packs with outside a server: the newest client jar already downloaded,
+    /// else Mojang's latest release.
+    pub async fn preview_version(&self) -> anyhow::Result<String> {
+        let mut best: Option<(Vec<u64>, String)> = None;
+        if let Ok(mut rd) = tokio::fs::read_dir(self.cache_dir.join("client")).await {
+            while let Ok(Some(e)) = rd.next_entry().await {
+                let name = e.file_name().to_string_lossy().to_string();
+                let Some(v) = name.strip_suffix(".jar") else { continue };
+                // releases only ("1.21.11", "26.3"), compared numerically
+                let Some(key) = v.split('.').map(|p| p.parse::<u64>().ok()).collect::<Option<Vec<_>>>() else { continue };
+                if best.as_ref().is_none_or(|(k, _)| key > *k) {
+                    best = Some((key, v.to_string()));
+                }
+            }
+        }
+        if let Some((_, v)) = best {
+            return Ok(v);
+        }
+        let manifest: serde_json::Value = self.client.get(VERSION_MANIFEST).send().await?.error_for_status()?.json().await?;
+        manifest["latest"]["release"].as_str().map(str::to_string).ok_or_else(|| anyhow::anyhow!("no latest release in the version manifest"))
+    }
+
     /// An opened pack by key (texture packs: `tp:<sha256>`).
     pub fn cached_pack(&self, key: &str) -> Option<Arc<ZipSource>> {
         self.packs.lock().get(key).cloned()

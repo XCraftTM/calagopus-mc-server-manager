@@ -47,7 +47,13 @@ final class BukkitHandler implements BridgeServer.Handler {
             case "player.update" -> withPlayer(req, p -> update(p, req.getAsJsonObject("patch")));
             case "player.inventory" -> withPlayer(req, p -> inventory(p, req.getAsJsonArray("ops")));
             case "player.save" -> save(req);
+            case "player.load" -> withPlayer(req, this::load);
             case "player.action" -> action(req);
+            case "chat.history" -> plugin.chat.since(req.has("since") ? req.get("since").getAsLong() : 0);
+            case "chat.send" -> chatSend(req);
+            case "world.surface" -> surface(req);
+            case "world.pregenerate" -> pregenerate(req);
+            case "world.pregenerate.status" -> pregenStatus();
             default -> throw new IllegalArgumentException("unknown request type " + type);
         };
     }
@@ -491,11 +497,23 @@ final class BukkitHandler implements BridgeServer.Handler {
         return new JsonObject();
     }
 
+    /**
+     * Re-reads an online player's data from their file (after the panel edited it), so changes the
+     * plugin has no direct handler for still apply immediately.
+     */
+    private JsonElement load(Player p) {
+        p.loadData();
+        p.updateInventory();
+        return new JsonObject();
+    }
+
     private JsonElement save(JsonObject req) throws Exception {
         UUID uuid = UUID.fromString(req.get("uuid").getAsString());
         Player p = Bukkit.getPlayer(uuid);
         if (p == null) return new JsonObject();
-        if (System.currentTimeMillis() - lastSave < 2000) return new JsonObject();
+        boolean force = req.has("force") && req.get("force").getAsBoolean();
+        // reads save at most every 2 s; edits (force) always save
+        if (!force && System.currentTimeMillis() - lastSave < 2000) return new JsonObject();
         lastSave = System.currentTimeMillis();
         Sync.entity(plugin, p, () -> {
             p.saveData();
@@ -519,6 +537,160 @@ final class BukkitHandler implements BridgeServer.Handler {
             }
         } catch (Throwable ignored) {
         }
+    }
+
+    // ---------------------------------------------------------------- chat
+
+    /** A panel user talking in chat: "[Panel] <name> message", shown to everyone and logged to the console. */
+    private JsonElement chatSend(JsonObject req) throws Exception {
+        String name = req.get("name").getAsString();
+        String message = req.get("message").getAsString();
+        if (message.isBlank() || message.length() > 256 || name.length() > 64) throw new IllegalArgumentException("invalid message");
+        JsonArray text = new JsonArray();
+        JsonObject tag = new JsonObject();
+        tag.addProperty("text", "[Panel] ");
+        tag.addProperty("color", "aqua");
+        text.add(tag);
+        JsonObject body = new JsonObject();
+        body.addProperty("text", "<" + name + "> " + message);
+        body.addProperty("color", "white");
+        text.add(body);
+        // nobody online: "No player was found" would be the only effect
+        Sync.global(plugin, () -> Bukkit.getOnlinePlayers().isEmpty() || Bukkit.dispatchCommand(Bukkit.getConsoleSender(), "tellraw @a " + text));
+        plugin.getLogger().info("[Panel] <" + name + "> " + message);
+        plugin.chat.add("panel", null, name, message);
+        return new JsonObject();
+    }
+
+    // ---------------------------------------------------------------- world
+
+    /** Highest block at x/z (for teleports without a y); null when the chunk was never generated. */
+    private JsonElement surface(JsonObject req) throws Exception {
+        World w = worldFor(req.has("dimension") ? req.get("dimension").getAsString() : null);
+        if (w == null) throw new IllegalArgumentException("unknown dimension");
+        int x = req.get("x").getAsInt(), z = req.get("z").getAsInt();
+        return Sync.region(plugin, w, x >> 4, z >> 4, () -> {
+            JsonObject r = new JsonObject();
+            if (!w.isChunkGenerated(x >> 4, z >> 4)) {
+                r.add("y", JsonNull.INSTANCE);
+                return r;
+            }
+            int y;
+            if (w.getEnvironment() == World.Environment.NETHER) {
+                // below the bedrock roof: the highest spot with two free blocks above solid ground
+                y = Integer.MIN_VALUE;
+                for (int i = 120; i > w.getMinHeight(); i--) {
+                    if (w.getBlockAt(x, i, z).isEmpty() && w.getBlockAt(x, i + 1, z).isEmpty()
+                            && w.getBlockAt(x, i - 1, z).getType().isSolid()) {
+                        y = i;
+                        break;
+                    }
+                }
+                if (y == Integer.MIN_VALUE) y = 64;
+            } else {
+                y = w.getHighestBlockYAt(x, z) + 1;
+            }
+            r.addProperty("y", y);
+            return r;
+        });
+    }
+
+    private final java.util.concurrent.atomic.AtomicInteger pregenDone = new java.util.concurrent.atomic.AtomicInteger();
+    private volatile int pregenTotal;
+    private volatile boolean pregenRunning;
+    private volatile String pregenError;
+
+    private JsonObject pregenStatus() {
+        JsonObject r = new JsonObject();
+        r.addProperty("running", pregenRunning);
+        r.addProperty("done", pregenDone.get());
+        r.addProperty("total", pregenTotal);
+        if (pregenError != null) r.addProperty("error", pregenError);
+        return r;
+    }
+
+    /**
+     * Generates the chunks within `radius` around the world spawn (the panel asks for the view
+     * distance on fresh worlds, so the map has something to show), then saves the world.
+     */
+    private JsonElement pregenerate(JsonObject req) throws Exception {
+        if (pregenRunning) return pregenStatus();
+        World w = worldFor(req.has("dimension") ? req.get("dimension").getAsString() : null);
+        if (w == null) throw new IllegalArgumentException("unknown dimension");
+        int radius = Math.max(1, Math.min(32, req.get("radius").getAsInt()));
+        Location spawn = Sync.global(plugin, w::getSpawnLocation);
+        int cx = spawn.getBlockX() >> 4, cz = spawn.getBlockZ() >> 4;
+        java.util.ArrayDeque<int[]> queue = new java.util.ArrayDeque<>();
+        for (int r = 0; r <= radius; r++) {
+            // spiral-ish order: rings from the centre outwards
+            for (int x = -r; x <= r; x++) {
+                for (int z = -r; z <= r; z++) {
+                    if (Math.max(Math.abs(x), Math.abs(z)) == r) queue.add(new int[] {cx + x, cz + z});
+                }
+            }
+        }
+        pregenTotal = queue.size();
+        pregenDone.set(0);
+        pregenError = null;
+        pregenRunning = true;
+        boolean paper = hasAsyncChunks(w);
+        if (paper) {
+            for (int i = 0; i < 8; i++) nextAsyncChunk(w, queue);
+        } else {
+            // Spigot: a few chunks per tick on the main thread
+            Bukkit.getScheduler().runTaskTimer(plugin, task -> {
+                for (int i = 0; i < 4 && !queue.isEmpty(); i++) {
+                    int[] c = queue.poll();
+                    w.loadChunk(c[0], c[1], true);
+                    pregenDone.incrementAndGet();
+                }
+                if (queue.isEmpty()) {
+                    task.cancel();
+                    finishPregen(w);
+                }
+            }, 1L, 1L);
+        }
+        return pregenStatus();
+    }
+
+    private static boolean hasAsyncChunks(World w) {
+        try {
+            w.getClass().getMethod("getChunkAtAsync", int.class, int.class, boolean.class);
+            return true;
+        } catch (Throwable e) {
+            return false;
+        }
+    }
+
+    private void nextAsyncChunk(World w, java.util.ArrayDeque<int[]> queue) {
+        int[] c;
+        synchronized (queue) {
+            c = queue.poll();
+        }
+        if (c == null) {
+            if (pregenDone.get() >= pregenTotal && pregenRunning) finishPregen(w);
+            return;
+        }
+        w.getChunkAtAsync(c[0], c[1], true).whenComplete((chunk, err) -> {
+            if (err != null && pregenError == null) pregenError = String.valueOf(err.getMessage());
+            pregenDone.incrementAndGet();
+            nextAsyncChunk(w, queue);
+        });
+    }
+
+    private synchronized void finishPregen(World w) {
+        if (!pregenRunning) return;
+        pregenRunning = false;
+        // write the new chunks to the region files right away (Folia saves on its own schedule)
+        try {
+            if (!Sync.FOLIA) Sync.global(plugin, () -> {
+                w.save();
+                return null;
+            });
+        } catch (Throwable e) {
+            plugin.getLogger().fine("could not save after pre-generating: " + e);
+        }
+        plugin.getLogger().info("Pre-generated " + pregenTotal + " chunks around the spawn of " + w.getName() + " for the panel map.");
     }
 
     // ---------------------------------------------------------------- actions

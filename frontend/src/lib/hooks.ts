@@ -16,6 +16,8 @@ export const PERMS = {
   notes: 'mc-manager.players-notes',
   map: 'mc-manager.map',
   plugin: 'mc-manager.plugin',
+  chat: 'mc-manager.chat',
+  settings: 'mc-manager.settings',
 } as const;
 
 export function useServerUuid() {
@@ -37,7 +39,7 @@ export function usePlayers() {
   return useQuery({
     queryKey: qk(server, 'players'),
     queryFn: () => api.players(server),
-    refetchInterval: (q) => (q.state.data?.plugin ? 5000 : 15000),
+    refetchInterval: (q) => (q.state.data?.plugin ? 2000 : 10000),
     refetchIntervalInBackground: false,
   });
 }
@@ -47,7 +49,8 @@ export function usePlayer(uuid: string) {
   return useQuery({
     queryKey: qk(server, 'player', uuid),
     queryFn: () => api.player(server, uuid),
-    refetchInterval: (q) => (q.state.data?.source === 'live' ? 3000 : 20000),
+    // live data (helper plugin) every second; saved files only change on autosave
+    refetchInterval: (q) => (q.state.data?.source === 'live' ? 1000 : 5000),
     refetchIntervalInBackground: false,
   });
 }
@@ -61,6 +64,8 @@ export function useCan() {
     notes: useServerCan(PERMS.notes),
     map: useServerCan(PERMS.map),
     plugin: useServerCan(PERMS.plugin),
+    chat: useServerCan(PERMS.chat),
+    settings: useServerCan(PERMS.settings),
   };
 }
 

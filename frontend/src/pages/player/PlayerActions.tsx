@@ -2,11 +2,12 @@ import {
   faBan,
   faBolt,
   faBowlFood,
-  faChevronDown,
   faCommentDots,
   faCrown,
   faDoorOpen,
   faFlask,
+  faGavel,
+  faHandSparkles,
   faHeading,
   faHeartPulse,
   faHouse,
@@ -17,16 +18,17 @@ import {
   faSnowflake,
   faUnlock,
   faVolumeXmark,
+  type IconDefinition,
 } from '@fortawesome/free-solid-svg-icons';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
-import { useState } from 'react';
+import { type ReactNode, useState } from 'react';
 import Button from '@/elements/buttons/Button.tsx';
+import TitleCard from '@/elements/data-display/TitleCard.tsx';
 import NumberInput from '@/elements/input/NumberInput.tsx';
 import Select from '@/elements/input/Select.tsx';
 import TextInput from '@/elements/input/TextInput.tsx';
 import Stack from '@/elements/layout/Stack.tsx';
 import { Modal, ModalFooter } from '@/elements/modals/Modal.tsx';
-import Menu from '@/elements/overlays/Menu.tsx';
 import { useCan, usePlayerMutations, usePlayers } from '../../lib/hooks.ts';
 import { NAMED_COLORS } from '../../lib/text.ts';
 import type { PlayerAction, PlayerDetail } from '../../lib/types.ts';
@@ -44,7 +46,35 @@ type Dialog =
   | 'kill'
   | null;
 
-export default function ActionsMenu({ detail }: { detail: PlayerDetail }) {
+function Action({
+  icon,
+  danger,
+  disabled,
+  onClick,
+  children,
+}: {
+  icon: IconDefinition;
+  danger?: boolean;
+  disabled?: boolean;
+  onClick: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <Button
+      variant='light'
+      color={danger ? 'red' : undefined}
+      leftSection={<FontAwesomeIcon icon={icon} />}
+      disabled={disabled}
+      onClick={onClick}
+      justify='flex-start'
+    >
+      {children}
+    </Button>
+  );
+}
+
+/** The player's actions as a card of buttons (`player`: messages, heal, teleport, …; `moderation`: kick, ban, …). */
+export default function PlayerActions({ detail, section }: { detail: PlayerDetail; section: 'player' | 'moderation' }) {
   const { t } = useExtTranslations();
   const can = useCan();
   const uuid = detail.summary.uuid;
@@ -86,162 +116,112 @@ export default function ActionsMenu({ detail }: { detail: PlayerDetail }) {
 
   const component = () => ({ text, ...(color ? { color } : {}) });
 
+  if (section === 'player' ? !can.edit : !can.moderate) return null;
+
   return (
     <>
-      <Menu position='bottom-end' width={240} shadow='md'>
-        <Menu.Target>
-          <Button rightSection={<FontAwesomeIcon icon={faChevronDown} />}>{t('actions.title', {})}</Button>
-        </Menu.Target>
-        <Menu.Dropdown>
-          {can.edit && (
+      <TitleCard
+        title={section === 'player' ? t('actions.player', {}) : t('actions.moderation', {})}
+        icon={<FontAwesomeIcon icon={section === 'player' ? faHandSparkles : faGavel} />}
+      >
+        <div className='mcm-action-grid'>
+          {section === 'player' && can.edit && (
             <>
-              <Menu.Label>{t('actions.player', {})}</Menu.Label>
-              <Menu.Item
-                leftSection={<FontAwesomeIcon icon={faCommentDots} />}
-                disabled={!online}
-                onClick={() => open('message')}
-              >
+              <Action icon={faCommentDots} disabled={!online} onClick={() => open('message')}>
                 {t('actions.message', {})}
-              </Menu.Item>
-              <Menu.Item
-                leftSection={<FontAwesomeIcon icon={faHeading} />}
-                disabled={!online}
-                onClick={() => open('title')}
-              >
+              </Action>
+              <Action icon={faHeading} disabled={!online} onClick={() => open('title')}>
                 {t('actions.showTitle', {})}
-              </Menu.Item>
+              </Action>
               {!proxy && (
                 <>
-                  <Menu.Item
-                    leftSection={<FontAwesomeIcon icon={faHeartPulse} />}
-                    disabled={!online}
-                    onClick={() => run({ action: 'heal' })}
-                  >
+                  <Action icon={faHeartPulse} disabled={!online} onClick={() => run({ action: 'heal' })}>
                     {t('actions.heal', {})}
-                  </Menu.Item>
-                  <Menu.Item
-                    leftSection={<FontAwesomeIcon icon={faBowlFood} />}
-                    disabled={!online}
-                    onClick={() => run({ action: 'feed' })}
-                  >
+                  </Action>
+                  <Action icon={faBowlFood} disabled={!online} onClick={() => run({ action: 'feed' })}>
                     {t('actions.feed', {})}
-                  </Menu.Item>
-                  <Menu.Item
-                    leftSection={<FontAwesomeIcon icon={faFlask} />}
-                    disabled={!online}
-                    onClick={() => run({ action: 'clear_effects' })}
-                  >
+                  </Action>
+                  <Action icon={faFlask} disabled={!online} onClick={() => run({ action: 'clear_effects' })}>
                     {t('actions.clearEffects', {})}
-                  </Menu.Item>
-                  <Menu.Item
-                    leftSection={<FontAwesomeIcon icon={faLocationArrow} />}
-                    disabled={!online}
-                    onClick={() => open('teleport_to_player')}
-                  >
+                  </Action>
+                  <Action icon={faLocationArrow} disabled={!online} onClick={() => open('teleport_to_player')}>
                     {t('actions.teleportToPlayer', {})}
-                  </Menu.Item>
-                  <Menu.Item
-                    leftSection={<FontAwesomeIcon icon={faHouse} />}
+                  </Action>
+                  <Action
+                    icon={faHouse}
                     disabled={!online || !plugin}
                     onClick={() => run({ action: 'teleport_to_spawn' })}
                   >
                     {t('actions.teleportToSpawn', {})}
-                  </Menu.Item>
-                  <Menu.Item
-                    leftSection={<FontAwesomeIcon icon={faBolt} />}
-                    disabled={!online}
-                    onClick={() => run({ action: 'strike' })}
-                  >
+                  </Action>
+                  <Action icon={faBolt} disabled={!online} onClick={() => run({ action: 'strike' })}>
                     {t('actions.strike', {})}
-                  </Menu.Item>
-                  <Menu.Item
-                    leftSection={<FontAwesomeIcon icon={faSkull} />}
-                    color='red'
-                    disabled={!online}
-                    onClick={() => open('kill')}
-                  >
+                  </Action>
+                  <Action icon={faSkull} danger disabled={!online} onClick={() => open('kill')}>
                     {t('actions.kill', {})}
-                  </Menu.Item>
+                  </Action>
                 </>
               )}
               {proxy && (
-                <Menu.Item
-                  leftSection={<FontAwesomeIcon icon={faNetworkWired} />}
-                  disabled={!online}
-                  onClick={() => open('send_to_server')}
-                >
+                <Action icon={faNetworkWired} disabled={!online} onClick={() => open('send_to_server')}>
                   {t('actions.sendToServer', {})}
-                </Menu.Item>
+                </Action>
               )}
             </>
           )}
-          {can.moderate && (
+          {section === 'moderation' && can.moderate && (
             <>
-              <Menu.Divider />
-              <Menu.Label>{t('actions.moderation', {})}</Menu.Label>
-              <Menu.Item
-                leftSection={<FontAwesomeIcon icon={faDoorOpen} />}
-                disabled={!online}
-                onClick={() => open('kick')}
-              >
+              <Action icon={faDoorOpen} disabled={!online} onClick={() => open('kick')}>
                 {t('actions.kick', {})}
-              </Menu.Item>
+              </Action>
               {!proxy &&
                 (detail.summary.banned ? (
-                  <Menu.Item leftSection={<FontAwesomeIcon icon={faUnlock} />} onClick={() => run({ action: 'unban' })}>
+                  <Action icon={faUnlock} onClick={() => run({ action: 'unban' })}>
                     {t('actions.unban', {})}
-                  </Menu.Item>
+                  </Action>
                 ) : (
-                  <Menu.Item leftSection={<FontAwesomeIcon icon={faBan} />} color='red' onClick={() => open('ban')}>
+                  <Action icon={faBan} danger onClick={() => open('ban')}>
                     {t('actions.ban', {})}
-                  </Menu.Item>
+                  </Action>
                 ))}
               {!proxy && (
-                <Menu.Item
-                  leftSection={<FontAwesomeIcon icon={faBan} />}
-                  color='red'
-                  disabled={!online}
-                  onClick={() => open('ban_ip')}
-                >
+                <Action icon={faBan} danger disabled={!online} onClick={() => open('ban_ip')}>
                   {t('actions.banIp', {})}
-                </Menu.Item>
+                </Action>
               )}
               {plugin && !proxy && (
                 <>
-                  <Menu.Item
-                    leftSection={<FontAwesomeIcon icon={faSnowflake} />}
-                    onClick={() => run({ action: 'freeze', enabled: !live.frozen })}
-                  >
+                  <Action icon={faSnowflake} onClick={() => run({ action: 'freeze', enabled: !live.frozen })}>
                     {live.frozen ? t('actions.unfreeze', {}) : t('actions.freeze', {})}
-                  </Menu.Item>
-                  <Menu.Item
-                    leftSection={<FontAwesomeIcon icon={faVolumeXmark} />}
+                  </Action>
+                  <Action
+                    icon={faVolumeXmark}
                     onClick={() => (live.muted ? run({ action: 'mute', enabled: false }) : open('mute'))}
                   >
                     {live.muted ? t('actions.unmute', {}) : t('actions.mute', {})}
-                  </Menu.Item>
+                  </Action>
                 </>
               )}
               {!proxy && (
                 <>
-                  <Menu.Item
-                    leftSection={<FontAwesomeIcon icon={faCrown} />}
+                  <Action
+                    icon={faCrown}
                     onClick={() => run({ action: detail.summary.op_level !== null ? 'deop' : 'op' })}
                   >
                     {detail.summary.op_level !== null ? t('actions.deop', {}) : t('actions.op', {})}
-                  </Menu.Item>
-                  <Menu.Item
-                    leftSection={<FontAwesomeIcon icon={faListCheck} />}
+                  </Action>
+                  <Action
+                    icon={faListCheck}
                     onClick={() => run({ action: detail.summary.whitelisted ? 'whitelist_remove' : 'whitelist_add' })}
                   >
                     {detail.summary.whitelisted ? t('actions.whitelistRemove', {}) : t('actions.whitelistAdd', {})}
-                  </Menu.Item>
+                  </Action>
                 </>
               )}
             </>
           )}
-        </Menu.Dropdown>
-      </Menu>
+        </div>
+      </TitleCard>
 
       <Modal
         opened={dialog !== null}

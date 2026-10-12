@@ -40,6 +40,10 @@ pub struct PlayerSummary {
     pub banned: Option<BanInfo>,
     /// Unix ms of the last save of the player file (≈ last seen for offline players).
     pub last_seen: Option<i64>,
+    /// Unix ms of the last login (`usercache.json` keeps entries for a month after it), or now when online.
+    pub last_played: Option<i64>,
+    /// Unix ms the player file was last written.
+    pub data_updated: Option<i64>,
     pub has_data: bool,
     pub gamemode: Option<String>,
     pub health: Option<f64>,
@@ -108,6 +112,8 @@ struct FileState {
     whitelist: HashMap<uuid::Uuid, ()>,
     bans: HashMap<uuid::Uuid, BanInfo>,
     files: HashMap<uuid::Uuid, i64>,
+    /// last login, from usercache.json's expiry (one month after it)
+    logins: HashMap<uuid::Uuid, i64>,
 }
 
 async fn file_state(fs: &dyn ServerFs, layout: Option<&WorldLayout>) -> FileState {
@@ -117,10 +123,14 @@ async fn file_state(fs: &dyn ServerFs, layout: Option<&WorldLayout>) -> FileStat
         whitelist: HashMap::new(),
         bans: HashMap::new(),
         files: HashMap::new(),
+        logins: HashMap::new(),
     };
     for e in json_list(fs, "usercache.json").await {
         if let (Some(u), Some(n)) = (e["uuid"].as_str().and_then(parse_uuid), e["name"].as_str()) {
             s.names.insert(u, n.to_string());
+            if let Some(login) = e["expiresOn"].as_str().and_then(login_from_expiry) {
+                s.logins.insert(u, login);
+            }
         }
     }
     for e in json_list(fs, "ops.json").await {
@@ -167,6 +177,13 @@ async fn file_state(fs: &dyn ServerFs, layout: Option<&WorldLayout>) -> FileStat
     s
 }
 
+/// `2026-11-12 07:50:09 +0200` (a month after the login, like the game writes it) → login time.
+fn login_from_expiry(s: &str) -> Option<i64> {
+    let expires = chrono::DateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S %z").ok()?;
+    let login = expires.checked_sub_months(chrono::Months::new(1))?;
+    Some(login.timestamp_millis())
+}
+
 fn summary_from_live(p: &Value) -> Option<PlayerSummary> {
     let uuid = p["uuid"].as_str().and_then(parse_uuid)?;
     let pos = p["pos"].as_array().and_then(|a| {
@@ -181,6 +198,8 @@ fn summary_from_live(p: &Value) -> Option<PlayerSummary> {
         whitelisted: p["whitelisted"].as_bool().unwrap_or(false),
         banned: None,
         last_seen: Some(chrono::Utc::now().timestamp_millis()),
+        last_played: Some(chrono::Utc::now().timestamp_millis()),
+        data_updated: None,
         has_data: true,
         gamemode: p["gamemode"].as_str().map(str::to_string),
         health: p["health"].as_f64(),
@@ -241,6 +260,8 @@ pub async fn list(ctx: &Ctx) -> anyhow::Result<PlayerList> {
             uuid: u,
             name: files.names.get(&u).cloned(),
             last_seen: files.files.get(&u).copied(),
+            last_played: files.logins.get(&u).copied(),
+            data_updated: files.files.get(&u).copied(),
             has_data: files.files.contains_key(&u),
             ..Default::default()
         });
@@ -252,8 +273,13 @@ pub async fn list(ctx: &Ctx) -> anyhow::Result<PlayerList> {
                     s.dimension = Some(l.canonical_dimension(d));
                 }
                 let entry = players.entry(s.uuid).or_default();
-                let (last_seen, has_data) = (entry.last_seen, entry.has_data);
-                *entry = PlayerSummary { last_seen: s.last_seen.or(last_seen), has_data: has_data || s.has_data, ..s };
+                let (last_seen, has_data, data_updated) = (entry.last_seen, entry.has_data, entry.data_updated);
+                *entry = PlayerSummary {
+                    last_seen: s.last_seen.or(last_seen),
+                    has_data: has_data || s.has_data,
+                    data_updated,
+                    ..s
+                };
             }
         }
     } else if let Some(ping) = &ping {
@@ -455,6 +481,8 @@ pub async fn detail(ctx: &Ctx, uuid: uuid::Uuid) -> anyhow::Result<PlayerDetail>
         whitelisted: files.whitelist.contains_key(&uuid),
         banned: files.bans.get(&uuid).cloned(),
         last_seen: files.files.get(&uuid).copied(),
+        last_played: files.logins.get(&uuid).copied(),
+        data_updated: files.files.get(&uuid).copied(),
         has_data: files.files.contains_key(&uuid),
         ..Default::default()
     };
@@ -552,6 +580,26 @@ fn mc_name(name: &str) -> anyhow::Result<&str> {
     Ok(name)
 }
 
+fn is_unsupported(e: &crate::bridge::BridgeError) -> bool {
+    let m = e.to_string().to_lowercase();
+    m.contains("unsupported") || m.contains("unknown inventory op") || m.contains("not supported")
+}
+
+/// Edits an online player through their file: the plugin saves them (`saveData`), the panel changes
+/// the file, and the plugin loads it back (`loadData`), for changes the plugin can't apply directly.
+async fn edit_loaded(
+    ctx: &Ctx,
+    uuid: uuid::Uuid,
+    edit: impl FnOnce(&mut Compound) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    ctx.bridge("player.save", json!({ "uuid": uuid, "force": true })).await?;
+    let (mut root, compression, _) = load_saved(ctx, uuid).await?.ok_or_else(|| anyhow::anyhow!("this player has no saved data"))?;
+    edit(&mut root)?;
+    save_saved(ctx, uuid, &root, compression).await?;
+    ctx.bridge("player.load", json!({ "uuid": uuid })).await?;
+    Ok(())
+}
+
 pub struct EditResult {
     pub channel: &'static str,
 }
@@ -561,10 +609,21 @@ pub async fn update(ctx: &Ctx, uuid: uuid::Uuid, name: Option<&str>, patch: &Pla
     let plugin_players = ctx.bridge("players", json!({})).await.ok().map(|v| v["players"].as_array().cloned().unwrap_or_default());
     let state = online_state(ctx, uuid, plugin_players.as_deref()).await;
     match (state, plugin_players.is_some()) {
-        (OnlineState::Online, true) => {
-            ctx.bridge("player.update", json!({ "uuid": uuid, "patch": patch })).await?;
-            Ok(EditResult { channel: "plugin" })
-        }
+        (OnlineState::Online, true) => match ctx.bridge("player.update", json!({ "uuid": uuid, "patch": patch })).await {
+            Ok(_) => Ok(EditResult { channel: "plugin" }),
+            // things the plugin has no handler for: through the player file and loadData()
+            Err(e) if is_unsupported(&e) => {
+                let patch = patch.clone();
+                edit_loaded(ctx, uuid, move |root| {
+                    patch.apply(root);
+                    Ok(())
+                })
+                .await
+                .map_err(|_| anyhow::anyhow!("{e}"))?;
+                Ok(EditResult { channel: "plugin" })
+            }
+            Err(e) => Err(e.into()),
+        },
         (OnlineState::Offline, _) => {
             let (mut root, compression, _) = load_saved(ctx, uuid).await?.ok_or_else(|| anyhow::anyhow!("this player has no saved data"))?;
             let mut patch = patch.clone();
@@ -693,8 +752,15 @@ pub async fn inventory(ctx: &Ctx, uuid: uuid::Uuid, name: Option<&str>, ops: &[I
                     InventoryOp::Clear { target } => json!({ "op": "clear", "target": target }),
                 });
             }
-            ctx.bridge("player.inventory", json!({ "uuid": uuid, "ops": out })).await?;
-            Ok(EditResult { channel: "plugin" })
+            match ctx.bridge("player.inventory", json!({ "uuid": uuid, "ops": out })).await {
+                Ok(_) => Ok(EditResult { channel: "plugin" }),
+                Err(e) if is_unsupported(&e) => {
+                    let ops = ops.to_vec();
+                    edit_loaded(ctx, uuid, move |root| player::apply_inventory_ops(root, &ops)).await.map_err(|_| anyhow::anyhow!("{e}"))?;
+                    Ok(EditResult { channel: "plugin" })
+                }
+                Err(e) => Err(e.into()),
+            }
         }
         (OnlineState::Offline, _) => {
             let (mut root, compression, _) = load_saved(ctx, uuid).await?.ok_or_else(|| anyhow::anyhow!("this player has no saved data"))?;
@@ -1048,4 +1114,14 @@ pub async fn history(ctx: &Ctx, uuid: uuid::Uuid, limit: usize) -> anyhow::Resul
     let mut out: Vec<Value> = text.lines().rev().filter_map(|l| serde_json::from_str(l).ok()).take(limit).collect();
     out.reverse();
     Ok(out)
+}
+
+#[cfg(test)]
+mod login_tests {
+    #[test]
+    fn login_time_from_usercache_expiry() {
+        let ms = super::login_from_expiry("2026-11-12 07:50:09 +0200").unwrap();
+        let expected = chrono::DateTime::parse_from_rfc3339("2026-10-12T07:50:09+02:00").unwrap().timestamp_millis();
+        assert_eq!(ms, expected);
+    }
 }

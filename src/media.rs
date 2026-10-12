@@ -266,3 +266,65 @@ pub async fn map_tile(ctx: &Ctx, dimension: &str, x: i32, z: i32) -> anyhow::Res
     let _ = tokio::fs::write(&file, &png).await;
     Ok(Some(png))
 }
+
+/// Where a player can stand at block x/z: the plugin asks the live world, otherwise the region file.
+pub async fn standing_y(ctx: &Ctx, dimension: &str, x: i32, z: i32) -> anyhow::Result<Option<i32>> {
+    if let Ok(v) = ctx.bridge("world.surface", serde_json::json!({ "dimension": dimension, "x": x, "z": z })).await {
+        return Ok(v["y"].as_i64().map(|y| y as i32));
+    }
+    let layout = ctx.layout().await?;
+    let dim = layout.dimension(dimension).ok_or_else(|| anyhow::anyhow!("unknown dimension"))?;
+    let path = fs::join(&[&dim.path, "region", &format!("r.{}.{}.mca", x >> 9, z >> 9)]);
+    let max = ctx.settings.max_region_mb as u64 * 1024 * 1024;
+    let Some(data) = ctx.fs.read(&path, max).await? else { return Ok(None) };
+    let mode = region::mode_for(dimension);
+    Ok(tokio::task::spawn_blocking(move || region::standing_y(&data, x, z, mode)).await?)
+}
+
+#[derive(Serialize, Clone, Debug, Default, utoipa::ToSchema)]
+pub struct PregenStatus {
+    /// A fresh world (nobody joined yet) on a running server with the plugin.
+    pub eligible: bool,
+    pub running: bool,
+    pub done: i64,
+    pub total: i64,
+    pub radius: i64,
+    pub error: Option<String>,
+}
+
+/// Fresh worlds have almost nothing on disk until someone joins; the plugin can generate the area
+/// around spawn (as far as the view distance) so the map shows it.
+pub async fn pregen_status(ctx: &Ctx) -> anyhow::Result<PregenStatus> {
+    let Ok(status) = ctx.bridge("world.pregenerate.status", serde_json::json!({})).await else {
+        return Ok(PregenStatus::default());
+    };
+    let info = ctx.info(false).await?;
+    let radius = info.properties.get("view-distance").and_then(|v| v.parse::<i64>().ok()).unwrap_or(10).clamp(2, 32);
+    let layout = ctx.layout().await?;
+    let nobody_joined = ctx
+        .fs
+        .list(&layout.player_data)
+        .await?
+        .map(|entries| !entries.iter().any(|e| e.name.ends_with(".dat")))
+        .unwrap_or(true);
+    let total = status["total"].as_i64().unwrap_or(0);
+    let running = status["running"].as_bool().unwrap_or(false);
+    Ok(PregenStatus {
+        // once per server start: after a run the plugin reports its total
+        eligible: nobody_joined && (total == 0 || running),
+        running,
+        done: status["done"].as_i64().unwrap_or(0),
+        total,
+        radius,
+        error: status["error"].as_str().map(str::to_string),
+    })
+}
+
+pub async fn pregen_start(ctx: &Ctx) -> anyhow::Result<PregenStatus> {
+    let status = pregen_status(ctx).await?;
+    if !status.eligible || status.running {
+        return Ok(status);
+    }
+    ctx.bridge("world.pregenerate", serde_json::json!({ "dimension": "minecraft:overworld", "radius": status.radius })).await?;
+    pregen_status(ctx).await
+}

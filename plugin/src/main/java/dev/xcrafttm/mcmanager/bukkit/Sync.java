@@ -50,6 +50,16 @@ final class Sync {
         return global(plugin, task);
     }
 
+    /** Work on a chunk's region (block lookups, chunk loading). */
+    static <T> T region(Plugin plugin, org.bukkit.World world, int chunkX, int chunkZ, Callable<T> task) throws Exception {
+        if (FOLIA) {
+            CompletableFuture<T> f = new CompletableFuture<>();
+            Bukkit.getRegionScheduler().execute(plugin, world, chunkX, chunkZ, () -> complete(f, task));
+            return await(f);
+        }
+        return global(plugin, task);
+    }
+
     private static <T> void complete(CompletableFuture<T> f, Callable<T> task) {
         try {
             f.complete(task.call());

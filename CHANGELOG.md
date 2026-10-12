@@ -3,10 +3,26 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [0.2.0] - 2026-10-12
 
 ### Added
 
+- Players page with tabs: the player list, the World Map and a Chat tab. Chat shows what players say and lets
+  panel users talk as themselves (`[Panel] <name>`); live with the helper plugin, otherwise from the server log.
+- World Map: clicking a player opens a side panel (bottom sheet on phones) with position, the game's health,
+  hunger, armor and XP bars, and teleporting to a typed or clicked spot. Without a Y, players land on the
+  highest block (from the plugin or the region files).
+- Fresh worlds that nobody has joined yet: the plugin generates the spawn area (view distance) for the map.
+- Quick Settings page: common server.properties keys and game rules (all world formats: legacy `GameRules`,
+  1.21.11 `game_rules`, 26.x `game_rules.dat`), applied live where the game has a command, with restart button;
+  plus the server, plugin, performance and world information that used to be on the Overview page.
+- On wide screens the player list stays docked next to a player's page.
+- Player actions are buttons on the Overview tab instead of a menu.
+- Advancements: zoom with the mouse wheel or two fingers; the screen uses the full height.
+- Sorting the player list by last played, last updated (player file) and operators.
+- Online players with the plugin: changes it has no direct handler for go through the player file and
+  `loadData()`.
+- New permissions `mc-manager.chat` and `mc-manager.settings`.
 - The inventory's 3D player model shows worn armor (dyed leather included), the held item, the off-hand item and
   blocks or skulls worn on the head, with armor trims (palette-recoloured, `_darker` variants included) and the
   animated enchantment glint on enchanted armor and items.
@@ -17,8 +33,20 @@ All notable changes to this project are documented here. The format follows
   they see them; admins set panel-wide defaults that users can switch off. Stored in the database (migration
   `20261013000000_texture_packs`), uploaded in chunks.
 
+### Changed
+
+- Texture packs moved to the account settings (their own "Minecraft" section in the sidebar).
+- Live player data refreshes every second (the list every two seconds); fields being edited keep their value.
+- The Overview and World Map entries were folded into Players and Quick Settings; old links redirect.
+- The Attributes table was removed from the player overview.
+
 ### Fixed
 
+- Advancement popups wrap the description like the game instead of overflowing.
+- The armor bar is shown for offline players (computed from what they wear) and sits above the health bar.
+- The hunger bar followed the pointer the wrong way; the XP bar fill is cut off instead of squashed.
+- Dragging the 3D player model rotates it the way the pointer moves.
+- Effect inputs fit on phones; slider labels no longer touch the card edge.
 - Shields, beds (before and after 26.3), chests and decorated pots (with sherd patterns) render like in the game.
 - Item counts are smaller and sit in the slot's bottom-right corner; models may overflow the slot like in game.
 - Block icons were mirrored (furnace fronts now face left).

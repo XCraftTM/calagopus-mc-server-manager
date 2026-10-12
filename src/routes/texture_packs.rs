@@ -1,11 +1,8 @@
-//! Texture pack routes, mounted twice: under the server routes for a user's own packs
-//! (`/api/client/servers/{server}/extensions/dev.xcrafttm.mcmanager/texture-packs`) and under the
-//! admin routes for the panel defaults (`/api/admin/extensions/dev.xcrafttm.mcmanager/texture-packs`).
+//! Texture pack routes, mounted twice: under the user's account routes for their own packs
+//! (`/api/client/extensions/dev.xcrafttm.mcmanager/texture-packs`) and under the admin routes for
+//! the panel defaults (`/api/admin/extensions/dev.xcrafttm.mcmanager/texture-packs`).
 
-use crate::{
-    routes::client::{P_MAP, P_PLUGIN, P_READ},
-    texture_packs::{self as tp, Owner, Preferences, UPLOAD_CHUNK_MAX},
-};
+use crate::texture_packs::{self as tp, Owner, Preferences, UPLOAD_CHUNK_MAX};
 use axum::{
     body::Bytes,
     extract::{DefaultBodyLimit, Path, Query},
@@ -34,11 +31,8 @@ fn json(v: impl serde::Serialize) -> ApiResponseResult {
     ApiResponse::new_serialized(v).ok()
 }
 
-/// Anyone who can open the Minecraft section of the server manages their own packs there.
+/// Every user manages their own packs (API keys can be scoped out of it).
 fn check_user(permissions: &GetPermissionManager) -> Result<(), ApiResponse> {
-    if [P_READ, P_MAP, P_PLUGIN].iter().all(|p| permissions.has_server_permission(p).is_err()) {
-        permissions.has_server_permission(P_READ)?;
-    }
     permissions.has_user_permission(P_USER)
 }
 
@@ -227,9 +221,42 @@ async fn user_icon(state: GetState, permissions: GetPermissionManager, user: Get
     }
 }
 
-pub fn client_router(state: &State) -> OpenApiRouter<State> {
+#[derive(Deserialize)]
+struct PreviewQuery {
+    path: String,
+}
+
+/// An asset with the user's packs on the newest known vanilla version (for the account page,
+/// which has no server to take the version from).
+async fn user_preview(state: GetState, permissions: GetPermissionManager, user: GetUser, Query(q): Query<PreviewQuery>) -> ApiResponseResult {
+    check_user(&permissions)?;
+    if !crate::mc::assets::is_servable(&q.path) {
+        return ApiResponse::error("asset not allowed").ok();
+    }
+    let settings = crate::settings::get(&state).await;
+    if !settings.game_assets {
+        return ApiResponse::error("game assets are disabled by the administrator").ok();
+    }
+    let manager = crate::mc::assets::AssetManager::global(&settings.cache_dir(), &state.client);
+    let version = manager.preview_version().await.map_err(bad)?;
+    let layers = tp::layers(&state, &settings, user.uuid).await.map_err(bad)?;
+    let sources = tp::sources(&state, &settings, &layers).await;
+    let stack = manager.stack(&version, None, 0, sources).await.map_err(bad)?;
+    let path = q.path.clone();
+    match tokio::task::spawn_blocking(move || stack.read(&path)).await.map_err(bad)? {
+        Some(b) => ApiResponse::new(axum::body::Body::from(b))
+            .with_header("Content-Type", crate::mc::assets::content_type(&q.path))
+            .with_header("Cache-Control", "private, max-age=86400")
+            .with_header("X-Content-Type-Options", "nosniff")
+            .ok(),
+        None => not_found(),
+    }
+}
+
+pub fn user_router(state: &State) -> OpenApiRouter<State> {
     OpenApiRouter::new()
         .route("/", get(user_list))
+        .route("/preview", get(user_preview))
         .route("/preferences", put(user_preferences))
         .route("/order", post(user_order))
         .route("/uploads", post(user_start))

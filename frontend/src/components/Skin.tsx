@@ -188,7 +188,7 @@ export function PlayerModel({
       }}
       onPointerMove={(e) => {
         if (!drag.current) return;
-        setYaw(drag.current.yaw + (e.clientX - drag.current.x) * 0.8);
+        setYaw(drag.current.yaw - (e.clientX - drag.current.x) * 0.8);
         setPitch(Math.max(-60, Math.min(60, drag.current.pitch + (e.clientY - drag.current.y) * 0.5)));
       }}
       onPointerUp={() => {

@@ -1,7 +1,7 @@
 import { Text } from '@mantine/core';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { httpErrorToHuman } from '@/api/axios.ts';
-import ServerContentContainer from '@/elements/containers/ServerContentContainer.tsx';
+import AccountContentContainer from '@/elements/containers/AccountContentContainer.tsx';
 import Card from '@/elements/data-display/Card.tsx';
 import TitleCard from '@/elements/data-display/TitleCard.tsx';
 import Alert from '@/elements/feedback/Alert.tsx';
@@ -10,39 +10,39 @@ import Switch from '@/elements/input/Switch.tsx';
 import Group from '@/elements/layout/Group.tsx';
 import Stack from '@/elements/layout/Stack.tsx';
 import { useToast } from '@/providers/ToastProvider.tsx';
-import { viewFromSpec } from '../components/ItemBuilder.tsx';
-import ItemIcon from '../components/ItemIcon.tsx';
-import McText from '../components/McText.tsx';
 import PackList, { formatMb, PackIcon } from '../components/PackList.tsx';
 import { packsApi, qk, userPacks } from '../lib/api.ts';
-import { useServerUuid } from '../lib/hooks.ts';
 import type { TexturePackPreferences } from '../lib/types.ts';
 import { useExtTranslations } from '../translations.ts';
 
 const PREVIEW = [
-  'minecraft:diamond_sword',
-  'minecraft:grass_block',
-  'minecraft:oak_log',
-  'minecraft:chest',
-  'minecraft:golden_apple',
-  'minecraft:bow',
-  'minecraft:shield',
-  'minecraft:enchanting_table',
-  'minecraft:diamond_chestplate',
+  'item/diamond_sword',
+  'block/grass_block_side',
+  'block/oak_log',
+  'item/golden_apple',
+  'item/bow',
+  'block/crafting_table_front',
+  'item/diamond_chestplate',
+  'block/stone_bricks',
+  'item/ender_pearl',
 ];
 
-function Preview() {
-  const { t } = useExtTranslations();
+/** Textures as the user sees them now (a plain view; the server pages show the 3D models). */
+function Preview({ version }: { version: string }) {
   return (
     <Card withBorder className='mcm-pack-preview'>
       <Group gap='xs'>
-        {PREVIEW.map((id) => (
-          <span key={id} className='mcm-slot'>
-            <ItemIcon item={viewFromSpec({ id, count: 1 })} size={32} />
+        {PREVIEW.map((p) => (
+          <span key={p} className='mcm-slot'>
+            <img
+              className='mcm-pack-preview-img'
+              src={packsApi.previewUrl(`assets/minecraft/textures/${p}.png`, version)}
+              alt=''
+              draggable={false}
+            />
           </span>
         ))}
       </Group>
-      <McText component={t('packs.previewText', {})} scale={2} />
     </Card>
   );
 }
@@ -50,22 +50,21 @@ function Preview() {
 export default function TexturePacksPage() {
   const { t } = useExtTranslations();
   const { addToast } = useToast();
-  const server = useServerUuid();
   const client = useQueryClient();
-  const key = qk(server, 'texture-packs');
-  const { data, isLoading, error } = useQuery({ queryKey: key, queryFn: () => packsApi.list(server) });
+  const key = qk('texture-packs');
+  const { data, isLoading, error } = useQuery({ queryKey: key, queryFn: () => packsApi.list() });
   const refresh = () => client.invalidateQueries({ queryKey: key });
 
   const savePrefs = (prefs: TexturePackPreferences) =>
     packsApi
-      .preferences(server, prefs)
+      .preferences(prefs)
       .then(refresh)
       .catch((e) => addToast(httpErrorToHuman(e), 'error'));
 
   if (isLoading) return <Spinner.Centered />;
 
   return (
-    <ServerContentContainer title={t('packs.pageTitle', {})}>
+    <AccountContentContainer title={t('packs.pageTitle', {})}>
       <Stack>
         {error || !data ? (
           <Alert color='red'>{error ? httpErrorToHuman(error) : t('packs.failed', {})}</Alert>
@@ -74,11 +73,11 @@ export default function TexturePacksPage() {
             <Text size='sm' c='dimmed'>
               {t('packs.intro', {})}
             </Text>
-            <Preview />
+            <Preview version={data.version} />
 
             <TitleCard title={t('packs.yours', {})}>
               <PackList
-                endpoints={userPacks(server)}
+                endpoints={userPacks}
                 packs={data.packs}
                 maxMb={data.limits.max_mb}
                 canUpload={data.limits.uploads_allowed && data.packs.length < data.limits.max_packs}
@@ -108,7 +107,7 @@ export default function TexturePacksPage() {
                       <Card key={pack.uuid} withBorder padding='sm'>
                         <Group wrap='nowrap' justify='space-between'>
                           <Group wrap='nowrap' gap='sm' className='min-w-0'>
-                            <PackIcon endpoints={userPacks(server)} pack={pack} />
+                            <PackIcon endpoints={userPacks} pack={pack} />
                             <div className='min-w-0'>
                               <Text fw={600} truncate>
                                 {pack.name}
@@ -143,6 +142,6 @@ export default function TexturePacksPage() {
           </>
         )}
       </Stack>
-    </ServerContentContainer>
+    </AccountContentContainer>
   );
 }

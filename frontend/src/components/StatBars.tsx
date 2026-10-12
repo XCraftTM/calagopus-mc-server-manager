@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useServerStore } from '@/stores/server.ts';
 import { assetUrl } from '../lib/api.ts';
+import { armorPoints } from '../lib/armor.ts';
 import type { PlayerPatch, PlayerView } from '../lib/types.ts';
 import { useExtTranslations } from '../translations.ts';
 import McText from './McText.tsx';
@@ -52,7 +53,9 @@ function IconRow({
     const v = value - i * 2;
     return v >= 2 ? full : v >= 1 ? half : null;
   });
-  const order = reverse ? [...cells.keys()].reverse() : [...cells.keys()];
+  // reversed rows (hunger, air) fill from the right like the game: the grid runs right-to-left,
+  // and so does the invisible slider, so dragging follows the pointer
+  const order = [...cells.keys()];
   return (
     <div className='mcm-iconrow' title={`${label}: ${Math.round(value * 10) / 10} / ${max}`}>
       <div
@@ -102,38 +105,15 @@ export default function StatBars({
   useEffect(() => setFood(view.food), [view.food]);
   useEffect(() => setXp(view.xp_progress), [view.xp_progress]);
 
-  const armor = view.attributes.find((a) => a.id === 'minecraft:armor')?.value ?? 0;
+  // live data has the real value; saved files only have the base, so add up the worn armor
+  const attribute = view.attributes.find((a) => a.id === 'minecraft:armor')?.value ?? 0;
+  const armor = Math.min(20, attribute > 0 ? attribute : armorPoints(view.equipment));
   const maxHealth = Math.min(Math.max(view.max_health, 1), 80);
   const hardcore = false;
   const heart = (kind: string) => `${S}heart/${hardcore ? `hardcore_${kind}` : kind}.png`;
 
   return (
     <div className='mcm-hud'>
-      <div className='mcm-hud-row'>
-        <IconRow
-          label={t('overview.health', {})}
-          value={health}
-          max={maxHealth}
-          full={heart('full')}
-          half={heart('half')}
-          empty={`${S}heart/container.png`}
-          editable={editable}
-          onPreview={setHealth}
-          onCommit={(v) => v !== view.health && onChange({ health: v })}
-        />
-        <IconRow
-          label={t('overview.food', {})}
-          value={food}
-          max={20}
-          full={`${S}food_full.png`}
-          half={`${S}food_half.png`}
-          empty={`${S}food_empty.png`}
-          reverse
-          editable={editable}
-          onPreview={setFood}
-          onCommit={(v) => v !== view.food && onChange({ food: v })}
-        />
-      </div>
       <div className='mcm-hud-row'>
         {armor > 0 ? (
           <IconRow
@@ -160,6 +140,31 @@ export default function StatBars({
             editable={false}
           />
         )}
+      </div>
+      <div className='mcm-hud-row'>
+        <IconRow
+          label={t('overview.health', {})}
+          value={health}
+          max={maxHealth}
+          full={heart('full')}
+          half={heart('half')}
+          empty={`${S}heart/container.png`}
+          editable={editable}
+          onPreview={setHealth}
+          onCommit={(v) => v !== view.health && onChange({ health: v })}
+        />
+        <IconRow
+          label={t('overview.food', {})}
+          value={food}
+          max={20}
+          full={`${S}food_full.png`}
+          half={`${S}food_half.png`}
+          empty={`${S}food_empty.png`}
+          reverse
+          editable={editable}
+          onPreview={setFood}
+          onCommit={(v) => v !== view.food && onChange({ food: v })}
+        />
       </div>
       <div className='mcm-xp' title={`${t('overview.experience', {})}: ${Math.round(xp * 100)}%`}>
         <span className='mcm-xp-level'>

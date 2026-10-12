@@ -11,11 +11,11 @@ import { Modal } from '@/elements/modals/Modal.tsx';
 import { useServerStore } from '@/stores/server.ts';
 import { viewFromSpec } from '../../components/ItemBuilder.tsx';
 import ItemIcon from '../../components/ItemIcon.tsx';
-import McText from '../../components/McText.tsx';
+import McText, { optimalWrap, textWidth, useBitmapFont } from '../../components/McText.tsx';
 import { api, assetUrl, qk } from '../../lib/api.ts';
 import { useGameLang } from '../../lib/gameData.ts';
 import { useServerUuid } from '../../lib/hooks.ts';
-import { plainText } from '../../lib/text.ts';
+import { flatten, plainText } from '../../lib/text.ts';
 import { loadAsset, makeCanvas } from '../../lib/textures.ts';
 import type { AdvancementDef, AdvancementProgress } from '../../lib/types.ts';
 import { useExtTranslations } from '../../translations.ts';
@@ -120,6 +120,17 @@ function Popup({ node, x, y, flip }: { node: Node; x: number; y: number; flip: b
     borderImage: `url(${assetUrl(server, `${SPRITES}${sprite}.png`)}) ${(1000 / 26).toFixed(3)}% 5% fill / ${10 * S}px stretch`,
   });
   const descColor = node.def.frame === 'challenge' ? 'light_purple' : 'green';
+  // vanilla AdvancementWidget: wrap the description near the title's width (29 = frame + gaps,
+  // plus room for the "n/m" progress), choosing the most even split
+  const font = useBitmapFont();
+  const lang = useGameLang();
+  const wrap = useMemo(() => {
+    if (!font) return undefined;
+    const digits = String(node.def.requirements).length;
+    const progress = node.def.requirements > 1 ? textWidth(font, flatten(`  ${'0'.repeat(digits * 2)}/`, lang)) : 0;
+    const target = 29 + textWidth(font, flatten(node.def.title, lang)) + progress;
+    return optimalWrap(font, flatten(node.def.description, lang, { color: descColor }), target);
+  }, [font, lang, node, descColor]);
   return (
     <div className={`mcm-adv-popup ${flip ? 'mcm-adv-popup-left' : ''}`} style={{ left: x, top: y }}>
       <div className='mcm-adv-popup-title' style={box(node.done ? 'box_obtained' : 'box_unobtained')}>
@@ -131,7 +142,7 @@ function Popup({ node, x, y, flip }: { node: Node; x: number; y: number; flip: b
         )}
       </div>
       <div className='mcm-adv-popup-desc' style={box('title_box')}>
-        <McText component={node.def.description} base={{ color: descColor }} scale={S} />
+        <McText component={node.def.description} base={{ color: descColor }} scale={S} wrap={wrap} />
         {node.done && dates.length > 0 && (
           <Text size='xs' c='dimmed' mt={4}>
             {t('advancements.completedOn', { date: parseMcDate(dates[dates.length - 1]) })}
@@ -220,6 +231,12 @@ export default function AdvancementsTab({ uuid }: { uuid: string }) {
   const viewport = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState({ w: 800, h: 420 });
   const drag = useRef<{ x: number; y: number; ox: number; oy: number } | null>(null);
+  // zoom: mouse wheel around the cursor, two-finger pinch around the fingers
+  const [zoom, setZoom] = useState(1);
+  const view = useRef({ offset, zoom });
+  view.current = { offset, zoom };
+  const pointers = useRef(new Map<number, { x: number; y: number }>());
+  const pinch = useRef<{ dist: number; zoom: number; mx: number; my: number; ox: number; oy: number } | null>(null);
 
   useEffect(() => {
     const el = viewport.current;
@@ -268,16 +285,46 @@ export default function AdvancementsTab({ uuid }: { uuid: string }) {
   const width = current ? Math.max(...current.nodes.map((n) => n.depth)) * COL + NODE + PAD * 2 : 0;
   const height = current ? Math.max(...current.nodes.map((n) => n.row)) * ROW + NODE + PAD * 2 : 0;
 
-  const clamp = (x: number, y: number) => ({
-    x: width <= size.w ? Math.round((size.w - width) / 2) : Math.min(0, Math.max(size.w - width, x)),
-    y: height <= size.h ? Math.round((size.h - height) / 2) : Math.min(0, Math.max(size.h - height, y)),
-  });
+  const clamp = (x: number, y: number, z = zoom) => {
+    const w = width * z,
+      h = height * z;
+    return {
+      x: w <= size.w ? Math.round((size.w - w) / 2) : Math.min(0, Math.max(size.w - w, x)),
+      y: h <= size.h ? Math.round((size.h - h) / 2) : Math.min(0, Math.max(size.h - h, y)),
+    };
+  };
+  const clampRef = useRef(clamp);
+  clampRef.current = clamp;
+
+  /** Zooms to `z`, keeping the viewport point (px, py) over the same spot of the tree. */
+  const zoomAt = (z: number, px: number, py: number, from = view.current) => {
+    const next = Math.min(2.5, Math.max(0.4, z));
+    const k = next / from.zoom;
+    setZoom(next);
+    setOffset(clampRef.current(px - (px - from.offset.x) * k, py - (py - from.offset.y) * k, next));
+  };
+  const zoomAtRef = useRef(zoomAt);
+  zoomAtRef.current = zoomAt;
+
+  // wheel needs a non-passive listener to keep the page from scrolling
+  useEffect(() => {
+    const el = viewport.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const r = el.getBoundingClientRect();
+      setHover(null);
+      zoomAtRef.current(view.current.zoom * Math.exp(-e.deltaY * 0.0015), e.clientX - r.left, e.clientY - r.top);
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, [data]);
 
   // start each tab at its root, like the game
   useEffect(() => {
     if (!current) return;
     const rootY = current.root.row * ROW + PAD + NODE / 2;
-    setOffset(clamp(0, size.h / 2 - rootY));
+    setOffset(clamp(0, size.h / 2 - rootY * zoom));
   }, [current?.root.def.id, width, height, size.w, size.h]);
 
   if (isLoading) return <Spinner.Centered />;
@@ -362,11 +409,40 @@ export default function AdvancementsTab({ uuid }: { uuid: string }) {
                 ? `url(${assetUrl(server, current.root.def.background)})`
                 : undefined,
               backgroundPosition: `${offset.x}px ${offset.y}px`,
+              backgroundSize: `${32 * zoom}px ${32 * zoom}px`,
             }}
             onPointerDown={(e) => {
+              pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
               drag.current = { x: e.clientX, y: e.clientY, ox: offset.x, oy: offset.y };
+              if (pointers.current.size === 2) {
+                const [a, b] = [...pointers.current.values()];
+                const r = e.currentTarget.getBoundingClientRect();
+                pinch.current = {
+                  dist: Math.hypot(a.x - b.x, a.y - b.y) || 1,
+                  zoom,
+                  mx: (a.x + b.x) / 2 - r.left,
+                  my: (a.y + b.y) / 2 - r.top,
+                  ox: offset.x,
+                  oy: offset.y,
+                };
+                drag.current = null;
+                setHover(null);
+              }
             }}
             onPointerMove={(e) => {
+              if (pointers.current.has(e.pointerId)) pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+              const pz = pinch.current;
+              if (pz && pointers.current.size >= 2) {
+                e.currentTarget.setPointerCapture?.(e.pointerId);
+                const [a, b] = [...pointers.current.values()];
+                const r = e.currentTarget.getBoundingClientRect();
+                const mx = (a.x + b.x) / 2 - r.left,
+                  my = (a.y + b.y) / 2 - r.top;
+                const z = pz.zoom * (Math.hypot(a.x - b.x, a.y - b.y) / pz.dist);
+                // zoom around the starting midpoint, then follow the fingers
+                zoomAt(z, pz.mx, pz.my, { offset: { x: pz.ox + mx - pz.mx, y: pz.oy + my - pz.my }, zoom: pz.zoom });
+                return;
+              }
               const d = drag.current;
               if (!d) return;
               if (e.pointerType === 'mouse' && e.buttons === 0) {
@@ -382,16 +458,25 @@ export default function AdvancementsTab({ uuid }: { uuid: string }) {
               setHover(null);
               setOffset(clamp(d.ox + e.clientX - d.x, d.oy + e.clientY - d.y));
             }}
-            onPointerUp={() => {
+            onPointerUp={(e) => {
+              pointers.current.delete(e.pointerId);
+              if (pointers.current.size < 2) pinch.current = null;
               drag.current = null;
             }}
-            onPointerCancel={() => {
+            onPointerCancel={(e) => {
+              pointers.current.delete(e.pointerId);
+              if (pointers.current.size < 2) pinch.current = null;
               drag.current = null;
             }}
           >
             <div
               className='mcm-adv-content'
-              style={{ width, height, transform: `translate(${offset.x}px, ${offset.y}px)` }}
+              style={{
+                width,
+                height,
+                transform: `translate(${offset.x}px, ${offset.y}px) scale(${zoom})`,
+                transformOrigin: '0 0',
+              }}
             >
               <svg className='mcm-adv-lines' width={width} height={height} aria-hidden='true'>
                 <path d={lines} stroke='#000' strokeWidth={3 * S} fill='none' strokeLinecap='square' />
@@ -428,7 +513,12 @@ export default function AdvancementsTab({ uuid }: { uuid: string }) {
                 );
               })}
               {hover && current.nodes.includes(hover) && (
-                <Popup node={hover} x={pos(hover).x} y={pos(hover).y} flip={pos(hover).x + offset.x > size.w / 2} />
+                <Popup
+                  node={hover}
+                  x={pos(hover).x}
+                  y={pos(hover).y}
+                  flip={pos(hover).x * zoom + offset.x > size.w / 2}
+                />
               )}
             </div>
           </div>

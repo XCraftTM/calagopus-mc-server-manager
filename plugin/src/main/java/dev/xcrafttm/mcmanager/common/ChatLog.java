@@ -1,0 +1,42 @@
+package dev.xcrafttm.mcmanager.common;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+
+import java.util.ArrayDeque;
+import java.util.UUID;
+
+/**
+ * The last chat messages (players and panel users) for the panel's chat view. Kept in memory only;
+ * the panel falls back to the server log for older messages.
+ */
+public final class ChatLog {
+    private static final int MAX = 500;
+
+    private final ArrayDeque<JsonObject> messages = new ArrayDeque<>();
+    private long nextId = 1;
+
+    public synchronized void add(String kind, UUID uuid, String name, String message) {
+        JsonObject m = new JsonObject();
+        m.addProperty("id", nextId++);
+        m.addProperty("t", System.currentTimeMillis());
+        m.addProperty("kind", kind);
+        if (uuid != null) m.addProperty("uuid", uuid.toString());
+        m.addProperty("name", name);
+        m.addProperty("message", message);
+        messages.addLast(m);
+        while (messages.size() > MAX) messages.removeFirst();
+    }
+
+    /** Messages after `since` (0: everything kept). */
+    public synchronized JsonObject since(long since) {
+        JsonArray out = new JsonArray();
+        for (JsonObject m : messages) {
+            if (m.get("id").getAsLong() > since) out.add(m.deepCopy());
+        }
+        JsonObject r = new JsonObject();
+        r.add("messages", out);
+        r.addProperty("last", nextId - 1);
+        return r;
+    }
+}

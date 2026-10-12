@@ -296,6 +296,7 @@
 .mcm-xp-sprite {
   display: block;
   width: 364px;
+  max-width: none;
   height: 10px;
 }
 .mcm-xp-progress {
@@ -531,7 +532,8 @@
 }
 .mcm-adv-viewport {
   position: relative;
-  height: min(60vh, 460px);
+  /* as tall as the screen allows (tabs + window frame ≈ 110 px) */
+  height: max(320px, calc(100dvh - 120px));
   overflow: hidden;
   cursor: grab;
   touch-action: none;
@@ -589,8 +591,8 @@
 .mcm-adv-popup {
   position: absolute;
   z-index: 5;
-  min-width: 260px;
-  max-width: 460px;
+  /* as wide as the title or the wrapped description, like the game */
+  width: max-content;
   pointer-events: none;
 }
 .mcm-adv-popup-left {
@@ -706,4 +708,182 @@
   flex-direction: column;
   gap: 12px;
   background: #3c3c3c;
+}
+
+/* player actions as buttons */
+.mcm-action-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: 8px;
+}
+
+/* player page: docked player list on wide screens */
+.mcm-player-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+}
+.mcm-player-aside {
+  display: none;
+}
+@media (min-width: 1200px) {
+  .mcm-player-layout {
+    grid-template-columns: 260px minmax(0, 1fr);
+  }
+  .mcm-player-aside {
+    position: sticky;
+    top: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    align-self: start;
+    max-height: calc(100dvh - 32px);
+    padding: 8px;
+    border: 1px solid var(--mantine-color-default-border);
+    border-radius: var(--mantine-radius-md);
+    background: var(--mantine-color-body);
+  }
+}
+.mcm-player-aside-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  overflow-y: auto;
+  min-height: 0;
+}
+.mcm-player-aside-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: var(--mantine-radius-sm);
+  text-align: left;
+  cursor: pointer;
+}
+.mcm-player-aside-row:hover {
+  background: var(--mantine-color-default-hover);
+}
+.mcm-player-aside-active {
+  background: var(--mantine-primary-color-light);
+}
+
+.mcm-pack-preview-img {
+  width: 32px;
+  height: 32px;
+  image-rendering: pixelated;
+}
+
+/* world map: selected player panel slides in from the right (bottom sheet on phones) */
+.mcm-map-wrap {
+  position: relative;
+  overflow: hidden;
+  border-radius: var(--mantine-radius-md);
+}
+.mcm-map-panel {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  bottom: 12px;
+  z-index: 5;
+  width: 320px;
+  max-width: calc(100% - 24px);
+  transform: translateX(calc(100% + 24px));
+  transition: transform 0.28s cubic-bezier(0.2, 0.8, 0.2, 1);
+  pointer-events: none;
+}
+.mcm-map-panel-open {
+  transform: none;
+  pointer-events: auto;
+}
+.mcm-map-panel-inner {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-height: 100%;
+  padding: 14px;
+  overflow-y: auto;
+  border: 1px solid var(--mantine-color-default-border);
+  border-radius: var(--mantine-radius-md);
+  background: var(--mantine-color-body);
+  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.35);
+}
+.mcm-map-panel-section {
+  padding-top: 10px;
+  border-top: 1px solid var(--mantine-color-default-border);
+}
+.mcm-map-panel-hud {
+  display: flex;
+  justify-content: center;
+}
+/* the game-sized HUD (about 410 px wide) scaled into the 320 px panel */
+.mcm-map-panel-hud .mcm-hud {
+  zoom: 0.72;
+}
+@media (max-width: 700px) {
+  .mcm-map-panel {
+    top: auto;
+    left: 12px;
+    width: auto;
+    max-height: 75%;
+    transform: translateY(calc(100% + 24px));
+  }
+  .mcm-map-panel-open {
+    transform: none;
+  }
+}
+.mcm-chip-active {
+  outline: 2px solid var(--mantine-primary-color-filled);
+}
+
+/* chat */
+.mcm-chat {
+  height: max(320px, calc(100dvh - 360px));
+  padding: 8px 12px;
+  overflow-y: auto;
+  font-family: var(--mantine-font-family-monospace);
+  font-size: 13px;
+  background: rgba(0, 0, 0, 0.35);
+}
+.mcm-chat-empty {
+  padding: 8px 0;
+}
+.mcm-chat-line {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 2px 0;
+  line-height: 18px;
+}
+.mcm-chat-time {
+  flex-shrink: 0;
+  color: var(--mantine-color-dimmed);
+}
+.mcm-chat-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.mcm-chat-tag {
+  flex-shrink: 0;
+  color: #55ffff;
+}
+.mcm-chat-panel .mcm-chat-text b {
+  color: #55ffff;
+}
+
+/* quick settings */
+.mcm-motd-preview {
+  padding: 8px 10px;
+  border-radius: var(--mantine-radius-sm);
+  background: #111;
+  line-height: 0;
+}
+/* keep the zoom buttons clear of the open player panel */
+.mcm-map-controls {
+  transition: right 0.28s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+@media (min-width: 701px) {
+  .mcm-map-wrap:has(.mcm-map-panel-open) .mcm-map-controls {
+    right: 344px;
+  }
 }

@@ -1,7 +1,7 @@
 import { faFlask, faHeartPulse, faInfo, faPlus, faSliders, faTrash, faUser } from '@fortawesome/free-solid-svg-icons';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
-import { Slider, Table, Text } from '@mantine/core';
-import { useEffect, useMemo, useState } from 'react';
+import { Slider, Text } from '@mantine/core';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import ActionIcon from '@/elements/buttons/ActionIcon.tsx';
 import Button from '@/elements/buttons/Button.tsx';
 import TitleCard from '@/elements/data-display/TitleCard.tsx';
@@ -21,6 +21,7 @@ import { idPath, roman, useLangFns } from '../../lib/gameData.ts';
 import { relativeTime, useCan, usePlayerMutations } from '../../lib/hooks.ts';
 import type { EffectInstance, GameMode, PlayerDetail, PlayerPatch } from '../../lib/types.ts';
 import { useExtTranslations } from '../../translations.ts';
+import PlayerActions from './PlayerActions.tsx';
 
 const MODES: { mode: GameMode; icon: string }[] = [
   { mode: 'survival', icon: 'minecraft:iron_sword' },
@@ -130,9 +131,10 @@ function Effects({
         </Group>
       ))}
       {editable && (
-        <Group gap='xs' wrap='nowrap' align='flex-end'>
+        // phones: the effect on its own row, level/seconds/add below it
+        <div className='grid grid-cols-[1fr_1fr_auto] sm:grid-cols-[1fr_5rem_6rem_auto] gap-2 items-end'>
           <Select
-            className='flex-1'
+            className='col-span-3 sm:col-span-1'
             label={t('overview.effect', {})}
             searchable
             data={options}
@@ -140,7 +142,6 @@ function Effects({
             onChange={setId}
           />
           <NumberInput
-            className='w-20'
             label={t('builder.level', {})}
             min={1}
             max={256}
@@ -148,7 +149,6 @@ function Effects({
             onChange={(v) => setLevel(Number(v) || 1)}
           />
           <NumberInput
-            className='w-24'
             label={t('builder.seconds', {})}
             min={1}
             placeholder='∞'
@@ -176,7 +176,7 @@ function Effects({
           >
             {t('common.add', {})}
           </Button>
-        </Group>
+        </div>
       )}
     </Stack>
   );
@@ -199,15 +199,25 @@ export default function OverviewTab({ detail }: { detail: PlayerDetail }) {
     fire: view.fire,
     air: view.air,
   });
+  // live data refreshes every second: take new values only for fields the user hasn't changed
+  const shown = useRef(form);
   useEffect(() => {
-    setForm({
+    const next = {
       health: view.health,
       food: view.food,
       saturation: view.saturation,
       xp_level: view.xp_level,
       fire: view.fire,
       air: view.air,
+    };
+    setForm((f) => {
+      const merged = { ...f };
+      for (const k of Object.keys(next) as (keyof typeof next)[]) {
+        if (f[k] === shown.current[k]) merged[k] = next[k];
+      }
+      return merged;
     });
+    shown.current = next;
   }, [view.health, view.food, view.saturation, view.xp_level, view.fire, view.air]);
   const [walk, setWalk] = useState(view.abilities.walk_speed);
   const [fly, setFly] = useState(view.abilities.fly_speed);
@@ -228,6 +238,7 @@ export default function OverviewTab({ detail }: { detail: PlayerDetail }) {
             </Text>
           </Stack>
         </TitleCard>
+        <PlayerActions detail={detail} section='moderation' />
         <TitleCard title={t('overview.facts', {})} icon={<FontAwesomeIcon icon={faInfo} />}>
           <Stack gap={6}>
             {(
@@ -259,6 +270,7 @@ export default function OverviewTab({ detail }: { detail: PlayerDetail }) {
       </Stack>
 
       <Stack>
+        <PlayerActions detail={detail} section='player' />
         <TitleCard title={t('overview.vitals', {})} icon={<FontAwesomeIcon icon={faHeartPulse} />}>
           <Stack>
             <StatBars view={view} editable={editable} onChange={patch} />
@@ -375,9 +387,10 @@ export default function OverviewTab({ detail }: { detail: PlayerDetail }) {
                   onChange={setWalk}
                   onChangeEnd={(v) => patch({ walk_speed: v })}
                   marks={[{ value: 0.1, label: t('common.default', {}) }]}
+                  mb='lg'
                 />
               </div>
-              <div className='mt-4'>
+              <div>
                 <Text size='sm'>{t('overview.flySpeed', { value: fly.toFixed(2) })}</Text>
                 <Slider
                   min={0}
@@ -388,6 +401,7 @@ export default function OverviewTab({ detail }: { detail: PlayerDetail }) {
                   onChange={setFly}
                   onChangeEnd={(v) => patch({ fly_speed: v })}
                   marks={[{ value: 0.05, label: t('common.default', {}) }]}
+                  mb='lg'
                 />
               </div>
             </Stack>
@@ -397,44 +411,6 @@ export default function OverviewTab({ detail }: { detail: PlayerDetail }) {
         <TitleCard title={t('overview.effects', {})} icon={<FontAwesomeIcon icon={faFlask} />}>
           <Effects effects={view.effects} editable={editable} onChange={(effects) => patch({ effects })} />
         </TitleCard>
-
-        {view.attributes.length > 0 && (
-          <TitleCard title={t('overview.attributes', {})} icon={<FontAwesomeIcon icon={faSliders} />}>
-            <Table>
-              <Table.Thead>
-                <Table.Tr>
-                  <Table.Th>{t('overview.attribute', {})}</Table.Th>
-                  <Table.Th>{t('overview.base', {})}</Table.Th>
-                  <Table.Th>{t('overview.value', {})}</Table.Th>
-                  <Table.Th>{t('overview.modifiers', {})}</Table.Th>
-                </Table.Tr>
-              </Table.Thead>
-              <Table.Tbody>
-                {view.attributes.map((a) => (
-                  <Table.Tr key={a.id}>
-                    <Table.Td>
-                      {names.lang?.[`attribute.name.${idPath(a.id)}`] ??
-                        names.lang?.[`attribute.name.generic.${idPath(a.id)}`] ??
-                        idPath(a.id)}
-                    </Table.Td>
-                    <Table.Td>{Number(a.base.toFixed(4))}</Table.Td>
-                    <Table.Td>{Number(a.value.toFixed(4))}</Table.Td>
-                    <Table.Td>
-                      <Text size='xs' c='dimmed'>
-                        {a.modifiers
-                          .map(
-                            (mo) =>
-                              `${mo.id}: ${mo.amount > 0 ? '+' : ''}${Number(mo.amount.toFixed(3))}${mo.operation === 'add_value' ? '' : ' ×'}`,
-                          )
-                          .join(', ') || '—'}
-                      </Text>
-                    </Table.Td>
-                  </Table.Tr>
-                ))}
-              </Table.Tbody>
-            </Table>
-          </TitleCard>
-        )}
       </Stack>
     </div>
   );

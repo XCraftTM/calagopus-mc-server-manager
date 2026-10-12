@@ -1,6 +1,7 @@
 import { axiosInstance } from '@/api/axios.ts';
 import type {
   Advancements,
+  ChatHistory,
   ExtensionSettings,
   HistoryEvent,
   InventoryOp,
@@ -11,6 +12,9 @@ import type {
   PlayerDetail,
   PlayerList,
   PlayerPatch,
+  PregenStatus,
+  QuickResult,
+  QuickSettings,
   ResolvedModel,
   Stats,
   TexturePack,
@@ -90,6 +94,22 @@ export const api = {
       .data.models,
   itemIds: async (server: string) =>
     (await axiosInstance.get<{ items: string[] }>(`${base(server)}/assets/items`)).data.items,
+  surface: async (server: string, dimension: string, x: number, z: number) =>
+    (await axiosInstance.get<{ y: number | null }>(`${base(server)}/map/surface`, { params: { dimension, x, z } })).data
+      .y,
+  pregenStatus: async (server: string) =>
+    (await axiosInstance.get<PregenStatus>(`${base(server)}/map/pregenerate`)).data,
+  pregenStart: async (server: string) =>
+    (await axiosInstance.post<PregenStatus>(`${base(server)}/map/pregenerate`)).data,
+  chat: async (server: string, since: number) =>
+    (await axiosInstance.get<ChatHistory>(`${base(server)}/chat`, { params: { since } })).data,
+  sendChat: async (server: string, message: string) => axiosInstance.post(`${base(server)}/chat`, { message }),
+  quickSettings: async (server: string) =>
+    (await axiosInstance.get<QuickSettings>(`${base(server)}/quick-settings`)).data,
+  saveQuickSettings: async (
+    server: string,
+    patch: { properties: Record<string, string>; game_rules: Record<string, string> },
+  ) => (await axiosInstance.put<QuickResult>(`${base(server)}/quick-settings`, patch)).data,
   json: async <T>(server: string, path: string) => (await axiosInstance.get<T>(assetUrl(server, path))).data,
 };
 
@@ -98,15 +118,18 @@ export interface PackEndpoints {
   base: string;
 }
 
-export const userPacks = (server: string): PackEndpoints => ({ base: `${base(server)}/texture-packs` });
+export const userPacks: PackEndpoints = { base: `/api/client/extensions/${PACKAGE}/texture-packs` };
 export const defaultPacks: PackEndpoints = { base: `/api/admin/extensions/${PACKAGE}/texture-packs` };
 
 export const packsApi = {
-  list: async (server: string) => (await axiosInstance.get<TexturePackList>(userPacks(server).base)).data,
+  list: async () => (await axiosInstance.get<TexturePackList>(userPacks.base)).data,
   listDefaults: async () =>
     (await axiosInstance.get<{ packs: TexturePack[]; limits: TexturePackLimits }>(defaultPacks.base)).data,
-  preferences: async (server: string, prefs: TexturePackPreferences) =>
-    (await axiosInstance.put(`${userPacks(server).base}/preferences`, prefs)).data,
+  preferences: async (prefs: TexturePackPreferences) =>
+    (await axiosInstance.put(`${userPacks.base}/preferences`, prefs)).data,
+  /** An asset with the user's packs, for previews outside a server. */
+  previewUrl: (path: string, version: string) =>
+    `${userPacks.base}/preview?path=${encodeURIComponent(path)}${version ? `&v=${version}` : ''}`,
   update: async (e: PackEndpoints, pack: string, patch: { name?: string; enabled?: boolean }) =>
     (await axiosInstance.patch<{ pack: TexturePack }>(`${e.base}/${pack}`, patch)).data.pack,
   order: async (e: PackEndpoints, packs: string[]) => axiosInstance.post(`${e.base}/order`, { packs }),

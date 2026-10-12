@@ -3,6 +3,7 @@ package dev.xcrafttm.mcmanager.bukkit;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import dev.xcrafttm.mcmanager.common.BridgeServer;
+import dev.xcrafttm.mcmanager.common.ChatLog;
 import dev.xcrafttm.mcmanager.common.History;
 import dev.xcrafttm.mcmanager.common.ModerationState;
 import org.bukkit.Bukkit;
@@ -16,6 +17,7 @@ public final class McManagerBukkit extends JavaPlugin {
     BridgeServer bridge;
     History history;
     ModerationState state;
+    final ChatLog chat = new ChatLog();
 
     static String minecraftVersion() {
         try {
@@ -52,7 +54,7 @@ public final class McManagerBukkit extends JavaPlugin {
         Integer dv = dataVersion();
         if (dv != null) hello.addProperty("data_version", dv);
         JsonArray caps = new JsonArray();
-        for (String c : new String[] {"players", "player", "inventory", "actions", "history", "freeze", "mute"}) caps.add(c);
+        for (String c : new String[] {"players", "player", "inventory", "actions", "history", "freeze", "mute", "chat", "load", "surface", "pregenerate"}) caps.add(c);
         hello.add("capabilities", caps);
 
         Path root = Bukkit.getWorldContainer().toPath().toAbsolutePath().normalize();

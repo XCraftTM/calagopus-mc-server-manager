@@ -157,6 +157,23 @@ fn is_air(name: &str) -> bool {
     matches!(name, "minecraft:air" | "minecraft:cave_air" | "minecraft:void_air" | "minecraft:light" | "minecraft:barrier" | "minecraft:structure_void")
 }
 
+/// Blocks a player stands in rather than on (like the game's MOTION_BLOCKING heightmap ignores).
+fn is_passable(name: &str) -> bool {
+    if is_air(name) {
+        return true;
+    }
+    let n = name.trim_start_matches("minecraft:");
+    matches!(
+        n,
+        "short_grass" | "grass" | "tall_grass" | "fern" | "large_fern" | "dead_bush" | "vine" | "glow_lichen" | "snow" | "torch"
+            | "wall_torch" | "dandelion" | "poppy" | "blue_orchid" | "allium" | "azure_bluet" | "oxeye_daisy" | "cornflower"
+            | "lily_of_the_valley" | "wither_rose" | "sunflower" | "lilac" | "rose_bush" | "peony" | "pink_petals"
+            | "brown_mushroom" | "red_mushroom" | "sugar_cane" | "sweet_berry_bush" | "bush" | "firefly_bush"
+            | "short_dry_grass" | "tall_dry_grass" | "leaf_litter" | "wildflowers"
+    ) || n.ends_with("_tulip")
+        || n.ends_with("_sapling")
+}
+
 fn is_water(name: &str) -> bool {
     matches!(name, "minecraft:water" | "minecraft:bubble_column" | "minecraft:seagrass" | "minecraft:tall_seagrass" | "minecraft:kelp" | "minecraft:kelp_plant")
 }
@@ -209,38 +226,70 @@ fn scan_column(sections: &[Section], x: usize, z: usize, mode: Mode, colors: &Co
 /// Reads the chunk compounds of a region file. Chunks stored externally (`.mcc`) or with unsupported
 /// compression (LZ4) are skipped.
 pub fn chunks(region: &[u8]) -> Vec<(usize, usize, Compound)> {
-    let mut out = Vec::new();
     if region.len() < 8192 {
-        return out;
+        return Vec::new();
     }
-    for i in 0..1024 {
-        let loc = u32::from_be_bytes(region[i * 4..i * 4 + 4].try_into().unwrap());
-        let offset = ((loc >> 8) as usize) * 4096;
-        let sectors = (loc & 0xff) as usize;
-        if offset < 8192 || sectors == 0 || offset + 5 > region.len() {
-            continue;
-        }
-        let len = u32::from_be_bytes(region[offset..offset + 4].try_into().unwrap()) as usize;
-        let kind = region[offset + 4];
-        if len < 1 || offset + 4 + len > region.len() {
-            continue;
-        }
-        let body = &region[offset + 5..offset + 4 + len];
-        let raw = match kind {
-            1 | 2 => match nbt::decompress(body, 64 * 1024 * 1024) {
-                Ok(r) => r,
-                Err(_) => continue,
-            },
-            3 => body.to_vec(),
-            _ => continue,
-        };
-        let mut with_header = Vec::with_capacity(raw.len());
-        with_header.extend_from_slice(&raw);
-        if let Ok((_, c)) = nbt::read_root(&with_header) {
-            out.push((i % 32, i / 32, c));
+    (0..1024).filter_map(|i| chunk_at_index(region, i).map(|c| (i % 32, i / 32, c))).collect()
+}
+
+/// One chunk of a region file (`lx`, `lz` in 0..32).
+pub fn chunk_at(region: &[u8], lx: usize, lz: usize) -> Option<Compound> {
+    if region.len() < 8192 || lx > 31 || lz > 31 {
+        return None;
+    }
+    chunk_at_index(region, lz * 32 + lx)
+}
+
+fn chunk_at_index(region: &[u8], i: usize) -> Option<Compound> {
+    let loc = u32::from_be_bytes(region[i * 4..i * 4 + 4].try_into().unwrap());
+    let offset = ((loc >> 8) as usize) * 4096;
+    let sectors = (loc & 0xff) as usize;
+    if offset < 8192 || sectors == 0 || offset + 5 > region.len() {
+        return None;
+    }
+    let len = u32::from_be_bytes(region[offset..offset + 4].try_into().unwrap()) as usize;
+    let kind = region[offset + 4];
+    if len < 1 || offset + 4 + len > region.len() {
+        return None;
+    }
+    let body = &region[offset + 5..offset + 4 + len];
+    let raw = match kind {
+        1 | 2 => nbt::decompress(body, 64 * 1024 * 1024).ok()?,
+        3 => body.to_vec(),
+        _ => return None,
+    };
+    nbt::read_root(&raw).ok().map(|(_, c)| c)
+}
+
+/// Where a player can stand at block x/z: on the highest block (surface), or on the first floor
+/// with two free blocks above it below the ceiling (nether). `None` when the chunk isn't generated.
+pub fn standing_y(region: &[u8], x: i32, z: i32, mode: Mode) -> Option<i32> {
+    let chunk = chunk_at(region, ((x >> 4) & 31) as usize, ((z >> 4) & 31) as usize)?;
+    let chunk = match chunk.get_compound("Level") {
+        Some(level) => level.clone(),
+        None => chunk,
+    };
+    let dv = chunk.get_i64("DataVersion").unwrap_or(3000) as i32;
+    let sections = parse_sections(&chunk, dv);
+    let (lx, lz) = ((x & 15) as usize, (z & 15) as usize);
+    let top = sections.first().map(|s| s.y * 16 + 15)?;
+    let bottom = sections.last().map(|s| s.y * 16)?;
+    let block = |y: i32| -> &str {
+        sections
+            .iter()
+            .find(|s| s.y == y.div_euclid(16))
+            .map(|s| s.block(lx, y.rem_euclid(16) as usize, lz))
+            .unwrap_or("minecraft:air")
+    };
+    match mode {
+        Mode::Surface => (bottom..=top).rev().find(|&y| !is_passable(block(y))).map(|y| y + 1),
+        Mode::Cave { start_y } => {
+            let start = start_y.min(top);
+            (bottom + 1..=start)
+                .rev()
+                .find(|&y| is_air(block(y)) && is_air(block(y + 1)) && !is_air(block(y - 1)) && !block(y - 1).ends_with("lava"))
         }
     }
-    out
 }
 
 fn chunk_is_complete(chunk: &Compound) -> bool {

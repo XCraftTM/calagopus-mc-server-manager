@@ -6,11 +6,11 @@ import { useEffect, useMemo, useState } from 'react';
 import Button from '@/elements/buttons/Button.tsx';
 import TitleCard from '@/elements/data-display/TitleCard.tsx';
 import Alert from '@/elements/feedback/Alert.tsx';
-import NumberInput from '@/elements/input/NumberInput.tsx';
 import Select from '@/elements/input/Select.tsx';
 import Group from '@/elements/layout/Group.tsx';
 import Stack from '@/elements/layout/Stack.tsx';
 import { PlayerHead } from '../../components/Skin.tsx';
+import TeleportForm, { type TeleportTarget } from '../../components/TeleportForm.tsx';
 import WorldMap, { type MapMarker } from '../../components/WorldMap.tsx';
 import { api, qk } from '../../lib/api.ts';
 import { useLangFns } from '../../lib/gameData.ts';
@@ -32,12 +32,11 @@ export default function LocationTab({ detail }: { detail: PlayerDetail }) {
   const { data: overview } = useOverview();
   const { data: index } = useQuery({ queryKey: qk(server, 'map'), queryFn: () => api.map(server), enabled: can.map });
   const [shown, setShown] = useState(view.dimension);
-  const [target, setTarget] = useState<Location>({
+  const [target, setTarget] = useState<TeleportTarget>({
     dimension: view.dimension,
     x: view.pos[0],
     y: view.pos[1],
     z: view.pos[2],
-    yaw: view.rotation[0],
   });
   useEffect(() => setShown(view.dimension), [view.dimension]);
 
@@ -124,7 +123,7 @@ export default function LocationTab({ detail }: { detail: PlayerDetail }) {
             center={view.dimension === shown ? [view.pos[0], view.pos[2]] : undefined}
             initialZoom={2}
             height={520}
-            onPick={editable ? (x, z) => setTarget({ ...target, dimension: shown, x, z }) : undefined}
+            onPick={editable ? (x, z) => setTarget({ dimension: shown, x, y: '', z }) : undefined}
             pickLabel={t('location.pick', {})}
           />
         ) : (
@@ -164,38 +163,7 @@ export default function LocationTab({ detail }: { detail: PlayerDetail }) {
         </TitleCard>
         {editable && (
           <TitleCard title={t('location.teleport', {})} icon={<FontAwesomeIcon icon={faLocationDot} />}>
-            <Stack gap='xs'>
-              <Select
-                label={t('overview.dimension', {})}
-                value={target.dimension}
-                onChange={(v) => v && setTarget({ ...target, dimension: v })}
-                data={dims.map((d) => ({ value: d, label: names.dimension(d) }))}
-              />
-              <Group grow gap='xs'>
-                <NumberInput
-                  label='X'
-                  value={target.x}
-                  decimalScale={2}
-                  onChange={(v) => setTarget({ ...target, x: Number(v) })}
-                />
-                <NumberInput
-                  label='Y'
-                  value={target.y}
-                  decimalScale={2}
-                  onChange={(v) => setTarget({ ...target, y: Number(v) })}
-                />
-                <NumberInput
-                  label='Z'
-                  value={target.z}
-                  decimalScale={2}
-                  onChange={(v) => setTarget({ ...target, z: Number(v) })}
-                />
-              </Group>
-              <Text size='xs' c='dimmed'>
-                {t('location.pickHelp', {})}
-              </Text>
-              <Button onClick={() => teleport(target)}>{t('location.teleport', {})}</Button>
-            </Stack>
+            <TeleportForm target={target} setTarget={setTarget} dimensions={dims} onTeleport={teleport} />
           </TitleCard>
         )}
       </Stack>

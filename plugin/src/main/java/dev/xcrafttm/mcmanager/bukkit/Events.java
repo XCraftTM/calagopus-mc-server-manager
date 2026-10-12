@@ -131,6 +131,13 @@ final class Events implements Listener {
         }
     }
 
+    /** What players actually said (after mutes and other plugins), for the panel's chat view. */
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    @SuppressWarnings("deprecation")
+    public void onChatLog(AsyncPlayerChatEvent e) {
+        plugin.chat.add("player", e.getPlayer().getUniqueId(), e.getPlayer().getName(), e.getMessage());
+    }
+
     @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
     public void onCommand(PlayerCommandPreprocessEvent e) {
         if (!plugin.state.isMuted(e.getPlayer().getUniqueId())) return;

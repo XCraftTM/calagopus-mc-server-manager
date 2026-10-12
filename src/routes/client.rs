@@ -3,9 +3,9 @@
 use crate::{
     ctx::Ctx,
     mc::{item, models, player::{InventoryOp, PlayerPatch}},
-    media, notes, players,
+    chat, media, notes, players,
     players::PlayerAction,
-    plugin_jar,
+    plugin_jar, quick_settings,
 };
 use utoipa_axum::router::OpenApiRouter;
 use axum::{
@@ -30,6 +30,8 @@ pub const P_MODERATE: &str = "mc-manager.players-moderate";
 pub const P_NOTES: &str = "mc-manager.players-notes";
 pub const P_MAP: &str = "mc-manager.map";
 pub const P_PLUGIN: &str = "mc-manager.plugin";
+pub const P_CHAT: &str = "mc-manager.chat";
+pub const P_SETTINGS: &str = "mc-manager.settings";
 
 fn bad(e: impl std::fmt::Display) -> ApiResponse {
     ApiResponse::error(e.to_string())
@@ -54,7 +56,7 @@ struct RefreshQuery {
 }
 
 async fn overview(state: GetState, permissions: GetPermissionManager, server: GetServer, Query(q): Query<RefreshQuery>) -> ApiResponseResult {
-    let any = [P_READ, P_MAP, P_PLUGIN].iter().any(|p| permissions.has_server_permission(p).is_ok());
+    let any = [P_READ, P_MAP, P_PLUGIN, P_SETTINGS, P_CHAT].iter().any(|p| permissions.has_server_permission(p).is_ok());
     if !any {
         permissions.has_server_permission(P_READ)?;
     }
@@ -394,6 +396,95 @@ async fn delete_note(
     json(json!({}))
 }
 
+#[derive(Deserialize)]
+struct SurfaceQuery {
+    dimension: String,
+    x: i32,
+    z: i32,
+}
+
+async fn map_surface(state: GetState, permissions: GetPermissionManager, server: GetServer, Query(q): Query<SurfaceQuery>) -> ApiResponseResult {
+    if [P_MAP, P_EDIT].iter().all(|p| permissions.has_server_permission(p).is_err()) {
+        permissions.has_server_permission(P_MAP)?;
+    }
+    let ctx = ctx(&state, server).await?;
+    let y = media::standing_y(&ctx, &q.dimension, q.x, q.z).await.map_err(|e| bad(format!("{e:#}")))?;
+    json(json!({ "y": y }))
+}
+
+async fn pregen_status(state: GetState, permissions: GetPermissionManager, server: GetServer) -> ApiResponseResult {
+    permissions.has_server_permission(P_MAP)?;
+    let ctx = ctx(&state, server).await?;
+    json(media::pregen_status(&ctx).await.map_err(|e| bad(format!("{e:#}")))?)
+}
+
+async fn pregen_start(state: GetState, permissions: GetPermissionManager, server: GetServer) -> ApiResponseResult {
+    permissions.has_server_permission(P_MAP)?;
+    let ctx = ctx(&state, server).await?;
+    json(media::pregen_start(&ctx).await.map_err(|e| bad(format!("{e:#}")))?)
+}
+
+#[derive(Deserialize)]
+struct SinceQuery {
+    #[serde(default)]
+    since: i64,
+}
+
+async fn chat_history(state: GetState, permissions: GetPermissionManager, server: GetServer, Query(q): Query<SinceQuery>) -> ApiResponseResult {
+    permissions.has_server_permission(P_CHAT)?;
+    let ctx = ctx(&state, server).await?;
+    json(chat::history(&ctx, q.since).await.map_err(|e| bad(format!("{e:#}")))?)
+}
+
+#[derive(Deserialize)]
+struct ChatPayload {
+    message: String,
+}
+
+async fn chat_send(
+    state: GetState,
+    permissions: GetPermissionManager,
+    server: GetServer,
+    user: GetUser,
+    logger: GetServerActivityLogger,
+    shared::Payload(data): shared::Payload<ChatPayload>,
+) -> ApiResponseResult {
+    permissions.has_server_permission(P_CHAT)?;
+    let message = chat::validate(&data.message).map_err(bad)?;
+    let ctx = ctx(&state, server).await?;
+    chat::send(&ctx, &user.username, &message).await.map_err(|e| bad(format!("{e:#}")))?;
+    logger.log("server:mcmanager.chat", json!({ "message": message })).await;
+    json(json!({}))
+}
+
+async fn quick_settings(state: GetState, permissions: GetPermissionManager, server: GetServer) -> ApiResponseResult {
+    permissions.has_server_permission(P_SETTINGS)?;
+    let ctx = ctx(&state, server).await?;
+    json(quick_settings::read(&ctx).await.map_err(|e| bad(format!("{e:#}")))?)
+}
+
+async fn update_quick_settings(
+    state: GetState,
+    permissions: GetPermissionManager,
+    server: GetServer,
+    logger: GetServerActivityLogger,
+    shared::Payload(data): shared::Payload<quick_settings::QuickPatch>,
+) -> ApiResponseResult {
+    permissions.has_server_permission(P_SETTINGS)?;
+    if data.properties.len() + data.game_rules.len() > 100 {
+        return ApiResponse::error("too many changes").ok();
+    }
+    let ctx = ctx(&state, server).await?;
+    let result = quick_settings::write(&ctx, &data).await.map_err(|e| bad(format!("{e:#}")))?;
+    logger
+        .log(
+            "server:mcmanager.quick-settings",
+            json!({ "properties": data.properties, "game_rules": data.game_rules }),
+        )
+        .await;
+    json(result)
+}
+
 pub fn router(state: &State) -> OpenApiRouter<State> {
     OpenApiRouter::new()
         .route("/overview", get(overview))
@@ -413,6 +504,9 @@ pub fn router(state: &State) -> OpenApiRouter<State> {
         .route("/assets/file", get(asset))
         .route("/assets/models", post(item_models))
         .route("/assets/items", get(item_ids))
-        .nest("/texture-packs", super::texture_packs::client_router(state))
+        .route("/map/surface", get(map_surface))
+        .route("/map/pregenerate", get(pregen_status).post(pregen_start))
+        .route("/chat", get(chat_history).post(chat_send))
+        .route("/quick-settings", get(quick_settings).put(update_quick_settings))
         .with_state(state.clone())
 }

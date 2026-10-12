@@ -7,7 +7,7 @@ import { loadAsset, makeCanvas } from '../lib/textures.ts';
 import type { TextComponent } from '../lib/types.ts';
 
 /** The game's ASCII bitmap font: 16×16 grid of glyphs, widths measured from the pixels. */
-interface BitmapFont {
+export interface BitmapFont {
   img: HTMLImageElement;
   cell: number;
   widths: number[];
@@ -88,6 +88,73 @@ function measure(font: BitmapFont, s: Segment) {
   return w;
 }
 
+export function textWidth(font: BitmapFont, segs: Segment[]) {
+  return segs.reduce((a, s) => a + measure(font, s), 0);
+}
+
+/** Word-wraps rows to `width` font units, keeping styles (like the game's StringSplitter). */
+export function wrapRows(font: BitmapFont, rows: Segment[][], width: number): Segment[][] {
+  const out: Segment[][] = [];
+  for (const row of rows) {
+    let line: Segment[] = [];
+    let lineW = 0;
+    const push = (seg: Segment) => {
+      const last = line[line.length - 1];
+      if (last && last.text && JSON.stringify({ ...last, text: '' }) === JSON.stringify({ ...seg, text: '' })) {
+        line[line.length - 1] = { ...last, text: last.text + seg.text };
+      } else line.push(seg);
+    };
+    for (const seg of row) {
+      // words keep their trailing space; a space at a line end is dropped
+      for (const word of seg.text.split(/(?<= )/)) {
+        const piece = { ...seg, text: word };
+        const w = measure(font, { ...piece, text: word.trimEnd() });
+        if (lineW > 0 && lineW + w > width) {
+          if (line.length)
+            line[line.length - 1] = { ...line[line.length - 1], text: line[line.length - 1].text.trimEnd() };
+          out.push(line);
+          line = [];
+          lineW = 0;
+        }
+        push(piece);
+        lineW += measure(font, piece);
+      }
+    }
+    out.push(line);
+  }
+  return out;
+}
+
+/** Vanilla's findOptimalLines: the wrap width near `target` whose longest line is closest to it. */
+export function optimalWrap(font: BitmapFont, segs: Segment[], target: number) {
+  let best = target;
+  let bestScore = Number.MAX_VALUE;
+  for (const off of [0, 10, -10, 25, -25]) {
+    const rows = wrapRows(font, lines(segs), target - off);
+    const score = Math.abs(Math.max(...rows.map((r) => textWidth(font, r))) - target);
+    if (score <= 10) return target - off;
+    if (score < bestScore) {
+      bestScore = score;
+      best = target - off;
+    }
+  }
+  return best;
+}
+
+/** The game font (null while loading). */
+export function useBitmapFont() {
+  const server = useServerStore((s) => s.server.uuid);
+  const [font, setFont] = useState<BitmapFont | null>(null);
+  useEffect(() => {
+    let alive = true;
+    loadFont(server).then((f) => alive && setFont(f));
+    return () => {
+      alive = false;
+    };
+  }, [server]);
+  return font;
+}
+
 /** Draws lines of segments onto a canvas at `scale` screen pixels per font pixel (one font pixel = cell/8). */
 function draw(font: BitmapFont, rows: Segment[][], scale: number, shadow: boolean, lineGap: number, tight = false) {
   const unit = font.cell / 8;
@@ -153,6 +220,8 @@ interface Props {
   firstLineGap?: number;
   /** no line spacing or padding around the text */
   tight?: boolean;
+  /** word-wrap at this many font units */
+  wrap?: number;
 }
 
 /** Renders Minecraft text with the game's font; falls back to styled HTML until the font has loaded. */
@@ -165,23 +234,15 @@ export default function McText({
   className,
   firstLineGap = 0,
   tight = false,
+  wrap,
 }: Props) {
-  const server = useServerStore((s) => s.server.uuid);
   const lang = useGameLang();
-  const [font, setFont] = useState<BitmapFont | null>(null);
+  const font = useBitmapFont();
   const ref = useRef<HTMLSpanElement>(null);
   const segs = useMemo(() => segments ?? flatten(component, lang, base), [segments, component, lang, base]);
   const rows = useMemo(() => lines(segs), [segs]);
   const obfuscated = segs.some((s) => s.obfuscated);
   const [tick, setTick] = useState(0);
-
-  useEffect(() => {
-    let alive = true;
-    loadFont(server).then((f) => alive && setFont(f));
-    return () => {
-      alive = false;
-    };
-  }, [server]);
 
   useEffect(() => {
     if (!obfuscated) return;
@@ -191,12 +252,12 @@ export default function McText({
 
   useEffect(() => {
     if (!font || !ref.current) return;
-    const canvas = draw(font, rows, scale, shadow, firstLineGap, tight);
+    const canvas = draw(font, wrap ? wrapRows(font, rows, wrap) : rows, scale, shadow, firstLineGap, tight);
     canvas.style.imageRendering = 'pixelated';
     canvas.style.display = 'block';
     canvas.setAttribute('aria-hidden', 'true');
     ref.current.replaceChildren(canvas);
-  }, [font, rows, scale, shadow, firstLineGap, tight, tick]);
+  }, [font, rows, scale, shadow, firstLineGap, tight, tick, wrap]);
 
   const label = segs.map((s) => s.text).join('');
   if (!font) {

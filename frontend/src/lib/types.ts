@@ -185,6 +185,10 @@ export interface PlayerSummary {
   whitelisted: boolean;
   banned: BanInfo | null;
   last_seen: number | null;
+  /** last login (usercache), or now when online */
+  last_played: number | null;
+  /** when the player file was last written */
+  data_updated: number | null;
   has_data: boolean;
   gamemode: GameMode | null;
   health: number | null;
@@ -516,4 +520,45 @@ export interface ExtensionSettings {
   texture_packs: boolean;
   max_texture_pack_mb: number;
   max_user_texture_packs: number;
+}
+
+export interface PregenStatus {
+  eligible: boolean;
+  running: boolean;
+  done: number;
+  total: number;
+  radius: number;
+  error: string | null;
+}
+
+export interface ChatMessage {
+  id: number;
+  t: number;
+  kind: 'player' | 'panel';
+  uuid: string | null;
+  name: string;
+  message: string;
+}
+
+export interface ChatHistory {
+  source: 'plugin' | 'log';
+  messages: ChatMessage[];
+  last: number;
+}
+
+export type SettingKind =
+  | { type: 'bool' }
+  | { type: 'int'; min: number; max: number }
+  | { type: 'choice'; options: string[] }
+  | { type: 'text'; max: number };
+
+export interface QuickSettings {
+  running: boolean;
+  properties: { key: string; kind: SettingKind; value: string }[];
+  game_rules: { key: string; kind: SettingKind; value: string }[];
+}
+
+export interface QuickResult {
+  live: string[];
+  restart: string[];
 }

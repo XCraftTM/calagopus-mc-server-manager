@@ -1,17 +1,19 @@
 import {
   faBan,
   faCircle,
+  faComments,
   faCrown,
   faDrumstickBite,
   faHeart,
   faListCheck,
+  faMapLocationDot,
   faSignal,
   faUsers,
 } from '@fortawesome/free-solid-svg-icons';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import { Text } from '@mantine/core';
 import { useMemo, useState } from 'react';
-import { useNavigate } from 'react-router';
+import { useNavigate, useSearchParams } from 'react-router';
 import ServerContentContainer from '@/elements/containers/ServerContentContainer.tsx';
 import Badge from '@/elements/data-display/Badge.tsx';
 import Card from '@/elements/data-display/Card.tsx';
@@ -21,16 +23,19 @@ import Select from '@/elements/input/Select.tsx';
 import Group from '@/elements/layout/Group.tsx';
 import SegmentedControl from '@/elements/layout/SegmentedControl.tsx';
 import Stack from '@/elements/layout/Stack.tsx';
+import Tabs from '@/elements/layout/Tabs.tsx';
 import Tooltip from '@/elements/overlays/Tooltip.tsx';
+import ChatView from '../components/ChatView.tsx';
+import MapView from '../components/MapView.tsx';
 import PluginBanner from '../components/PluginBanner.tsx';
 import { PlayerHead } from '../components/Skin.tsx';
 import { useLangFns } from '../lib/gameData.ts';
-import { relativeTime, usePlayers, useServerUuid } from '../lib/hooks.ts';
+import { relativeTime, useCan, usePlayers, useServerUuid } from '../lib/hooks.ts';
 import type { PlayerSummary } from '../lib/types.ts';
 import { useExtTranslations } from '../translations.ts';
 
 type Filter = 'all' | 'online' | 'ops' | 'whitelisted' | 'banned';
-type Sort = 'activity' | 'name' | 'online';
+type Sort = 'activity' | 'last_played' | 'last_updated' | 'name' | 'op' | 'online';
 
 const GAMEMODE_COLOR: Record<string, string> = {
   survival: 'green',
@@ -86,7 +91,7 @@ function PlayerCard({ p }: { p: PlayerSummary }) {
               </Badge>
             ) : (
               <Badge color='gray' size='sm' variant='light'>
-                {relativeTime(p.last_seen)}
+                {relativeTime(p.last_played ?? p.last_seen)}
               </Badge>
             )}
             {p.gamemode && (
@@ -134,10 +139,9 @@ function PlayerCard({ p }: { p: PlayerSummary }) {
   );
 }
 
-export default function PlayersPage() {
+function PlayerList({ search }: { search: string }) {
   const { t } = useExtTranslations();
   const { data, isLoading } = usePlayers();
-  const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<Filter>('all');
   const [sort, setSort] = useState<Sort>('activity');
 
@@ -158,10 +162,23 @@ export default function PlayersPage() {
           return true;
       }
     });
+    const byName = (a: PlayerSummary, b: PlayerSummary) => (a.name ?? '').localeCompare(b.name ?? '');
+    const played = (p: PlayerSummary) => p.last_played ?? p.last_seen ?? 0;
     return [...list].sort((a, b) => {
-      if (sort === 'name') return (a.name ?? '').localeCompare(b.name ?? '');
-      if (sort === 'online') return Number(b.online) - Number(a.online) || (a.name ?? '').localeCompare(b.name ?? '');
-      return Number(b.online) - Number(a.online) || (b.last_seen ?? 0) - (a.last_seen ?? 0);
+      switch (sort) {
+        case 'name':
+          return byName(a, b);
+        case 'online':
+          return Number(b.online) - Number(a.online) || byName(a, b);
+        case 'last_played':
+          return played(b) - played(a) || byName(a, b);
+        case 'last_updated':
+          return (b.data_updated ?? 0) - (a.data_updated ?? 0) || byName(a, b);
+        case 'op':
+          return (b.op_level ?? -1) - (a.op_level ?? -1) || byName(a, b);
+        default:
+          return Number(b.online) - Number(a.online) || played(b) - played(a);
+      }
     });
   }, [data, search, filter, sort]);
 
@@ -176,53 +193,116 @@ export default function PlayersPage() {
   }, [data]);
 
   return (
+    <Stack>
+      <Group justify='space-between'>
+        <SegmentedControl
+          value={filter}
+          onChange={(v) => setFilter(v as Filter)}
+          data={[
+            { value: 'all', label: t('players.filter.all', {}) },
+            { value: 'online', label: `${t('players.filter.online', {})} (${counts.online})` },
+            { value: 'ops', label: t('players.filter.ops', {}) },
+            { value: 'whitelisted', label: t('players.filter.whitelisted', {}) },
+            { value: 'banned', label: `${t('players.filter.banned', {})} (${counts.banned})` },
+          ]}
+        />
+        <Select
+          className='w-48'
+          leftSection={<FontAwesomeIcon icon={faCircle} size='xs' />}
+          value={sort}
+          onChange={(v) => setSort((v as Sort) ?? 'activity')}
+          data={[
+            { value: 'activity', label: t('players.sort.activity', {}) },
+            { value: 'online', label: t('players.sort.online', {}) },
+            { value: 'name', label: t('players.sort.name', {}) },
+          ]}
+        />
+      </Group>
+      {isLoading ? (
+        <Spinner.Centered />
+      ) : players.length === 0 ? (
+        <EmptyState icon={faUsers} title={t('players.emptyTitle', {})} description={t('players.empty', {})} />
+      ) : (
+        <div className='grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3'>
+          {players.map((p) => (
+            <PlayerCard key={p.uuid} p={p} />
+          ))}
+        </div>
+      )}
+    </Stack>
+  );
+}
+
+const VIEWS = ['list', 'map', 'chat'] as const;
+type View = (typeof VIEWS)[number];
+
+/** Players, the world map and the chat as tabs of one page. */
+export default function PlayersPage() {
+  const { t } = useExtTranslations();
+  const can = useCan();
+  const { data } = usePlayers();
+  const [search, setSearch] = useState('');
+  const [params, setParams] = useSearchParams();
+  const allowed: Record<View, boolean> = { list: can.read, map: can.map, chat: can.chat };
+  const requested = params.get('view') as View | null;
+  const view: View =
+    requested && VIEWS.includes(requested) && allowed[requested]
+      ? requested
+      : (VIEWS.find((v) => allowed[v]) ?? 'list');
+  const online = data?.online_count ?? (data?.players ?? []).filter((p) => p.online).length;
+
+  return (
     <ServerContentContainer
       title={t('players.title', {})}
       subtitle={t('players.subtitle', {
-        online: String(counts.online),
+        online: String(online),
         max: String(data?.max_players ?? '?'),
-        total: String(counts.total),
+        total: String(data?.players.length ?? 0),
       })}
-      search={search}
-      setSearch={setSearch}
+      {...(view === 'list' ? { search, setSearch } : {})}
     >
       <Stack>
         <PluginBanner compact />
-        <Group justify='space-between'>
-          <SegmentedControl
-            value={filter}
-            onChange={(v) => setFilter(v as Filter)}
-            data={[
-              { value: 'all', label: t('players.filter.all', {}) },
-              { value: 'online', label: `${t('players.filter.online', {})} (${counts.online})` },
-              { value: 'ops', label: t('players.filter.ops', {}) },
-              { value: 'whitelisted', label: t('players.filter.whitelisted', {}) },
-              { value: 'banned', label: `${t('players.filter.banned', {})} (${counts.banned})` },
-            ]}
-          />
-          <Select
-            className='w-48'
-            leftSection={<FontAwesomeIcon icon={faCircle} size='xs' />}
-            value={sort}
-            onChange={(v) => setSort((v as Sort) ?? 'activity')}
-            data={[
-              { value: 'activity', label: t('players.sort.activity', {}) },
-              { value: 'online', label: t('players.sort.online', {}) },
-              { value: 'name', label: t('players.sort.name', {}) },
-            ]}
-          />
-        </Group>
-        {isLoading ? (
-          <Spinner.Centered />
-        ) : players.length === 0 ? (
-          <EmptyState icon={faUsers} title={t('players.emptyTitle', {})} description={t('players.empty', {})} />
-        ) : (
-          <div className='grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3'>
-            {players.map((p) => (
-              <PlayerCard key={p.uuid} p={p} />
-            ))}
-          </div>
-        )}
+        <Tabs
+          value={view}
+          onChange={(v) =>
+            setParams(
+              (p) => {
+                p.set('view', v ?? 'list');
+                return p;
+              },
+              { replace: true },
+            )
+          }
+          keepMounted={false}
+        >
+          <Tabs.List>
+            {can.read && (
+              <Tabs.Tab value='list' leftSection={<FontAwesomeIcon icon={faUsers} />}>
+                {t('players.tabs.list', {})}
+              </Tabs.Tab>
+            )}
+            {can.map && (
+              <Tabs.Tab value='map' leftSection={<FontAwesomeIcon icon={faMapLocationDot} />}>
+                {t('players.tabs.map', {})}
+              </Tabs.Tab>
+            )}
+            {can.chat && (
+              <Tabs.Tab value='chat' leftSection={<FontAwesomeIcon icon={faComments} />}>
+                {t('players.tabs.chat', {})}
+              </Tabs.Tab>
+            )}
+          </Tabs.List>
+          <Tabs.Panel value='list' pt='md'>
+            <PlayerList search={search} />
+          </Tabs.Panel>
+          <Tabs.Panel value='map' pt='md'>
+            <MapView />
+          </Tabs.Panel>
+          <Tabs.Panel value='chat' pt='md'>
+            <ChatView />
+          </Tabs.Panel>
+        </Tabs>
       </Stack>
     </ServerContentContainer>
   );

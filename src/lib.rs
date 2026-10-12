@@ -12,6 +12,7 @@ use shared::{
 use std::sync::Arc;
 
 mod bridge;
+mod chat;
 mod ctx;
 mod detect;
 pub mod mc;
@@ -21,6 +22,7 @@ mod notes;
 mod ping;
 mod players;
 mod plugin_jar;
+mod quick_settings;
 mod routes;
 mod settings;
 mod texture_packs;
@@ -36,7 +38,9 @@ impl Extension for ExtensionStruct {
     async fn initialize_router(&mut self, state: State, builder: ExtensionRouteBuilder) -> ExtensionRouteBuilder {
         let client = routes::client::router(&state);
         let admin = routes::admin::router(&state);
+        let packs = routes::texture_packs::user_router(&state);
         builder
+            .add_client_api_router(|r| r.nest("/extensions/dev.xcrafttm.mcmanager/texture-packs", packs))
             .add_client_server_api_router(|r| r.nest("/extensions/dev.xcrafttm.mcmanager", client))
             .add_admin_api_router(|r| r.nest("/extensions/dev.xcrafttm.mcmanager", admin))
     }
@@ -65,6 +69,8 @@ impl Extension for ExtensionStruct {
                     ("players-notes", "Allows reading and writing staff notes on players."),
                     ("map", "Allows viewing the world map and player positions on it."),
                     ("plugin", "Allows installing the helper plugin into the server."),
+                    ("chat", "Allows reading the in-game chat and sending messages under one's own name."),
+                    ("settings", "Allows changing common server settings (server.properties and game rules)."),
                 ]),
             },
         )
