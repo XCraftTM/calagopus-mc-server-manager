@@ -5,8 +5,7 @@
 .mcm-sprite,
 .mcm-slot-placeholder,
 .mcm-xp-sprite,
-.mcm-player-model,
-.mcm-adv-frame img {
+.mcm-player-model {
   image-rendering: pixelated;
 }
 
@@ -15,10 +14,14 @@
   display: inline-block;
   flex-shrink: 0;
 }
-.mcm-item-icon img {
+/* icons carry a 2/16 margin on every side so models can overflow the slot like in the game */
+.mcm-item-icon .mcm-item-img {
+  position: absolute;
   display: block;
-  width: 100%;
-  height: 100%;
+  inset: -12.5%;
+  width: 125%;
+  height: 125%;
+  max-width: none;
 }
 .mcm-item-missing {
   display: block;
@@ -28,7 +31,6 @@
 }
 .mcm-glint {
   position: absolute;
-  inset: 0;
   pointer-events: none;
   mask-size: 100% 100%;
   -webkit-mask-size: 100% 100%;
@@ -117,12 +119,16 @@
   height: 32px;
   opacity: 0.6;
 }
+/* like the game: right-aligned, reaching 1 GUI pixel past the icon's bottom-right corner */
 .mcm-count {
   position: absolute;
-  right: 0;
+  right: -2px;
   bottom: -2px;
+  z-index: 1;
   pointer-events: none;
   line-height: 0;
+  transform: scale(0.8);
+  transform-origin: bottom right;
 }
 .mcm-durability {
   position: absolute;
@@ -186,6 +192,28 @@
 }
 .mcm-hotbar {
   margin-top: 4px;
+}
+/* phones: scale the game-sized widgets down instead of letting them overflow */
+@media (max-width: 440px) {
+  .mcm-inventory,
+  .mcm-inventory-card > .mcm-grid,
+  .mcm-hud {
+    zoom: 0.85;
+  }
+}
+@media (max-width: 390px) {
+  .mcm-inventory,
+  .mcm-inventory-card > .mcm-grid,
+  .mcm-hud {
+    zoom: 0.75;
+  }
+}
+@media (max-width: 345px) {
+  .mcm-inventory,
+  .mcm-inventory-card > .mcm-grid,
+  .mcm-hud {
+    zoom: 0.65;
+  }
 }
 
 /* skins */
@@ -335,6 +363,13 @@
 .mcm-map-tile {
   position: absolute;
   pointer-events: none;
+  /* the panel's base styles cap images at the container width (max-width: 100%; height: auto),
+     which squashed tiles horizontally once they grew wider than the map */
+  max-width: none;
+  max-height: none;
+}
+.mcm-map img {
+  max-width: none;
 }
 .mcm-marker {
   position: absolute;
@@ -453,42 +488,149 @@
   background: var(--mantine-primary-color-filled);
 }
 
-/* advancements */
-.mcm-adv-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
-  gap: 8px;
-}
-.mcm-adv {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 4px;
-  padding: 6px;
-  border-radius: 6px;
-  opacity: 0.55;
-  filter: grayscale(0.7);
-}
-.mcm-adv-done {
-  opacity: 1;
-  filter: none;
-}
-.mcm-adv-frame {
+/* advancements: the game's screen at twice the GUI scale */
+.mcm-adv-screen {
   position: relative;
+  padding-top: 56px;
+  image-rendering: pixelated;
+}
+.mcm-adv-tabs {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: flex;
+  gap: 4px;
+  z-index: 2;
+}
+.mcm-adv-tab {
+  position: relative;
+  width: 56px;
+  height: 64px;
+  padding: 18px 12px 14px;
+  border: none;
+  background: transparent no-repeat 0 0 / 56px 64px;
+  image-rendering: pixelated;
+  cursor: pointer;
+  margin-bottom: -8px;
+}
+.mcm-adv-tab-selected {
+  z-index: 3;
+}
+.mcm-adv-window {
+  position: relative;
+  border-style: solid;
+  border-width: 36px 18px 18px;
+  border-color: #c6c6c6;
+  background: #c6c6c6;
+}
+.mcm-adv-window-title {
+  position: absolute;
+  top: -24px;
+  left: 0;
+  line-height: 0;
+}
+.mcm-adv-viewport {
+  position: relative;
+  height: min(60vh, 460px);
+  overflow: hidden;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  background-color: #222;
+  background-size: 32px 32px;
+  background-repeat: repeat;
+  image-rendering: pixelated;
+}
+.mcm-adv-viewport:active {
+  cursor: grabbing;
+}
+.mcm-adv-content {
+  position: absolute;
+  left: 0;
+  top: 0;
+}
+.mcm-adv-lines {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.mcm-adv-node {
+  position: absolute;
   width: 52px;
   height: 52px;
+  padding: 0;
+  border: none;
+  background: none;
+  cursor: pointer;
+}
+.mcm-adv-node:focus-visible {
+  outline: 2px solid #fff;
+}
+.mcm-adv-node-frame {
+  position: relative;
   display: flex;
+  width: 52px;
+  height: 52px;
   align-items: center;
   justify-content: center;
 }
-.mcm-adv-frame img {
+.mcm-adv-node-frame > img {
   position: absolute;
   inset: 0;
   width: 52px;
   height: 52px;
+  max-width: none;
+  image-rendering: pixelated;
 }
-.mcm-adv-frame .mcm-item-icon {
+.mcm-adv-node-frame .mcm-item-icon {
+  position: relative;
   z-index: 1;
+}
+.mcm-adv-popup {
+  position: absolute;
+  z-index: 5;
+  min-width: 260px;
+  max-width: 460px;
+  pointer-events: none;
+}
+.mcm-adv-popup-left {
+  transform: translateX(calc(-100% + 52px));
+}
+.mcm-adv-popup-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  height: 52px;
+  padding: 0 4px 0 40px;
+  border-style: solid;
+  border-width: 20px;
+  border-color: transparent;
+  box-sizing: border-box;
+  line-height: 0;
+}
+.mcm-adv-popup-left .mcm-adv-popup-title {
+  padding: 0 40px 0 4px;
+}
+.mcm-adv-popup-progress {
+  line-height: 0;
+}
+.mcm-adv-popup-desc {
+  margin: -6px 0 0 4px;
+  padding: 4px 6px;
+  border-style: solid;
+  border-width: 20px;
+  border-color: transparent;
+  line-height: 1.2;
+}
+.mcm-adv-popup-frame {
+  position: absolute;
+  top: 0;
+  left: 0;
+}
+.mcm-adv-popup-left .mcm-adv-popup-frame {
+  left: auto;
+  right: 0;
 }
 
 /* history */

@@ -169,7 +169,7 @@ function ItemSlot({
           )}
           {item && item.count > 1 && (
             <span className='mcm-count'>
-              <McText component={String(item.count)} scale={2} />
+              <McText component={String(item.count)} scale={2} tight />
             </span>
           )}
           {hover && item && <ItemTooltip item={item} x={hover.x} y={hover.y} />}

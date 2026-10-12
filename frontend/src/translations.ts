@@ -317,6 +317,10 @@ const translations = defineTranslations({
       done: 'Completed',
       todo: 'Missing',
       criteria: '{got} of {total} criteria',
+      vanillaVisibility: 'Only show what the player can see in game',
+      completedOn: 'Completed {date}',
+      empty: 'No advancements available for this server version.',
+      help: 'Drag to look around, hover or tap an advancement for details.',
     },
     location: {
       current: 'Position',

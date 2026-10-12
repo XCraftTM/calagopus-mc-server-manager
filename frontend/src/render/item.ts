@@ -3,6 +3,7 @@ import { getModel, idPath } from '../lib/gameData.ts';
 import { hasHat, loadAsset, loadImage, makeCanvas, tintCanvas } from '../lib/textures.ts';
 import type { BlockElement, ItemView, ResolvedModel } from '../lib/types.ts';
 import { entityBox, renderBlock } from './block.ts';
+import { bedElements, chestElements, potElements, shieldElements } from './special.ts';
 
 export const EFFECT_COLORS: Record<string, number> = {
   speed: 0x33ebff,
@@ -84,7 +85,24 @@ export function potionColor(item: Pick<ItemView, 'potion'>): number {
   );
 }
 
-export type IconInput = Pick<ItemView, 'id' | 'dyed_color' | 'potion' | 'trim' | 'profile_name' | 'profile_texture'>;
+export type IconInput = Pick<ItemView, 'id' | 'dyed_color' | 'potion' | 'trim' | 'profile_name' | 'profile_texture'> &
+  Partial<Pick<ItemView, 'extra'>>;
+
+const POT_SIDE = 'assets/minecraft/textures/entity/decorated_pot/decorated_pot_side.png';
+
+/** Side textures of a decorated pot (back, left, right, front) from its sherds. */
+export function potSides(item: IconInput): string[] {
+  const component = item.extra?.['minecraft:pot_decorations'];
+  // before 1.20.5: BlockEntityTag:{sherds:[...]}
+  const list = component ?? /sherds\s*:\s*\[([^\]]*)\]/.exec(item.extra?.BlockEntityTag ?? '')?.[1] ?? '';
+  const ids = list.match(/[a-z0-9_.-]+:[a-z0-9_./-]+|[a-z0-9_./-]+/g) ?? [];
+  return [0, 1, 2, 3].map((i) => {
+    const id = ids[i];
+    if (!id?.endsWith('_pottery_sherd')) return POT_SIDE;
+    const [ns, path] = id.includes(':') ? id.split(':') : ['minecraft', id];
+    return `assets/${ns}/textures/entity/decorated_pot/${path.replace(/_sherd$/, '_pattern')}.png`;
+  });
+}
 
 const icons = new Map<string, Promise<string | null>>();
 
@@ -97,6 +115,7 @@ export function iconKey(server: string, item: IconInput, size: number) {
     item.potion ? potionColor(item) : '',
     item.trim?.material ?? '',
     item.profile_texture ?? '',
+    idPath(item.id) === 'decorated_pot' ? potSides(item).join(',') : '',
   ].join('|');
 }
 
@@ -130,12 +149,16 @@ async function texturesFor(server: string, elements: BlockElement[]) {
 
 const BLOCK_GUI = { rotation: [30, 225, 0], translation: [0, 0, 0], scale: [0.625, 0.625, 0.625] };
 const HEAD_GUI = { rotation: [30, 225, 0], translation: [0, 3, 0], scale: [1, 1, 1] };
+const SHIELD_GUI = { rotation: [15, -25, -5], translation: [2, 3, 0], scale: [0.65, 0.65, 0.65] };
+const CHEST_GUI = { rotation: [30, 45, 0], translation: [0, 0, 0], scale: [0.625, 0.625, 0.625] };
+const POT_GUI = { rotation: [30, 45, 0], translation: [0, 0, 0], scale: [0.6, 0.6, 0.6] };
+const BED_GUI = { rotation: [30, 340, 0], translation: [2, 3, 0], scale: [0.5325, 0.5325, 0.5325] };
 
 function specialElements(
   model: ResolvedModel,
   item: IconInput,
   server: string,
-): { elements: BlockElement[]; gui: typeof BLOCK_GUI } | null {
+): { elements: BlockElement[]; gui: { rotation?: number[]; translation?: number[]; scale?: number[] } } | null {
   const tex = model.special_texture;
   switch (model.special) {
     case 'shulker_box': {
@@ -149,16 +172,22 @@ function specialElements(
         gui: BLOCK_GUI,
       };
     }
+    case 'shield': {
+      if (!tex) return null;
+      return { elements: shieldElements(tex), gui: model.gui ? { ...BLOCK_GUI, ...model.gui } : SHIELD_GUI };
+    }
+    case 'bed': {
+      if (!tex) return null;
+      // same placement as the 26.3+ bed block models, so the same view
+      return { elements: bedElements(tex), gui: BED_GUI };
+    }
     case 'chest': {
       if (!tex) return null;
-      return {
-        elements: [
-          entityBox([1, 0, 1], [15, 10, 15], tex, 0, 19, 64),
-          entityBox([1, 9, 1], [15, 14, 15], tex, 0, 0, 64),
-          entityBox([7, 7, 0], [9, 11, 1], tex, 0, 0, 64, [2, 4, 1]),
-        ],
-        gui: BLOCK_GUI,
-      };
+      return { elements: chestElements(tex), gui: model.gui ?? CHEST_GUI };
+    }
+    case 'decorated_pot': {
+      if (!tex) return null;
+      return { elements: potElements(tex, potSides(item)), gui: model.gui ?? POT_GUI };
     }
     case 'head':
     case 'player_head': {
@@ -180,7 +209,49 @@ function specialElements(
   }
 }
 
-async function render(server: string, item: IconInput, size: number): Promise<string | null> {
+export interface ItemGeometry {
+  kind: 'flat' | 'block' | 'special';
+  special: string | null;
+  elements: BlockElement[];
+  textures: Map<string, HTMLImageElement>;
+  tint: (index: number) => number | null;
+}
+
+/** An item as 3D elements in model space (0..16), e.g. to place it in a player's hand. Flat items become planes. */
+export async function itemGeometry(server: string, item: IconInput): Promise<ItemGeometry | null> {
+  const model = await getModel(server, item.id, item.trim?.material ?? null);
+  if (!model) return null;
+  if (model.kind === 'special') {
+    const special = specialElements(model, item, server);
+    if (!special) return null;
+    const textures = await texturesFor(server, special.elements);
+    return { kind: 'special', special: model.special, elements: special.elements, textures, tint: () => null };
+  }
+  if (model.kind === 'block') {
+    const textures = await texturesFor(server, model.elements);
+    return { kind: 'block', special: null, elements: model.elements, textures, tint: tintFor(model, item) };
+  }
+  if (model.layers.length === 0) return null;
+  // one double-sided plane per layer; later layers sit slightly in front
+  const elements: BlockElement[] = model.layers.map((texture, i) => ({
+    from: [0, 0, 8 + i * 0.02],
+    to: [16, 16, 8 + i * 0.02],
+    shade: false,
+    faces: {
+      south: { texture, uv: [0, 0, 16, 16], tintindex: i },
+      north: { texture, uv: [16, 0, 0, 16], tintindex: i },
+    },
+  }));
+  const textures = await texturesFor(server, elements);
+  return { kind: 'flat', special: null, elements, textures, tint: tintFor(model, item) };
+}
+
+/** Icons get a margin of 2/16 on every side: the game doesn't clip models to the slot. */
+export const ICON_UNITS = 20;
+
+async function render(server: string, item: IconInput, slot: number): Promise<string | null> {
+  const size = Math.round((slot * ICON_UNITS) / 16);
+  const inset = (size - slot) / 2;
   let model = await getModel(server, item.id, item.trim?.material ?? null);
   if (!model) return null;
 
@@ -197,6 +268,7 @@ async function render(server: string, item: IconInput, size: number): Promise<st
         return renderBlock(
           { elements: special.elements, gui: special.gui, textures, tint: () => null },
           size,
+          ICON_UNITS,
         ).toDataURL();
     }
     // fall back to the base model's particle texture
@@ -212,6 +284,7 @@ async function render(server: string, item: IconInput, size: number): Promise<st
     return renderBlock(
       { elements: model.elements, gui: model.gui ?? BLOCK_GUI, textures, tint: tintFor(model, item) },
       size,
+      ICON_UNITS,
     ).toDataURL();
   }
 
@@ -222,10 +295,10 @@ async function render(server: string, item: IconInput, size: number): Promise<st
     const img = await loadAsset(server, layer);
     if (!img) continue;
     const frame = Math.min(img.naturalWidth, img.naturalHeight);
-    const { canvas: tmp, ctx: tctx } = makeCanvas(size, size);
-    tctx.drawImage(img, 0, 0, img.naturalWidth, frame, 0, 0, size, size);
+    const { canvas: tmp, ctx: tctx } = makeCanvas(slot, slot);
+    tctx.drawImage(img, 0, 0, img.naturalWidth, frame, 0, 0, slot, slot);
     tintCanvas(tmp, tint(i));
-    ctx.drawImage(tmp, 0, 0);
+    ctx.drawImage(tmp, inset, inset);
   }
   return canvas.toDataURL();
 }

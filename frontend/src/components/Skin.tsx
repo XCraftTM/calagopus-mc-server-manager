@@ -1,9 +1,11 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useServerStore } from '@/stores/server.ts';
 import { assetUrl, skinUrl } from '../lib/api.ts';
 import { hasHat, loadImage, makeCanvas } from '../lib/textures.ts';
-import type { BlockElement } from '../lib/types.ts';
-import { entityBox, renderBlock } from '../render/block.ts';
+import type { Equipment, ItemView } from '../lib/types.ts';
+import { renderBlock } from '../render/block.ts';
+import { isHat, isSlim, playerElements } from '../render/player.ts';
+import { loadWorn, type Worn, wornElements } from '../render/worn.ts';
 
 const DEFAULT_SKINS = ['steve', 'alex', 'ari', 'efe', 'kai', 'makena', 'noor', 'sunny', 'zuri'];
 
@@ -85,77 +87,28 @@ export function PlayerHead({
   );
 }
 
-const isHat = (e: BlockElement) => e.faces.north?.uv?.[0] === (32 + 8) * 0.25 && e.faces.north?.uv?.[1] === 8 * 0.25;
-
-function isSlim(skin: HTMLImageElement) {
-  if (skin.naturalHeight < skin.naturalWidth) return false;
-  const k = skin.naturalWidth / 64;
-  const { ctx } = makeCanvas(skin.naturalWidth, skin.naturalHeight);
-  ctx.drawImage(skin, 0, 0);
-  return ctx.getImageData(Math.floor(54 * k), Math.floor(20 * k), 1, 1).data[3] === 0;
-}
-
-function playerElements(skin: string, legacy: boolean, slim: boolean, pose: number): BlockElement[] {
-  const aw = slim ? 3 : 4;
-  // model space: feet at y=-8, head top at y=24, facing north (-z)
-  const rot = (origin: [number, number, number], angle: number) => ({ origin, axis: 'x' as const, angle });
-  const tex = 64;
-  const parts: BlockElement[] = [
-    entityBox([4, 16, 4], [12, 24, 12], skin, 0, 0, tex),
-    entityBox([4, 4, 6], [12, 16, 10], skin, 16, 16, tex),
-    { ...entityBox([12, 4, 6], [12 + aw, 16, 10], skin, 40, 16, tex), rotation: rot([14, 15, 8], -pose) },
-    {
-      ...entityBox([4 - aw, 4, 6], [4, 16, 10], skin, legacy ? 40 : 32, legacy ? 16 : 48, tex),
-      rotation: rot([2, 15, 8], pose),
-    },
-    { ...entityBox([8, -8, 6], [12, 4, 10], skin, 0, 16, tex), rotation: rot([10, 4, 8], pose) },
-    {
-      ...entityBox([4, -8, 6], [8, 4, 10], skin, legacy ? 0 : 16, legacy ? 16 : 48, tex),
-      rotation: rot([6, 4, 8], -pose),
-    },
-  ];
-  if (!legacy) {
-    const o = 0.25;
-    parts.push(
-      entityBox([4 - 0.5, 16 - 0.5, 4 - 0.5], [12 + 0.5, 24 + 0.5, 12 + 0.5], skin, 32, 0, tex, [8, 8, 8]),
-      entityBox([4 - o, 4 - o, 6 - o], [12 + o, 16 + o, 10 + o], skin, 16, 32, tex, [8, 12, 4]),
-      {
-        ...entityBox([12 - o, 4 - o, 6 - o], [12 + aw + o, 16 + o, 10 + o], skin, 40, 32, tex, [aw, 12, 4]),
-        rotation: rot([14, 15, 8], -pose),
-      },
-      {
-        ...entityBox([4 - aw - o, 4 - o, 6 - o], [4 + o, 16 + o, 10 + o], skin, 48, 48, tex, [aw, 12, 4]),
-        rotation: rot([2, 15, 8], pose),
-      },
-      {
-        ...entityBox([8 - o, -8 - o, 6 - o], [12 + o, 4 + o, 10 + o], skin, 0, 32, tex, [4, 12, 4]),
-        rotation: rot([10, 4, 8], pose),
-      },
-      {
-        ...entityBox([4 - o, -8 - o, 6 - o], [8 + o, 4 + o, 10 + o], skin, 0, 48, tex, [4, 12, 4]),
-        rotation: rot([6, 4, 8], -pose),
-      },
-    );
-  } else {
-    parts.push(entityBox([4 - 0.5, 16 - 0.5, 4 - 0.5], [12 + 0.5, 24 + 0.5, 12 + 0.5], skin, 32, 0, tex, [8, 8, 8]));
-  }
-  // the head box UVs assume a 64-wide texture; legacy 64×32 skins use v up to 32 → same coords
-  return parts;
-}
-
-/** Interactive 3D player model; drag to rotate. */
+/** Interactive 3D player model with its armor and held items; drag to rotate. */
 export function PlayerModel({
   uuid,
   name,
   texture,
   size = 280,
+  equipment,
+  mainHand,
 }: {
   uuid: string;
   name?: string | null;
   texture?: string | null;
   size?: number;
+  equipment?: Equipment | null;
+  mainHand?: ItemView | null;
 }) {
+  const server = useServerStore((s) => s.server.uuid);
   const skin = useSkin(uuid, name, texture);
+  const [worn, setWorn] = useState<Worn | null>(null);
+  const wornKey = [equipment?.head, equipment?.chest, equipment?.legs, equipment?.feet, equipment?.offhand, mainHand]
+    .map((i) => i?.raw ?? '')
+    .join('\n');
   const ref = useRef<HTMLCanvasElement>(null);
   const [yaw, setYaw] = useState(212);
   const [pitch, setPitch] = useState(18);
@@ -179,16 +132,33 @@ export function PlayerModel({
   }, []);
 
   useEffect(() => {
+    if (!equipment && !mainHand) {
+      setWorn(null);
+      return;
+    }
+    let alive = true;
+    loadWorn(server, equipment ?? null, mainHand ?? null)
+      .then((w) => alive && setWorn(w))
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [server, wornKey]);
+
+  const slim = useMemo(() => (skin ? isSlim(skin) : false), [skin]);
+
+  useEffect(() => {
     if (!skin || !ref.current) return;
     const legacy = skin.naturalHeight * 2 === skin.naturalWidth;
-    const elements = playerElements(skin.src, legacy, isSlim(skin), pose);
-    const textures = new Map([[skin.src, skin]]);
+    const body = playerElements(skin.src, legacy, slim, pose);
+    const extra = worn ? wornElements(worn, pose, slim) : null;
+    const textures = new Map([[skin.src, skin], ...(worn?.textures ?? [])]);
     const canvas = renderBlock(
       {
-        elements: legacy && !hasHat(skin) ? elements.filter((e) => !isHat(e)) : elements,
-        gui: { rotation: [pitch, yaw, 0], translation: [0, 0, 0], scale: [0.46, 0.46, 0.46] },
+        elements: [...(legacy && !hasHat(skin) ? body.filter((e) => !isHat(e)) : body), ...(extra?.elements ?? [])],
+        gui: { rotation: [pitch, yaw, 0], translation: [0, 0, 0], scale: [0.43, 0.43, 0.43] },
         textures,
-        tint: () => null,
+        tint: extra?.tint ?? (() => null),
       },
       size * (window.devicePixelRatio > 1 ? 2 : 1),
     );
@@ -199,7 +169,7 @@ export function PlayerModel({
     ctx.imageSmoothingEnabled = false;
     ctx.clearRect(0, 0, target.width, target.height);
     ctx.drawImage(canvas, 0, 0);
-  }, [skin, yaw, pitch, pose, size]);
+  }, [skin, slim, worn, yaw, pitch, pose, size]);
 
   return (
     <canvas
@@ -212,7 +182,7 @@ export function PlayerModel({
       }}
       onPointerMove={(e) => {
         if (!drag.current) return;
-        setYaw(drag.current.yaw - (e.clientX - drag.current.x) * 0.8);
+        setYaw(drag.current.yaw + (e.clientX - drag.current.x) * 0.8);
         setPitch(Math.max(-60, Math.min(60, drag.current.pitch + (e.clientY - drag.current.y) * 0.5)));
       }}
       onPointerUp={() => {

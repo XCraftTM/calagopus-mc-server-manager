@@ -3,6 +3,24 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+
+- The inventory's 3D player model shows worn armor (dyed leather included), the held item, the off-hand item and
+  blocks or skulls worn on the head.
+- Advancements screen in the game's style: tabs, connecting paths, drag to pan; a readable details dialog on
+  touch and narrow screens.
+- Pinch zoom on the world map.
+
+### Fixed
+
+- Shields, beds (before and after 26.3), chests and decorated pots (with sherd patterns) render like in the game.
+- Item counts are smaller and sit in the slot's bottom-right corner; models may overflow the slot like in game.
+- Block icons were mirrored (furnace fronts now face left).
+- World map tiles stretched vertically when zooming; advancement icons were stretched.
+- Inventory, HUD bars and XP bar scale down to fit phone screens.
+
 ## [0.1.0] - 2026-10-12
 
 ### Added

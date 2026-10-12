@@ -957,12 +957,25 @@ pub struct AdvancementDef {
     pub frame: String,
     pub hidden: bool,
     pub requirements: usize,
+    /// Tab background texture (asset path), only set on tab roots.
+    pub background: Option<String>,
 }
 
 #[derive(Serialize, Clone, Debug, utoipa::ToSchema)]
 pub struct Advancements {
     pub progress: Vec<AdvancementProgress>,
     pub definitions: Vec<AdvancementDef>,
+}
+
+/// `minecraft:gui/advancements/backgrounds/stone` (1.20.5+) or
+/// `minecraft:textures/gui/advancements/backgrounds/stone.png` (older) → asset path.
+fn background_path(id: &str) -> String {
+    let (ns, path) = id.split_once(':').unwrap_or(("minecraft", id));
+    if path.starts_with("textures/") {
+        format!("assets/{ns}/{path}")
+    } else {
+        format!("assets/{ns}/textures/{path}.png")
+    }
 }
 
 fn advancement_defs(stack: &crate::mc::assets::AssetStack) -> Vec<AdvancementDef> {
@@ -990,6 +1003,7 @@ fn advancement_defs(stack: &crate::mc::assets::AssetStack) -> Vec<AdvancementDef
                 frame: display["frame"].as_str().unwrap_or("task").to_string(),
                 hidden: display["hidden"].as_bool().unwrap_or(false),
                 requirements,
+                background: display["background"].as_str().map(background_path),
             });
         }
         if !out.is_empty() {

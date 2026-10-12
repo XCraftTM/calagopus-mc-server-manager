@@ -52,6 +52,12 @@ export default function WorldMap({
   const [cursor, setCursor] = useState<[number, number] | null>(null);
   const [pick, setPick] = useState<[number, number] | null>(null);
   const drag = useRef<{ sx: number; sy: number; x: number; z: number; moved: boolean } | null>(null);
+  // active pointers (mouse, pen, every finger) for panning and pinch zoom
+  const pointers = useRef(new Map<number, { x: number; y: number }>());
+  const pinch = useRef<{ dist: number; zoom: number; wx: number; wz: number } | null>(null);
+  const pinched = useRef(false);
+  const viewRef = useRef(view);
+  viewRef.current = view;
 
   useEffect(() => {
     const el = ref.current;
@@ -113,12 +119,46 @@ export default function WorldMap({
       className='mcm-map'
       style={{ height }}
       onPointerDown={(e) => {
-        (e.target as HTMLElement).setPointerCapture?.(e.pointerId);
-        drag.current = { sx: e.clientX, sy: e.clientY, x: view.x, z: view.z, moved: false };
+        e.currentTarget.setPointerCapture?.(e.pointerId);
+        const rect = e.currentTarget.getBoundingClientRect();
+        pointers.current.set(e.pointerId, { x: e.clientX - rect.left, y: e.clientY - rect.top });
+        const v = viewRef.current;
+        if (pointers.current.size === 1) {
+          pinched.current = false;
+          drag.current = { sx: e.clientX, sy: e.clientY, x: v.x, z: v.z, moved: false };
+        } else if (pointers.current.size === 2) {
+          // second finger: switch from panning to pinching around the midpoint
+          const [a, b] = [...pointers.current.values()];
+          const mx = (a.x + b.x) / 2,
+            my = (a.y + b.y) / 2;
+          pinch.current = {
+            dist: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)),
+            zoom: v.zoom,
+            wx: v.x + (mx - rect.width / 2) / v.zoom,
+            wz: v.z + (my - rect.height / 2) / v.zoom,
+          };
+          pinched.current = true;
+          drag.current = null;
+        }
       }}
       onPointerMove={(e) => {
-        const rect = ref.current!.getBoundingClientRect();
-        setCursor(toWorld(e.clientX - rect.left, e.clientY - rect.top));
+        const rect = e.currentTarget.getBoundingClientRect();
+        const px = e.clientX - rect.left,
+          py = e.clientY - rect.top;
+        if (e.pointerType === 'mouse') setCursor(toWorld(px, py));
+        if (pointers.current.has(e.pointerId)) pointers.current.set(e.pointerId, { x: px, y: py });
+
+        const p = pinch.current;
+        if (p && pointers.current.size >= 2) {
+          const [a, b] = [...pointers.current.values()];
+          const mx = (a.x + b.x) / 2,
+            my = (a.y + b.y) / 2;
+          const zoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, (p.zoom * Math.hypot(a.x - b.x, a.y - b.y)) / p.dist));
+          // keep the world point that started under the fingers under their midpoint
+          setView({ zoom, x: p.wx - (mx - rect.width / 2) / zoom, z: p.wz - (my - rect.height / 2) / zoom });
+          return;
+        }
+
         const d = drag.current;
         if (!d) return;
         const dx = e.clientX - d.sx,
@@ -127,14 +167,31 @@ export default function WorldMap({
         setView((v) => ({ ...v, x: d.x - dx / v.zoom, z: d.z - dy / v.zoom }));
       }}
       onPointerUp={(e) => {
+        pointers.current.delete(e.pointerId);
+        if (pointers.current.size === 1) {
+          // one finger left after a pinch: keep panning from where it is, without a jump
+          pinch.current = null;
+          const rect = e.currentTarget.getBoundingClientRect();
+          const [rest] = [...pointers.current.values()];
+          const v = viewRef.current;
+          drag.current = { sx: rest.x + rect.left, sy: rest.y + rect.top, x: v.x, z: v.z, moved: true };
+          return;
+        }
+        if (pointers.current.size > 1) return;
+        pinch.current = null;
         const d = drag.current;
         drag.current = null;
-        if (d && !d.moved && onPick) {
-          const rect = ref.current!.getBoundingClientRect();
+        if (d && !d.moved && !pinched.current && onPick) {
+          const rect = e.currentTarget.getBoundingClientRect();
           const [x, z] = toWorld(e.clientX - rect.left, e.clientY - rect.top);
           setPick([Math.floor(x), Math.floor(z)]);
           onPick(Math.floor(x) + 0.5, Math.floor(z) + 0.5);
         }
+      }}
+      onPointerCancel={(e) => {
+        pointers.current.delete(e.pointerId);
+        if (pointers.current.size < 2) pinch.current = null;
+        if (pointers.current.size === 0) drag.current = null;
       }}
       onPointerLeave={() => setCursor(null)}
     >

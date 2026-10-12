@@ -100,15 +100,6 @@ function corners(face: FaceName, f: V3, t: V3): [V3, V3, V3, V3] {
   }
 }
 
-const NORMALS: Record<FaceName, V3> = {
-  up: [0, 1, 0],
-  down: [0, -1, 0],
-  north: [0, 0, -1],
-  south: [0, 0, 1],
-  west: [-1, 0, 0],
-  east: [1, 0, 0],
-};
-
 const SHADE: Record<FaceName, number> = { up: 1, down: 0.5, north: 0.8, south: 0.8, west: 0.6, east: 0.6 };
 
 function elementRotate(v: V3, rot: BlockElement['rotation']): V3 {
@@ -126,21 +117,37 @@ function elementRotate(v: V3, rot: BlockElement['rotation']): V3 {
   return [p[0] + o[0], p[1] + o[1], p[2] + o[2]];
 }
 
+function applyMatrix(v: V3, m: number[] | undefined): V3 {
+  if (!m) return v;
+  return [
+    m[0] * v[0] + m[1] * v[1] + m[2] * v[2] + m[3],
+    m[4] * v[0] + m[5] * v[1] + m[6] * v[2] + m[7],
+    m[8] * v[0] + m[9] * v[1] + m[10] * v[2] + m[11],
+  ];
+}
+
+const det = (m: number[]) =>
+  m[0] * (m[5] * m[10] - m[6] * m[9]) - m[1] * (m[4] * m[10] - m[6] * m[8]) + m[2] * (m[4] * m[9] - m[5] * m[8]);
+
 /** Renders a block model as Minecraft draws it in inventories. */
-export function renderBlock(input: BlockRenderInput, size: number): HTMLCanvasElement {
+export function renderBlock(input: BlockRenderInput, size: number, units = 16): HTMLCanvasElement {
   const { canvas, ctx } = makeCanvas(size, size);
   const rot = input.gui?.rotation ?? [30, 225, 0];
   const scale = input.gui?.scale ?? [0.625, 0.625, 0.625];
   const trans = input.gui?.translation ?? [0, 0, 0];
-  const px = size / 16;
+  const px = size / units;
 
   const transform = (v: V3): V3 => {
     let p: V3 = [(v[0] - 8) * scale[0], (v[1] - 8) * scale[1], (v[2] - 8) * scale[2]];
-    p = rotZ(p, (rot[2] ?? 0) * DEG);
-    p = rotY(p, (rot[1] ?? 0) * DEG);
+    // the game's GUI looks at models with Y and Z rotations mirrored relative to this projection
+    // (a furnace shows its north-facing front on the left at [30, 225, 0])
+    p = rotZ(p, -(rot[2] ?? 0) * DEG);
+    p = rotY(p, -(rot[1] ?? 0) * DEG);
     p = rotX(p, (rot[0] ?? 0) * DEG);
-    return [p[0] + trans[0], p[1] + trans[1], p[2] + trans[2]];
+    return [p[0] - trans[0], p[1] + trans[1], p[2] + trans[2]];
   };
+  // a negative GUI scale mirrors the model
+  const mirrored = Math.sign(scale[0] * scale[1] * scale[2]) || 1;
   const toScreen = (v: V3) => ({ x: size / 2 + v[0] * px, y: size / 2 - v[1] * px, z: v[2] });
 
   type Quad = { pts: { x: number; y: number; z: number }[]; depth: number; draw: () => void };
@@ -151,14 +158,11 @@ export function renderBlock(input: BlockRenderInput, size: number): HTMLCanvasEl
       if (!face || !face.texture) continue;
       const img = input.textures.get(face.texture);
       if (!img) continue;
-      const model = corners(name, el.from, el.to).map((c) => elementRotate(c, el.rotation));
-      const world = model.map(transform);
-      // back-face culling with the rotated normal
-      const n = transform([NORMALS[name][0] + 8, NORMALS[name][1] + 8, NORMALS[name][2] + 8]);
-      const origin = transform([8, 8, 8]);
-      const nz = n[2] - origin[2];
-      if (nz <= 1e-4) continue;
-      const pts = world.map(toScreen);
+      const model = corners(name, el.from, el.to).map((c) => applyMatrix(elementRotate(c, el.rotation), el.matrix));
+      const pts = model.map(transform).map(toScreen);
+      // back-face culling: faces seen from outside wind clockwise on screen (mirroring flips that)
+      const area = (pts[1].x - pts[0].x) * (pts[2].y - pts[0].y) - (pts[1].y - pts[0].y) * (pts[2].x - pts[0].x);
+      if (area * (el.matrix && det(el.matrix) < 0 ? -mirrored : mirrored) <= 1e-6) continue;
 
       let uv = face.uv ?? defaultUv(name, el.from, el.to);
       const r = ((face.rotation ?? 0) / 90) & 3;

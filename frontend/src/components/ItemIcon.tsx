@@ -52,13 +52,13 @@ export default function ItemIcon({ item, size = 32, className }: Props) {
   return (
     <span className={`mcm-item-icon ${className ?? ''}`} style={{ width: size, height: size }}>
       {src ? (
-        <img src={src} alt='' draggable={false} width={size} height={size} />
+        <img className='mcm-item-img' src={src} alt='' draggable={false} />
       ) : failed ? (
         <span className='mcm-item-missing' title={item.id} />
       ) : null}
       {glint && (
         <span
-          className='mcm-glint'
+          className='mcm-glint mcm-item-img'
           style={{
             maskImage: `url(${src})`,
             WebkitMaskImage: `url(${src})`,

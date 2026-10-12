@@ -265,5 +265,6 @@ pub fn is_servable(path: &str) -> bool {
             || path.contains("/blockstates/")
             || path.contains("/lang/")
             || path.contains("/font/")
-            || path.contains("/atlases/"))
+            || path.contains("/atlases/")
+            || path.contains("/equipment/"))
 }

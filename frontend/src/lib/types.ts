@@ -391,6 +391,7 @@ export interface AdvancementDef {
   frame: 'task' | 'goal' | 'challenge' | string;
   hidden: boolean;
   requirements: number;
+  background: string | null;
 }
 
 export interface Advancements {
@@ -467,6 +468,8 @@ export interface BlockElement {
   rotation?: { origin: [number, number, number]; axis: 'x' | 'y' | 'z'; angle: number; rescale?: boolean };
   faces: Partial<Record<'north' | 'south' | 'east' | 'west' | 'up' | 'down', BlockFace>>;
   shade?: boolean;
+  /** Frontend only: affine placement (row-major 3×4) applied after `rotation`. */
+  matrix?: number[];
 }
 
 export interface ExtensionSettings {

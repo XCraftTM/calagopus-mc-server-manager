@@ -83,13 +83,14 @@ function measure(font: BitmapFont, s: Segment) {
 }
 
 /** Draws lines of segments onto a canvas at `scale` screen pixels per font pixel (one font pixel = cell/8). */
-function draw(font: BitmapFont, rows: Segment[][], scale: number, shadow: boolean, lineGap: number) {
+function draw(font: BitmapFont, rows: Segment[][], scale: number, shadow: boolean, lineGap: number, tight = false) {
   const unit = font.cell / 8;
-  const lineH = 10;
+  // tight: just the glyphs (8 px + 1 px shadow), e.g. for stack counts
+  const lineH = tight ? 9 : 10;
   const widths = rows.map((r) => r.reduce((a, s) => a + measure(font, s), 0));
   const w = Math.max(1, ...widths);
   const h = rows.length * lineH + (rows.length > 1 ? lineGap : 0);
-  const { canvas, ctx } = makeCanvas((w + 3) * scale, (h + 1) * scale);
+  const { canvas, ctx } = makeCanvas((w + (tight ? 0 : 3)) * scale, (h + (tight ? 0 : 1)) * scale);
   rows.forEach((row, ri) => {
     let x = 0;
     const y = ri * lineH + (ri > 0 ? lineGap : 0);
@@ -144,6 +145,8 @@ interface Props {
   className?: string;
   /** extra gap below the first line (tooltips) */
   firstLineGap?: number;
+  /** no line spacing or padding around the text */
+  tight?: boolean;
 }
 
 /** Renders Minecraft text with the game's font; falls back to styled HTML until the font has loaded. */
@@ -155,6 +158,7 @@ export default function McText({
   shadow = true,
   className,
   firstLineGap = 0,
+  tight = false,
 }: Props) {
   const server = useServerStore((s) => s.server.uuid);
   const lang = useGameLang();
@@ -181,12 +185,12 @@ export default function McText({
 
   useEffect(() => {
     if (!font || !ref.current) return;
-    const canvas = draw(font, rows, scale, shadow, firstLineGap);
+    const canvas = draw(font, rows, scale, shadow, firstLineGap, tight);
     canvas.style.imageRendering = 'pixelated';
     canvas.style.display = 'block';
     canvas.setAttribute('aria-hidden', 'true');
     ref.current.replaceChildren(canvas);
-  }, [font, rows, scale, shadow, firstLineGap, tick]);
+  }, [font, rows, scale, shadow, firstLineGap, tight, tick]);
 
   const label = segs.map((s) => s.text).join('');
   if (!font) {

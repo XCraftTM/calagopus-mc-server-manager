@@ -262,7 +262,14 @@ export default function InventoryTab({ detail }: { detail: PlayerDetail }) {
               selected={view.selected_slot}
               editable={editable}
               center={
-                <PlayerModel uuid={view.uuid} name={detail.summary.name} texture={detail.summary.skin} size={150} />
+                <PlayerModel
+                  uuid={view.uuid}
+                  name={detail.summary.name}
+                  texture={detail.summary.skin}
+                  size={150}
+                  equipment={view.equipment}
+                  mainHand={view.inventory.find((i) => i.slot === view.selected_slot) ?? null}
+                />
               }
               {...handlers('player')}
             />

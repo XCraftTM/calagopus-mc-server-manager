@@ -68,11 +68,14 @@ fn tint_from(v: &Value) -> Option<TintSource> {
     Some(TintSource { kind, color: color & 0xffffff })
 }
 
+#[derive(Default)]
 struct Picked {
     model: Option<String>,
     tints: Vec<Option<TintSource>>,
     special: Option<(String, Option<String>)>,
     base: Option<String>,
+    /// `composite` models: every part with its translation (in blocks)
+    parts: Vec<(Picked, [f64; 3])>,
 }
 
 fn pick(v: &Value, ctx: &Context, depth: usize) -> Option<Picked> {
@@ -88,8 +91,7 @@ fn pick(v: &Value, ctx: &Context, depth: usize) -> Option<Picked> {
                 .and_then(Value::as_array)
                 .map(|a| a.iter().map(tint_from).collect())
                 .unwrap_or_default(),
-            special: None,
-            base: None,
+            ..Default::default()
         }),
         "special" => {
             let m = v.get("model")?;
@@ -99,10 +101,9 @@ fn pick(v: &Value, ctx: &Context, depth: usize) -> Option<Picked> {
                 m.get("kind").and_then(Value::as_str).map(str::to_string)
             });
             Some(Picked {
-                model: None,
-                tints: Vec::new(),
                 special: Some((kind, texture)),
                 base: v.get("base").and_then(Value::as_str).map(str::to_string),
+                ..Default::default()
             })
         }
         "select" => {
@@ -151,10 +152,23 @@ fn pick(v: &Value, ctx: &Context, depth: usize) -> Option<Picked> {
             let first = v.get("entries").and_then(Value::as_array).and_then(|e| e.first()).and_then(|e| e.get("model"));
             first.or_else(|| v.get("fallback")).and_then(|m| pick(m, ctx, depth + 1))
         }
-        "composite" => v
-            .get("models")
-            .and_then(Value::as_array)
-            .and_then(|m| m.iter().find_map(|m| pick(m, ctx, depth + 1))),
+        "composite" => {
+            let mut parts: Vec<(Picked, [f64; 3])> = v
+                .get("models")
+                .and_then(Value::as_array)?
+                .iter()
+                .filter_map(|m| {
+                    let t = m.pointer("/transformation/translation").and_then(Value::as_array);
+                    let at = |i: usize| t.and_then(|t| t.get(i)).and_then(Value::as_f64).unwrap_or(0.0);
+                    Some((pick(m, ctx, depth + 1)?, [at(0), at(1), at(2)]))
+                })
+                .collect();
+            match parts.len() {
+                0 => None,
+                1 if parts[0].1 == [0.0; 3] => Some(parts.remove(0).0),
+                _ => Some(Picked { parts, ..Default::default() }),
+            }
+        }
         "bundle/selected_item" | "empty" => None,
         _ => v.get("model").and_then(|m| if m.is_object() { pick(m, ctx, depth + 1) } else { None }),
     }
@@ -242,7 +256,21 @@ fn legacy_tints(id: &str) -> Vec<Option<TintSource>> {
     }
 }
 
-fn special_texture(kind: &str, texture: Option<&str>, id: &str) -> Option<String> {
+fn special_texture(assets: &AssetStack, kind: &str, texture: Option<&str>, id: &str) -> Option<String> {
+    if kind == "shield" {
+        // moved into entity/shield/ in 26.x
+        return [
+            "assets/minecraft/textures/entity/shield/shield_base_nopattern.png",
+            "assets/minecraft/textures/entity/shield_base_nopattern.png",
+        ]
+        .into_iter()
+        .find(|p| assets.read(p).is_some())
+        .map(str::to_string);
+    }
+    special_texture_path(kind, texture, id)
+}
+
+fn special_texture_path(kind: &str, texture: Option<&str>, id: &str) -> Option<String> {
     let name = id.trim_start_matches("minecraft:");
     Some(match kind {
         "shulker_box" => {
@@ -250,11 +278,20 @@ fn special_texture(kind: &str, texture: Option<&str>, id: &str) -> Option<String
             let (ns, p) = t.split_once(':').unwrap_or(("minecraft", t));
             format!("assets/{ns}/textures/entity/shulker/{p}.png")
         }
+        "bed" => {
+            // pre-26.3 beds: texture "minecraft:white" → entity/bed/white.png; derive the colour from the id otherwise
+            let colour = texture
+                .map(|t| t.split_once(':').map(|(_, p)| p).unwrap_or(t).to_string())
+                .unwrap_or_else(|| name.trim_end_matches("_bed").to_string());
+            format!("assets/minecraft/textures/entity/bed/{colour}.png")
+        }
         "chest" => {
             let t = texture.unwrap_or("minecraft:normal");
             let (ns, p) = t.split_once(':').unwrap_or(("minecraft", t));
             format!("assets/{ns}/textures/entity/chest/{p}.png")
         }
+        // patterns come from the item's pot_decorations (resolved by the frontend)
+        "decorated_pot" => "assets/minecraft/textures/entity/decorated_pot/decorated_pot_base.png".into(),
         "head" | "player_head" => match name {
             "skeleton_skull" => "assets/minecraft/textures/entity/skeleton/skeleton.png".into(),
             "wither_skeleton_skull" => "assets/minecraft/textures/entity/skeleton/wither_skeleton.png".into(),
@@ -268,6 +305,66 @@ fn special_texture(kind: &str, texture: Option<&str>, id: &str) -> Option<String
     })
 }
 
+fn shift(e: &mut Value, by: [f64; 3]) {
+    for key in ["from", "to"] {
+        if let Some(a) = e.get_mut(key).and_then(Value::as_array_mut) {
+            for (i, v) in a.iter_mut().enumerate().take(3) {
+                *v = Value::from(v.as_f64().unwrap_or(0.0) + by[i] * 16.0);
+            }
+        }
+    }
+    if let Some(a) = e.pointer_mut("/rotation/origin").and_then(Value::as_array_mut) {
+        for (i, v) in a.iter_mut().enumerate().take(3) {
+            *v = Value::from(v.as_f64().unwrap_or(0.0) + by[i] * 16.0);
+        }
+    }
+}
+
+fn from_picked(assets: &AssetStack, p: Picked, id: &str) -> ResolvedModel {
+    if !p.parts.is_empty() {
+        // composite (e.g. 26.3 beds: head + foot one block further): merge block parts
+        let mut merged: Option<ResolvedModel> = None;
+        for (part, by) in p.parts {
+            let mut r = from_picked(assets, part, id);
+            if r.kind != "block" {
+                if merged.is_none() {
+                    merged = Some(r);
+                }
+                continue;
+            }
+            for e in r.elements.iter_mut() {
+                shift(e, by);
+            }
+            match merged.as_mut() {
+                Some(m) if m.kind == "block" => {
+                    m.elements.extend(r.elements);
+                    if m.tints.is_empty() {
+                        m.tints = r.tints;
+                    }
+                }
+                Some(_) => {}
+                None => merged = Some(r),
+            }
+        }
+        return merged.unwrap_or(ResolvedModel { kind: "missing".into(), ..Default::default() });
+    }
+    match p {
+        Picked { special: Some((kind, texture)), base, .. } => {
+            let mut r = base.map(|b| resolve_model(assets, &b)).unwrap_or_default();
+            r.special_texture = special_texture(assets, &kind, texture.as_deref(), id);
+            r.special = Some(kind);
+            r.kind = "special".into();
+            r
+        }
+        Picked { model: Some(model), tints, .. } => {
+            let mut r = resolve_model(assets, &model);
+            r.tints = tints;
+            r
+        }
+        _ => ResolvedModel { kind: "missing".into(), ..Default::default() },
+    }
+}
+
 pub fn resolve(assets: &AssetStack, id: &str, ctx: &Context) -> ResolvedModel {
     let id = ns_id(id);
     let (ns, path) = id.split_once(':').unwrap_or(("minecraft", &id));
@@ -275,19 +372,8 @@ pub fn resolve(assets: &AssetStack, id: &str, ctx: &Context) -> ResolvedModel {
 
     let mut resolved = if let Some(def) = item_def {
         match def.get("model").and_then(|m| pick(m, ctx, 0)) {
-            Some(Picked { special: Some((kind, texture)), base, .. }) => {
-                let mut r = base.map(|b| resolve_model(assets, &b)).unwrap_or_default();
-                r.special_texture = special_texture(&kind, texture.as_deref(), &id);
-                r.special = Some(kind);
-                r.kind = "special".into();
-                r
-            }
-            Some(Picked { model: Some(model), tints, .. }) => {
-                let mut r = resolve_model(assets, &model);
-                r.tints = tints;
-                r
-            }
-            _ => ResolvedModel { kind: "missing".into(), ..Default::default() },
+            Some(p) => from_picked(assets, p, &id),
+            None => ResolvedModel { kind: "missing".into(), ..Default::default() },
         }
     } else {
         let mut model = format!("{ns}:item/{path}");
@@ -302,10 +388,16 @@ pub fn resolve(assets: &AssetStack, id: &str, ctx: &Context) -> ResolvedModel {
         let mut r = resolve_model(assets, &model);
         r.tints = legacy_tints(&id);
         if r.kind == "special" || r.kind == "missing" {
-            let kind = if path.ends_with("shulker_box") {
+            let kind = if path.ends_with("_bed") {
+                Some("bed")
+            } else if path == "shield" {
+                Some("shield")
+            } else if path.ends_with("shulker_box") {
                 Some("shulker_box")
             } else if matches!(path, "chest" | "trapped_chest" | "ender_chest") {
                 Some("chest")
+            } else if path == "decorated_pot" {
+                Some("decorated_pot")
             } else if path.ends_with("_head") || path.ends_with("_skull") {
                 Some("head")
             } else {
@@ -318,7 +410,7 @@ pub fn resolve(assets: &AssetStack, id: &str, ctx: &Context) -> ResolvedModel {
                     "ender_chest" => Some("minecraft:ender".into()),
                     _ => None,
                 };
-                r.special_texture = special_texture(kind, texture.as_deref(), &id);
+                r.special_texture = special_texture(assets, kind, texture.as_deref(), &id);
                 r.special = Some(kind.into());
                 r.kind = "special".into();
             }
