@@ -10,7 +10,9 @@ pub mod curseforge;
 pub mod hangar;
 pub mod http;
 pub mod jar;
+pub mod mod_assets;
 pub mod modrinth;
+pub mod registry;
 pub mod settings;
 pub mod spigot;
 

@@ -9,6 +9,7 @@ import type {
   ContentSearchParams,
   ContentStore,
   ContentTarget,
+  EnchantmentDef,
   ExtensionSettings,
   HistoryEvent,
   InstalledContent,
@@ -112,6 +113,15 @@ export const api = {
   models: async (server: string, items: { id: string; trim?: string | null }[]) =>
     (await axiosInstance.post<{ models: Record<string, ResolvedModel> }>(`${base(server)}/assets/models`, { items }))
       .data.models,
+  lang: async (server: string) =>
+    (
+      await axiosInstance.get<Record<string, string>>(`${base(server)}/assets/lang`, {
+        params: assetVersion ? { v: assetVersion } : {},
+      })
+    ).data,
+  enchantments: async (server: string) =>
+    (await axiosInstance.get<{ enchantments: EnchantmentDef[] }>(`${base(server)}/registry/enchantments`)).data
+      .enchantments,
   itemIds: async (server: string) =>
     (await axiosInstance.get<{ items: string[] }>(`${base(server)}/assets/items`)).data.items,
   surface: async (server: string, dimension: string, x: number, z: number) =>

@@ -1,7 +1,8 @@
 import { useQuery } from '@tanstack/react-query';
-import { useCallback } from 'react';
+import { useCallback, useMemo } from 'react';
 import { useServerStore } from '@/stores/server.ts';
 import { api, getAssetVersion, qk } from './api.ts';
+import { flatten } from './text.ts';
 import type { ResolvedModel } from './types.ts';
 
 export type Lang = Record<string, string>;
@@ -9,15 +10,41 @@ export type Lang = Record<string, string>;
 /** The game's own English strings (item, block, enchantment, effect, advancement names). */
 export function useGameLang() {
   const server = useServerStore((s) => s.server.uuid);
+  const { data: custom } = useQuery({
+    queryKey: qk(server, 'enchantments'),
+    queryFn: () => api.enchantments(server),
+    staleTime: 300_000,
+    retry: 1,
+    refetchOnWindowFocus: false,
+  });
   const { data } = useQuery({
     queryKey: qk(server, 'lang', getAssetVersion()),
-    queryFn: () => api.json<Lang>(server, 'assets/minecraft/lang/en_us.json'),
+    // the game's strings merged with every mod's and texture pack's
+    queryFn: () => api.lang(server),
     staleTime: Infinity,
     gcTime: Infinity,
     retry: 1,
     refetchOnWindowFocus: false,
   });
-  return data ?? null;
+  // enchantments of datapacks, plugins and mods under the keys the game would use
+  return useMemo(() => {
+    if (!data) return null;
+    if (!custom?.length) return data;
+    const merged: Lang = { ...data };
+    for (const e of custom) {
+      const [ns, path] = e.id.split(':', 2);
+      const key = `enchantment.${ns}.${path}`;
+      if (merged[key]) continue;
+      const name = e.name
+        ? flatten(e.name, data)
+            .map((x) => x.text)
+            .join('')
+            .trim()
+        : '';
+      merged[key] = name || titleCase(path);
+    }
+    return merged;
+  }, [data, custom]);
 }
 
 const titleCase = (s: string) =>

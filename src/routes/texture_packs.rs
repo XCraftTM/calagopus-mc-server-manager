@@ -241,7 +241,7 @@ async fn user_preview(state: GetState, permissions: GetPermissionManager, user: 
     let version = manager.preview_version().await.map_err(bad)?;
     let layers = tp::layers(&state, &settings, user.uuid).await.map_err(bad)?;
     let sources = tp::sources(&state, &settings, &layers).await;
-    let stack = manager.stack(&version, None, 0, sources).await.map_err(bad)?;
+    let stack = manager.stack(&version, None, 0, sources, Vec::new()).await.map_err(bad)?;
     let path = q.path.clone();
     match tokio::task::spawn_blocking(move || stack.read(&path)).await.map_err(bad)? {
         Some(b) => ApiResponse::new(axum::body::Body::from(b))

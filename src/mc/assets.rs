@@ -86,6 +86,43 @@ impl AssetStack {
         serde_json::from_slice(&self.read(path)?).ok()
     }
 
+    /// Asset namespaces present in any source (`minecraft`, mod ids, …).
+    pub fn namespaces(&self) -> Vec<String> {
+        let mut out = std::collections::BTreeSet::new();
+        for (src, prefix) in self.sources.iter().zip(&self.prefixes) {
+            let base = format!("{prefix}assets/");
+            for n in &src.names {
+                if let Some(rest) = n.strip_prefix(&base)
+                    && let Some((ns, _)) = rest.split_once('/')
+                    && !ns.is_empty()
+                {
+                    out.insert(ns.to_string());
+                }
+            }
+        }
+        out.into_iter().collect()
+    }
+
+    /// Every `assets/<ns>/lang/en_us.json` merged; higher sources win.
+    pub fn lang(&self) -> serde_json::Map<String, serde_json::Value> {
+        let mut out = serde_json::Map::new();
+        for (src, prefix) in self.sources.iter().zip(&self.prefixes).rev() {
+            let base = format!("{prefix}assets/");
+            for n in &src.names {
+                let Some(rest) = n.strip_prefix(&base) else { continue };
+                if !rest.ends_with("/lang/en_us.json") || rest.matches('/').count() != 2 {
+                    continue;
+                }
+                if let Some(bytes) = src.read(n)
+                    && let Ok(serde_json::Value::Object(map)) = serde_json::from_slice::<serde_json::Value>(&bytes)
+                {
+                    out.extend(map);
+                }
+            }
+        }
+        out
+    }
+
     /// Entry names below `dir` across all sources (deduplicated, without the source prefix).
     pub fn list(&self, dir: &str) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
@@ -282,6 +319,7 @@ impl AssetManager {
         pack: Option<(&str, Option<&str>)>,
         max_pack_mb: u64,
         layers: Vec<Arc<ZipSource>>,
+        mods: Vec<Arc<ZipSource>>,
     ) -> anyhow::Result<AssetStack> {
         let vanilla = self.client_jar(version).await?;
         let mut sources = Vec::new();
@@ -298,6 +336,11 @@ impl AssetManager {
         for layer in layers {
             prefixes.push(layer.pack_prefix());
             sources.push(layer);
+        }
+        // mods' own assets, below every resource pack (jars keep `assets/` at the root)
+        for m in mods {
+            prefixes.push(String::new());
+            sources.push(m);
         }
         sources.push(vanilla);
         prefixes.push(String::new());

@@ -396,6 +396,28 @@ async fn item_models(state: GetState, permissions: GetPermissionManager, server:
     json(json!({ "models": models }))
 }
 
+/// The game's English strings with every mod's and pack's own (item, block, enchantment names).
+async fn lang(state: GetState, permissions: GetPermissionManager, server: GetServer, user: GetUser) -> ApiResponseResult {
+    if [P_READ, P_MAP].iter().all(|p| permissions.has_server_permission(p).is_err()) {
+        permissions.has_server_permission(P_READ)?;
+    }
+    let ctx = ctx(&state, server).await?;
+    let stack = ctx.assets_for(user.uuid).await.map_err(|e| bad(format!("{e:#}")))?;
+    let map = tokio::task::spawn_blocking(move || stack.lang()).await.map_err(bad)?;
+    let body = serde_json::to_vec(&map).map_err(bad)?;
+    ApiResponse::new(axum::body::Body::from(body))
+        .with_header("Content-Type", "application/json")
+        .with_header("Cache-Control", "private, max-age=300")
+        .ok()
+}
+
+/// Enchantments of datapacks, plugins and mods (vanilla ones come from the game's strings).
+async fn enchantments(state: GetState, permissions: GetPermissionManager, server: GetServer) -> ApiResponseResult {
+    permissions.has_server_permission(P_READ)?;
+    let ctx = ctx(&state, server).await?;
+    json(json!({ "enchantments": content::registry::enchantments(&ctx).await }))
+}
+
 async fn item_ids(state: GetState, permissions: GetPermissionManager, server: GetServer, user: GetUser) -> ApiResponseResult {
     permissions.has_server_permission(P_READ)?;
     let ctx = ctx(&state, server).await?;
@@ -851,6 +873,8 @@ pub fn router(state: &State) -> OpenApiRouter<State> {
         .route("/assets/file", get(asset))
         .route("/assets/models", post(item_models))
         .route("/assets/items", get(item_ids))
+        .route("/assets/lang", get(lang))
+        .route("/registry/enchantments", get(enchantments))
         .route("/map/surface", get(map_surface))
         .route("/map/pregenerate", get(pregen_status).post(pregen_start))
         .route("/chat", get(chat_history).post(chat_send))

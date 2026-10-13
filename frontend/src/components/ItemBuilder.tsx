@@ -92,6 +92,19 @@ function langList(lang: Record<string, string> | null, prefix: string) {
   );
 }
 
+/** Entries of every namespace (`enchantment.<ns>.<name>`): vanilla, datapacks, plugins and mods. */
+function langListAll(lang: Record<string, string> | null, kind: string) {
+  if (!lang) return [];
+  const re = new RegExp(`^${kind}\\.([a-z0-9_-]+)\\.([a-z0-9_/-]+)$`);
+  const out: { value: string; label: string }[] = [];
+  for (const k of Object.keys(lang)) {
+    const m = re.exec(k);
+    if (!m) continue;
+    out.push({ value: `${m[1]}:${m[2]}`, label: m[1] === 'minecraft' ? lang[k] : `${lang[k]} (${m[1]})` });
+  }
+  return out.sort((a, b) => a.label.localeCompare(b.label));
+}
+
 interface Props {
   opened: boolean;
   initial: ItemView | null;
@@ -142,7 +155,7 @@ export default function ItemBuilder({ opened, initial, onClose, onSave }: Props)
       .map((o) => ({ value: o.id, label: `${o.label} (${idPath(o.id)})` }));
   }, [ids, query, lang]);
 
-  const enchantOptions = useMemo(() => langList(lang, 'enchantment.minecraft.'), [lang]);
+  const enchantOptions = useMemo(() => langListAll(lang, 'enchantment'), [lang]);
   const effectOptions = useMemo(() => langList(lang, 'effect.minecraft.'), [lang]);
   const potionOptions = useMemo(
     () =>

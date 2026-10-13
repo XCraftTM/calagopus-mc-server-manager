@@ -102,6 +102,12 @@ export type IconInput = Pick<ItemView, 'id' | 'dyed_color' | 'potion' | 'trim' |
 
 const POT_SIDE = 'assets/minecraft/textures/entity/decorated_pot/decorated_pot_side.png';
 
+/** The model an item shows: its `item_model` component (custom items of plugins and packs) or its id. */
+export function modelId(item: IconInput): string {
+  const m = /^"?([a-z0-9_.-]+:[a-z0-9_./-]+)"?$/.exec((item.extra?.['minecraft:item_model'] ?? '').trim());
+  return m ? m[1] : item.id;
+}
+
 /** Side textures of a decorated pot (back, left, right, front) from its sherds. */
 export function potSides(item: IconInput): string[] {
   const component = item.extra?.['minecraft:pot_decorations'];
@@ -126,7 +132,7 @@ export function clearIconCache() {
 export function iconKey(server: string, item: IconInput, size: number) {
   return [
     server,
-    item.id,
+    modelId(item),
     size,
     item.dyed_color ?? '',
     item.potion ? potionColor(item) : '',
@@ -245,7 +251,7 @@ export interface ItemGeometry {
 
 /** An item as 3D elements in model space (0..16), e.g. to place it in a player's hand. Flat items become planes. */
 export async function itemGeometry(server: string, item: IconInput): Promise<ItemGeometry | null> {
-  const model = await getModel(server, item.id, item.trim?.material ?? null);
+  const model = await getModel(server, modelId(item), item.trim?.material ?? null);
   if (!model) return null;
   if (model.kind === 'special') {
     const special = specialElements(model, item, server);
@@ -363,7 +369,7 @@ export const ICON_UNITS = 20;
 async function render(server: string, item: IconInput, slot: number): Promise<string | null> {
   const size = Math.round((slot * ICON_UNITS) / 16);
   const inset = (size - slot) / 2;
-  let model = await getModel(server, item.id, item.trim?.material ?? null);
+  let model = await getModel(server, modelId(item), item.trim?.material ?? null);
   if (!model) return null;
 
   if (model.kind === 'special') {

@@ -759,3 +759,11 @@ export interface ContentSearchParams {
   tested?: boolean;
   premium?: boolean;
 }
+
+export interface EnchantmentDef {
+  id: string;
+  /** the definition's description (text component) */
+  name: TextComponent | null;
+  max_level: number | null;
+  source: 'plugin' | 'datapack' | 'mod';
+}

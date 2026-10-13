@@ -54,6 +54,7 @@ final class BukkitHandler implements BridgeServer.Handler {
             case "world.surface" -> surface(req);
             case "world.pregenerate" -> pregenerate(req);
             case "world.pregenerate.status" -> pregenStatus();
+            case "registry.enchantments" -> Sync.global(plugin, this::enchantments);
             default -> throw new IllegalArgumentException("unknown request type " + type);
         };
     }
@@ -586,6 +587,30 @@ final class BukkitHandler implements BridgeServer.Handler {
         plugin.getLogger().info("[Panel] <" + name + "> " + message);
         plugin.chat.add("panel", null, name, message, req.has("component") && req.get("component").isJsonObject() ? req.get("component") : null);
         return new JsonObject();
+    }
+
+    // ---------------------------------------------------------------- registries
+
+    /** Every enchantment the server knows (vanilla, datapacks and plugins), with its name where the API has it. */
+    private JsonElement enchantments() {
+        JsonArray out = new JsonArray();
+        for (org.bukkit.enchantments.Enchantment e : org.bukkit.Registry.ENCHANTMENT) {
+            JsonObject o = new JsonObject();
+            o.addProperty("id", e.getKey().toString());
+            o.addProperty("max_level", e.getMaxLevel());
+            try {
+                // Paper 1.21+: the name from the enchantment's definition
+                Object description = e.getClass().getMethod("description").invoke(e);
+                String json = net.kyori.adventure.text.serializer.gson.GsonComponentSerializer.gson()
+                        .serialize((net.kyori.adventure.text.Component) description);
+                o.add("name", com.google.gson.JsonParser.parseString(json));
+            } catch (Throwable ignored) {
+            }
+            out.add(o);
+        }
+        JsonObject r = new JsonObject();
+        r.add("enchantments", out);
+        return r;
     }
 
     // ---------------------------------------------------------------- world

@@ -277,7 +277,8 @@ impl Ctx {
         let pack_url = info.properties.get("resource-pack").filter(|u| !u.trim().is_empty()).cloned();
         let pack_sha = info.properties.get("resource-pack-sha1").filter(|u| !u.trim().is_empty()).cloned();
         let pack = if self.settings.resource_packs { pack_url.as_deref().map(|u| (u, pack_sha.as_deref())) } else { None };
-        self.assets_manager().stack(&version, pack, self.settings.max_resource_pack_mb as u64, layers).await
+        let mods = crate::content::mod_assets::sources(self).await;
+        self.assets_manager().stack(&version, pack, self.settings.max_resource_pack_mb as u64, layers, mods).await
     }
 
     /// Runs console commands (vanilla fallback when no plugin is installed). On Bukkit-based
@@ -318,60 +319,7 @@ impl Ctx {
     /// Reads a file through Wings' download endpoint with a short-lived token (like the panel's own
     /// downloads). The contents endpoint refuses archives, so jars and zips are read this way.
     pub async fn download(&self, path: &str, max: u64) -> anyhow::Result<Option<Vec<u8>>> {
-        use futures_util::StreamExt;
-        #[derive(serde::Serialize)]
-        struct FileDownloadJwt<'a> {
-            #[serde(flatten)]
-            base: shared::jwt::BasePayload,
-            file_path: String,
-            ignored_files: &'a [compact_str::CompactString],
-            server_uuid: uuid::Uuid,
-            unique_id: uuid::Uuid,
-        }
-        let node = self.server.node.fetch_cached(&self.state.database).await?;
-        let now = chrono::Utc::now().timestamp();
-        let token = node
-            .create_jwt(
-                &self.state.database,
-                &self.state.jwt,
-                &FileDownloadJwt {
-                    base: shared::jwt::BasePayload {
-                        scope: "file-download".into(),
-                        issuer: "panel".into(),
-                        subject: None,
-                        audience: Vec::new(),
-                        expiration_time: Some(now + 300),
-                        not_before: None,
-                        issued_at: Some(now),
-                        jwt_id: uuid::Uuid::new_v4().to_string().into(),
-                    },
-                    file_path: format!("/{}", path.trim_start_matches('/')),
-                    ignored_files: &[],
-                    server_uuid: self.server.uuid,
-                    unique_id: uuid::Uuid::new_v4(),
-                },
-            )
-            .await?;
-        let mut url = node.url("/download/file");
-        url.set_query(Some(&format!("token={}&archive_format=tar", urlencoding::encode(&token))));
-        let resp = self.state.client.get(url).timeout(Duration::from_secs(120)).send().await?;
-        if resp.status() == reqwest::StatusCode::NOT_FOUND {
-            return Ok(None);
-        }
-        let resp = resp.error_for_status()?;
-        if resp.content_length().is_some_and(|l| l > max) {
-            anyhow::bail!("{path} is larger than {} MiB", max / 1024 / 1024);
-        }
-        let mut out = Vec::new();
-        let mut stream = resp.bytes_stream();
-        while let Some(chunk) = stream.next().await {
-            let chunk = chunk?;
-            if (out.len() + chunk.len()) as u64 > max {
-                anyhow::bail!("{path} is larger than {} MiB", max / 1024 / 1024);
-            }
-            out.extend_from_slice(&chunk);
-        }
-        Ok(Some(out))
+        download_file(&self.state, &self.server, path, max).await
     }
 
     /// The game port of the primary allocation.
@@ -402,6 +350,64 @@ pub fn namespaced(command: &str) -> String {
         next_is_command = execute && word == "run";
     }
     out.join(" ")
+}
+
+/// [`Ctx::download`] without a context (for background jobs).
+pub async fn download_file(state: &State, server: &Server, path: &str, max: u64) -> anyhow::Result<Option<Vec<u8>>> {
+    use futures_util::StreamExt;
+    #[derive(serde::Serialize)]
+    struct FileDownloadJwt<'a> {
+        #[serde(flatten)]
+        base: shared::jwt::BasePayload,
+        file_path: String,
+        ignored_files: &'a [compact_str::CompactString],
+        server_uuid: uuid::Uuid,
+        unique_id: uuid::Uuid,
+    }
+    let node = server.node.fetch_cached(&state.database).await?;
+    let now = chrono::Utc::now().timestamp();
+    let token = node
+        .create_jwt(
+            &state.database,
+            &state.jwt,
+            &FileDownloadJwt {
+                base: shared::jwt::BasePayload {
+                    scope: "file-download".into(),
+                    issuer: "panel".into(),
+                    subject: None,
+                    audience: Vec::new(),
+                    expiration_time: Some(now + 300),
+                    not_before: None,
+                    issued_at: Some(now),
+                    jwt_id: uuid::Uuid::new_v4().to_string().into(),
+                },
+                file_path: format!("/{}", path.trim_start_matches('/')),
+                ignored_files: &[],
+                server_uuid: server.uuid,
+                unique_id: uuid::Uuid::new_v4(),
+            },
+        )
+        .await?;
+    let mut url = node.url("/download/file");
+    url.set_query(Some(&format!("token={}&archive_format=tar", urlencoding::encode(&token))));
+    let resp = state.client.get(url).timeout(Duration::from_secs(120)).send().await?;
+    if resp.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(None);
+    }
+    let resp = resp.error_for_status()?;
+    if resp.content_length().is_some_and(|l| l > max) {
+        anyhow::bail!("{path} is larger than {} MiB", max / 1024 / 1024);
+    }
+    let mut out = Vec::new();
+    let mut stream = resp.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk?;
+        if (out.len() + chunk.len()) as u64 > max {
+            anyhow::bail!("{path} is larger than {} MiB", max / 1024 / 1024);
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(Some(out))
 }
 
 #[cfg(test)]

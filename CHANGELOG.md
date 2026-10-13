@@ -17,6 +17,14 @@ All notable changes to this project are documented here. The format follows
   at once. Removed servers also leave the forced hosts, so Velocity accepts the file. The helper plugin brings chat to
   proxies (history and talking from the panel).
 
+- Custom content:
+  - Mods' own textures, models and translations (from the jars in `mods/`, fetched once in the background and kept
+    by hash) are layered below the texture packs, so modded items get their icons and names, also on the map and in
+    the item builder's item list.
+  - Enchantments of datapacks, plugins and mods: from the server's registry through the helper plugin, otherwise from
+    the definitions in the world's datapacks and the mods. Tooltips use their names; the item builder lists them.
+  - Items with an `item_model` component (custom items of plugins and resource packs) show that model.
+
 ### Changed
 
 - Player page: the HUD bars sit under the 3D model; Vitals stay on the right with Player and Moderation below,

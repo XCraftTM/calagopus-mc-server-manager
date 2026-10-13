@@ -438,5 +438,23 @@ pub fn item_ids(assets: &AssetStack) -> Vec<String> {
             .filter_map(|f| f.strip_suffix(".json").map(|n| format!("minecraft:{n}")))
             .collect();
     }
+    // mods' items (item definitions since 1.21.4, item models before)
+    for ns in assets.namespaces().into_iter().filter(|n| n != "minecraft") {
+        let mut found: Vec<String> = assets
+            .list(&format!("assets/{ns}/items/"))
+            .into_iter()
+            .filter(|f| !f.contains('/'))
+            .filter_map(|f| f.strip_suffix(".json").map(|n| format!("{ns}:{n}")))
+            .collect();
+        if found.is_empty() {
+            found = assets
+                .list(&format!("assets/{ns}/models/item/"))
+                .into_iter()
+                .filter(|f| !f.contains('/'))
+                .filter_map(|f| f.strip_suffix(".json").map(|n| format!("{ns}:{n}")))
+                .collect();
+        }
+        ids.extend(found);
+    }
     ids
 }
