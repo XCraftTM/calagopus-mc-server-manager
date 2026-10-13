@@ -157,6 +157,8 @@ const translations = defineTranslations({
       whitelistAdded: '{name} is on the whitelist.',
       banned: 'Banned',
       emptyTitle: 'No players',
+      selectTitle: 'No player selected',
+      selectHelp: 'Pick a player from the list to see and edit them. Right-click a player for quick actions.',
       empty: 'No player matches the current filter.',
       filter: {
         all: 'All',
@@ -424,6 +426,9 @@ const translations = defineTranslations({
       empty: 'No notes yet.',
     },
     map: {
+      pageTitle: 'World Map',
+      proxyTitle: 'No world on a proxy',
+      proxyText: 'Velocity forwards players to other servers; open the map on one of those servers.',
       lastSaved: 'last saved position',
       title: 'World Map',
       unavailable: 'The map could not be loaded.',
@@ -475,6 +480,17 @@ const translations = defineTranslations({
       empty: 'No chat messages yet.',
       placeholder: 'Message as {name}…',
       send: 'Send',
+      title: 'Chat',
+      open: 'Open the chat',
+      global: 'Server',
+      panel: 'Panel',
+      public: 'in chat',
+      privatePlaceholder: 'Private message to {name}…',
+      offline: '{name} is offline',
+      privateEmpty: 'Write to {name} privately. They answer with /panelreply or the [Reply] button.',
+      privateEmptyLog:
+        'Write to {name} privately. Without the helper plugin they can read your messages but not answer.',
+      closeConversation: 'Close conversation',
     },
     content: {
       title: 'Content',

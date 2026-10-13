@@ -1,4 +1,11 @@
-import { faCube, faPalette, faPeopleGroup, faPuzzlePiece, faSliders } from '@fortawesome/free-solid-svg-icons';
+import {
+  faCube,
+  faMapLocationDot,
+  faPalette,
+  faPeopleGroup,
+  faPuzzlePiece,
+  faSliders,
+} from '@fortawesome/free-solid-svg-icons';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import { lazy, type ReactElement } from 'react';
 import { Navigate, useParams } from 'react-router';
@@ -12,6 +19,7 @@ import { getExtTranslations } from './translations.ts';
 
 // pages are split into their own chunks; the panel renders routes inside <Suspense>
 const LazyPlayers = lazy(() => import('./pages/PlayersPage.tsx'));
+const LazyMap = lazy(() => import('./pages/MapPage.tsx'));
 const LazySettings = lazy(() => import('./pages/QuickSettingsPage.tsx'));
 const LazyContent = lazy(() => import('./pages/ContentPage.tsx'));
 const LazyPacks = lazy(() => import('./pages/TexturePacksPage.tsx'));
@@ -21,6 +29,11 @@ const PlayersPage = () => (
     <LazyPlayers />
   </PackGate>
 );
+const MapPage = () => (
+  <PackGate>
+    <LazyMap />
+  </PackGate>
+);
 const QuickSettingsPage = () => (
   <PackGate>
     <LazySettings />
@@ -28,10 +41,10 @@ const QuickSettingsPage = () => (
 );
 const ContentPage = () => <LazyContent />;
 const TexturePacksPage = () => <LazyPacks />;
-/** Old links (overview, map) land on the players page. */
-const ToPlayers = ({ view }: { view?: string }) => {
+/** Old links (overview) land on the players page. */
+const ToPlayers = () => {
   const { id } = useParams<{ id: string }>();
-  return <Navigate to={`/server/${id}/minecraft/players${view ? `?view=${view}` : ''}`} replace />;
+  return <Navigate to={`/server/${id}/minecraft/players`} replace />;
 };
 
 class DevXcrafttmMcmanagerExtension extends Extension {
@@ -50,7 +63,7 @@ class DevXcrafttmMcmanagerExtension extends Extension {
           path: '/minecraft/players',
           exact: true,
           element: PlayersPage,
-          permission: [PERMS.read, PERMS.map, PERMS.chat],
+          permission: [PERMS.read, PERMS.chat],
           activeMatches: ['/server/:id/minecraft/players/*'],
         })
         // detail page: no name, so it isn't listed in the sidebar
@@ -59,6 +72,14 @@ class DevXcrafttmMcmanagerExtension extends Extension {
           path: '/minecraft/players/:player',
           element: PlayersPage,
           permission: PERMS.read,
+        })
+        .addServerRoute({
+          name: () => tr().t('sidebar.map', {}),
+          icon: faMapLocationDot,
+          path: '/minecraft/map',
+          exact: true,
+          element: MapPage,
+          permission: PERMS.map,
         })
         .addServerRoute({
           name: () => tr().t('sidebar.content', {}),
@@ -77,12 +98,6 @@ class DevXcrafttmMcmanagerExtension extends Extension {
           permission: [PERMS.settings, PERMS.read, PERMS.map, PERMS.plugin],
         })
         .addServerRoute({ name: undefined, path: '/minecraft', exact: true, element: () => <ToPlayers /> })
-        .addServerRoute({
-          name: undefined,
-          path: '/minecraft/map',
-          exact: true,
-          element: () => <ToPlayers view='map' />,
-        })
         .addServerRoute({
           name: undefined,
           path: '/minecraft/texture-packs',

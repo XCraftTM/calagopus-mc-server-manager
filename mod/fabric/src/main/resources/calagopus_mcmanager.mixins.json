@@ -3,6 +3,7 @@
   "package": "dev.xcrafttm.mcmanager.fabric.mixin",
   "compatibilityLevel": "JAVA_21",
   "server": [
+    "CommandsMixin",
     "DedicatedServerMixin",
     "MinecraftServerMixin",
     "PlayerListMixin"

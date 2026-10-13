@@ -19,7 +19,8 @@ pub struct ChatMessage {
     pub id: i64,
     /// Unix milliseconds.
     pub t: i64,
-    /// `player` or `panel`
+    /// `player`, `panel`, `private_out` (a panel user to `target`) or `private_in` (a player's
+    /// `/panelreply`; `uuid` is the player)
     pub kind: String,
     pub uuid: Option<String>,
     pub name: String,
@@ -27,6 +28,11 @@ pub struct ChatMessage {
     /// The formatted message (panel messages sent with colour codes / MiniMessage).
     #[serde(default)]
     pub component: Option<serde_json::Value>,
+    /// Private messages from the panel: the player they went to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_name: Option<String>,
 }
 
 #[derive(Serialize, Clone, Debug, utoipa::ToSchema)]
@@ -73,7 +79,7 @@ async fn from_log(ctx: &Ctx, since: i64) -> anyhow::Result<ChatHistory> {
                 .and_then(|time| today.and_time(time).and_local_timezone(chrono::Local).single())
                 .map(|d| d.timestamp_millis())
                 .unwrap_or_else(now_ms);
-            messages.push(ChatMessage { id, t, kind: "player".into(), uuid: None, name: m.1.into(), message: m.2.into(), component: None });
+            messages.push(ChatMessage { id, t, kind: "player".into(), uuid: None, name: m.1.into(), message: m.2.into(), component: None, target: None, target_name: None });
         }
     }
     // our own messages since the log was last read, in time order
@@ -187,14 +193,61 @@ pub async fn send(ctx: &Ctx, name: &str, message: &str, component: Option<&serde
         body
     ]);
     ctx.console(vec![format!("tellraw @a {text}")]).await?;
+    remember(ctx, ChatMessage { id: 0, t: 0, kind: "panel".into(), uuid: None, name: name.into(), message, component, target: None, target_name: None });
+    Ok(())
+}
+
+/// Keeps a message sent without the plugin, so the log source can show it.
+fn remember(ctx: &Ctx, mut m: ChatMessage) {
     let mut sent = SENT.lock();
     let q = sent.entry(ctx.uuid()).or_default();
     // ids above any log line number, so polls with `since` pick them up once
-    let id = i64::MAX / 2 + now_ms();
-    q.push_back(ChatMessage { id, t: now_ms(), kind: "panel".into(), uuid: None, name: name.into(), message, component });
+    m.t = now_ms();
+    m.id = i64::MAX / 2 + m.t;
+    q.push_back(m);
     while q.len() > 100 {
         q.pop_front();
     }
+}
+
+/// A panel user writing to one online player. With the helper the player gets a [Reply] button
+/// (`/panelreply`); without it the message goes out through `tellraw` and can't be answered.
+pub async fn send_private(ctx: &Ctx, name: &str, player: uuid::Uuid, player_name: &str, message: &str, component: Option<&serde_json::Value>) -> anyhow::Result<()> {
+    let message = validate(message)?;
+    if player_name.is_empty() || player_name.len() > 16 || !player_name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        anyhow::bail!("invalid player name");
+    }
+    let component = component.and_then(|c| sanitize_component(c, 0)).filter(|c| c.to_string().len() <= 16 * 1024);
+    let mut req = json!({ "uuid": player.to_string(), "name": name, "message": message });
+    if let Some(c) = &component {
+        req["component"] = c.clone();
+    }
+    match ctx.bridge("chat.private", req).await {
+        Ok(_) => return Ok(()),
+        // an older helper without private messages: through the console like without one
+        Err(crate::bridge::BridgeError::Remote(m)) if !m.contains("unknown request type") && !m.contains("not supported") => anyhow::bail!(m),
+        Err(_) => {}
+    }
+    let mut body = component.clone().unwrap_or_else(|| json!({ "text": message }));
+    if body.get("color").is_none() {
+        body["color"] = json!("white");
+    }
+    let text = json!(["", { "text": "[Panel] ", "color": "aqua" }, { "text": format!("{name} → you: "), "color": "gray" }, body]);
+    ctx.console(vec![format!("tellraw {player_name} {text}")]).await?;
+    remember(
+        ctx,
+        ChatMessage {
+            id: 0,
+            t: 0,
+            kind: "private_out".into(),
+            uuid: None,
+            name: name.into(),
+            message,
+            component,
+            target: Some(player.to_string()),
+            target_name: Some(player_name.into()),
+        },
+    );
     Ok(())
 }
 

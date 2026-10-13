@@ -13,7 +13,8 @@ import { useExtTranslations } from '../translations.ts';
 
 /** Our sidebar routes, in display order, with the permissions that make them visible. */
 export const SIDEBAR_ROUTES = [
-  { path: '/minecraft/players', permission: [PERMS.read, PERMS.map, PERMS.chat] },
+  { path: '/minecraft/players', permission: [PERMS.read, PERMS.chat] },
+  { path: '/minecraft/map', permission: [PERMS.map] },
   { path: '/minecraft/content', permission: [PERMS.content] },
   { path: '/minecraft/settings', permission: [PERMS.settings, PERMS.read, PERMS.map, PERMS.plugin] },
 ] as const;
@@ -66,6 +67,8 @@ export default function SidebarCategory({ to, children }: { to: string; children
   const visible = [
     useServerCan([...SIDEBAR_ROUTES[0].permission], true),
     useServerCan([...SIDEBAR_ROUTES[1].permission], true),
+    useServerCan([...SIDEBAR_ROUTES[2].permission], true),
+    useServerCan([...SIDEBAR_ROUTES[3].permission], true),
   ];
 
   if (!isMinecraftServer(server)) return null;

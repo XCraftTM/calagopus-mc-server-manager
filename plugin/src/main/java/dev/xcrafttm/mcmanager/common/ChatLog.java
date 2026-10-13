@@ -23,6 +23,14 @@ public final class ChatLog {
 
     /** `component`: the formatted message as a text component (panel messages with colours). */
     public synchronized void add(String kind, UUID uuid, String name, String message, JsonElement component) {
+        add(kind, uuid, name, message, component, null, null);
+    }
+
+    /**
+     * Private messages: `private_out` (a panel user to `target`) and `private_in` (a player's reply,
+     * `uuid` is the player).
+     */
+    public synchronized void add(String kind, UUID uuid, String name, String message, JsonElement component, UUID target, String targetName) {
         JsonObject m = new JsonObject();
         m.addProperty("id", nextId++);
         m.addProperty("t", System.currentTimeMillis());
@@ -31,6 +39,8 @@ public final class ChatLog {
         m.addProperty("name", name);
         m.addProperty("message", message);
         if (component != null) m.add("component", component.deepCopy());
+        if (target != null) m.addProperty("target", target.toString());
+        if (targetName != null) m.addProperty("target_name", targetName);
         messages.addLast(m);
         while (messages.size() > MAX) messages.removeFirst();
     }

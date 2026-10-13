@@ -542,6 +542,34 @@ async fn chat_send(
     json(json!({}))
 }
 
+#[derive(Deserialize)]
+struct PrivatePayload {
+    uuid: String,
+    name: String,
+    message: String,
+    #[serde(default)]
+    component: Option<serde_json::Value>,
+}
+
+async fn chat_private(
+    state: GetState,
+    permissions: GetPermissionManager,
+    server: GetServer,
+    user: GetUser,
+    logger: GetServerActivityLogger,
+    shared::Payload(data): shared::Payload<PrivatePayload>,
+) -> ApiResponseResult {
+    permissions.has_server_permission(P_CHAT)?;
+    let message = chat::validate(&data.message).map_err(bad)?;
+    let player = parse_player(&data.uuid)?;
+    let ctx = ctx(&state, server).await?;
+    chat::send_private(&ctx, &user.username, player, &data.name, &message, data.component.as_ref())
+        .await
+        .map_err(|e| bad(format!("{e:#}")))?;
+    logger.log("server:mcmanager.chat-private", json!({ "player": player, "name": data.name, "message": message })).await;
+    json(json!({}))
+}
+
 async fn quick_settings(state: GetState, permissions: GetPermissionManager, server: GetServer) -> ApiResponseResult {
     permissions.has_server_permission(P_SETTINGS)?;
     let ctx = ctx(&state, server).await?;
@@ -884,6 +912,7 @@ pub fn router(state: &State) -> OpenApiRouter<State> {
         .route("/map/surface", get(map_surface))
         .route("/map/pregenerate", get(pregen_status).post(pregen_start))
         .route("/chat", get(chat_history).post(chat_send))
+        .route("/chat/private", post(chat_private))
         .route("/quick-settings", get(quick_settings).put(update_quick_settings))
         .route("/quick-settings/world", get(world_state).post(world_action))
         .route("/quick-settings/icon", get(server_icon).put(set_server_icon).delete(delete_server_icon))

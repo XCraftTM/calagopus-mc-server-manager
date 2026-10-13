@@ -135,6 +135,8 @@ export const api = {
     (await axiosInstance.get<ChatHistory>(`${base(server)}/chat`, { params: { since } })).data,
   sendChat: async (server: string, message: string, component?: TextComponentObject) =>
     axiosInstance.post(`${base(server)}/chat`, { message, component }),
+  sendPrivate: async (server: string, uuid: string, name: string, message: string, component?: TextComponentObject) =>
+    axiosInstance.post(`${base(server)}/chat/private`, { uuid, name, message, component }),
   quickSettings: async (server: string) =>
     (await axiosInstance.get<QuickSettings>(`${base(server)}/quick-settings`)).data,
   saveQuickSettings: async (

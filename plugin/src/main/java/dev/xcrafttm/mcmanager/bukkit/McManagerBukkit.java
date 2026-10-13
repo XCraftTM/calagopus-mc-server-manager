@@ -56,7 +56,7 @@ public final class McManagerBukkit extends JavaPlugin {
         Integer dv = dataVersion();
         if (dv != null) hello.addProperty("data_version", dv);
         JsonArray caps = new JsonArray();
-        for (String c : new String[] {"players", "player", "inventory", "actions", "history", "freeze", "mute", "chat", "load", "surface", "pregenerate"}) caps.add(c);
+        for (String c : new String[] {"players", "player", "inventory", "actions", "history", "freeze", "mute", "chat", "private_chat", "load", "surface", "pregenerate"}) caps.add(c);
         hello.add("capabilities", caps);
 
         Path root = Bukkit.getWorldContainer().toPath().toAbsolutePath().normalize();
@@ -67,6 +67,8 @@ public final class McManagerBukkit extends JavaPlugin {
             getLogger().log(Level.SEVERE, "Could not open the panel bridge socket. Unix domain sockets need Java 16+ on Linux.", e);
         }
         Bukkit.getPluginManager().registerEvents(new Events(this), this);
+        var reply = getCommand("panelreply");
+        if (reply != null) reply.setExecutor(new PrivateChat(this));
     }
 
     @Override

@@ -1,3 +1,5 @@
+import { faEllipsisVertical } from '@fortawesome/free-solid-svg-icons';
+import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import { Text } from '@mantine/core';
 import type { ReactNode } from 'react';
 import { useNavigate, useSearchParams } from 'react-router';
@@ -6,15 +8,18 @@ import type { PlayerSummary } from '../lib/types.ts';
 import { useExtTranslations } from '../translations.ts';
 import { PlayerHead } from './Skin.tsx';
 
-/** Compact player list docked next to a player's page on wide screens (switches player, keeps the tab). */
+/** Compact player list docked on the left on wide screens (switches player, keeps the tab). */
 export default function PlayerSideList({
   current,
   players,
+  onMenu,
   children,
 }: {
-  current: string;
+  current: string | null;
   /** already filtered and sorted (the page's search box, filter and sort) */
   players: PlayerSummary[];
+  /** right-click / ⋮: the player's quick actions */
+  onMenu?: (p: PlayerSummary, x: number, y: number) => void;
   /** the filter/sort controls */
   children?: ReactNode;
 }) {
@@ -25,34 +30,68 @@ export default function PlayerSideList({
 
   const tab = params.get('tab');
   return (
-    <aside className='mcm-player-aside'>
+    <div className='mcm-player-aside-players'>
       {children}
       <div className='mcm-player-aside-list'>
+        {players.length === 0 && (
+          <Text size='xs' c='dimmed' p='xs'>
+            {t('players.empty', {})}
+          </Text>
+        )}
         {players.map((p) => (
-          <button
+          <div
             key={p.uuid}
-            type='button'
             className={`mcm-player-aside-row ${p.uuid === current ? 'mcm-player-aside-active' : ''}`}
-            aria-current={p.uuid === current ? 'page' : undefined}
-            onClick={() =>
-              navigate(`/server/${server}/minecraft/players/${p.uuid}${tab ? `?tab=${encodeURIComponent(tab)}` : ''}`)
+            onContextMenu={
+              onMenu
+                ? (e) => {
+                    e.preventDefault();
+                    onMenu(p, e.clientX, e.clientY);
+                  }
+                : undefined
             }
           >
-            <span className='relative'>
-              <PlayerHead uuid={p.uuid} name={p.name} texture={p.skin} size={28} />
-              <span className={`mcm-online-dot ${p.online ? 'mcm-online' : ''}`} />
-            </span>
-            <span className='min-w-0'>
-              <Text size='sm' fw={500} truncate>
-                {p.name ?? p.uuid.slice(0, 8)}
-              </Text>
-              <Text size='xs' c='dimmed' truncate>
-                {p.online ? t('players.online', {}) : relativeTime(p.last_played ?? p.last_seen)}
-              </Text>
-            </span>
-          </button>
+            <button
+              type='button'
+              className='mcm-player-aside-main'
+              aria-current={p.uuid === current ? 'page' : undefined}
+              onClick={() =>
+                navigate(`/server/${server}/minecraft/players/${p.uuid}${tab ? `?tab=${encodeURIComponent(tab)}` : ''}`)
+              }
+            >
+              <span className='relative'>
+                <PlayerHead uuid={p.uuid} name={p.name} texture={p.skin} size={28} />
+                <span className={`mcm-online-dot ${p.online ? 'mcm-online' : ''}`} />
+              </span>
+              <span className='min-w-0'>
+                <Text size='sm' fw={500} truncate>
+                  {p.name ?? p.uuid.slice(0, 8)}
+                </Text>
+                <Text size='xs' c='dimmed' truncate>
+                  {p.online
+                    ? t('players.online', {})
+                    : p.has_data || p.last_played || p.last_seen
+                      ? relativeTime(p.last_played ?? p.last_seen)
+                      : t('players.neverJoined', {})}
+                </Text>
+              </span>
+            </button>
+            {onMenu && (
+              <button
+                type='button'
+                className='mcm-player-aside-menu'
+                aria-label={t('actions.title', {})}
+                onClick={(e) => {
+                  const r = e.currentTarget.getBoundingClientRect();
+                  onMenu(p, r.left, r.bottom);
+                }}
+              >
+                <FontAwesomeIcon icon={faEllipsisVertical} />
+              </button>
+            )}
+          </div>
         ))}
       </div>
-    </aside>
+    </div>
   );
 }

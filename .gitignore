@@ -7,3 +7,5 @@ plugin/.gradle/
 *.log
 mod/*/build/
 mod/*/.gradle/
+plugin/bin/
+mod/*/bin/

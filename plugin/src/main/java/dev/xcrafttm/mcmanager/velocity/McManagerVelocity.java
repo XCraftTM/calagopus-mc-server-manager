@@ -19,6 +19,9 @@ import dev.xcrafttm.mcmanager.common.ChatLog;
 import com.velocitypowered.api.event.player.PlayerChatEvent;
 import dev.xcrafttm.mcmanager.common.History;
 import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.event.ClickEvent;
+import net.kyori.adventure.text.event.HoverEvent;
+import net.kyori.adventure.text.format.NamedTextColor;
 import net.kyori.adventure.text.serializer.gson.GsonComponentSerializer;
 import net.kyori.adventure.title.Title;
 
@@ -62,8 +65,11 @@ public final class McManagerVelocity {
         hello.addProperty("software", proxy.getVersion().getName());
         hello.addProperty("software_version", proxy.getVersion().getVersion());
         JsonArray caps = new JsonArray();
-        for (String c : new String[] {"players", "actions", "history", "servers"}) caps.add(c);
+        for (String c : new String[] {"players", "actions", "history", "servers", "chat", "private_chat"}) caps.add(c);
         hello.add("capabilities", caps);
+        proxy.getCommandManager().register(
+                proxy.getCommandManager().metaBuilder("panelreply").aliases("preply").plugin(this).build(),
+                (com.velocitypowered.api.command.SimpleCommand) this::panelReply);
         // Velocity runs from the server root; plugins/<id>/ is the data directory
         Path root = Path.of("").toAbsolutePath();
         bridge = new BridgeServer(root, logger, hello, this::handle);
@@ -181,6 +187,8 @@ public final class McManagerVelocity {
                 return chat.since(req.has("since") ? req.get("since").getAsLong() : 0);
             case "chat.send":
                 return chatSend(req);
+            case "chat.private":
+                return chatPrivate(req);
             case "player.action":
                 return action(req);
             default:
@@ -212,6 +220,59 @@ public final class McManagerVelocity {
         logger.info("[Panel] <" + name + "> " + message);
         chat.add("panel", null, name, message, req.has("component") && req.get("component").isJsonObject() ? req.get("component") : null);
         return new JsonObject();
+    }
+
+    /** A panel user writing to one player: "[Panel] Name → you: message [Reply]". */
+    private JsonElement chatPrivate(JsonObject req) {
+        Player p = player(req);
+        String name = req.get("name").getAsString();
+        String message = req.get("message").getAsString();
+        if (message.isBlank() || message.length() > 256 || name.length() > 64) throw new IllegalArgumentException("invalid message");
+        JsonElement component = req.has("component") && req.get("component").isJsonObject() ? req.get("component") : null;
+        Component body = component != null ? GsonComponentSerializer.gson().deserialize(component.toString()) : Component.text(message);
+        if (body.color() == null) body = body.color(NamedTextColor.WHITE);
+        Component reply = Component.text(" [Reply]", NamedTextColor.AQUA)
+                .clickEvent(ClickEvent.suggestCommand("/panelreply "))
+                .hoverEvent(HoverEvent.showText(Component.text("Reply to " + name)));
+        p.sendMessage(Component.text()
+                .append(Component.text("[Panel] ", NamedTextColor.AQUA))
+                .append(Component.text(name + " → you: ", NamedTextColor.GRAY))
+                .append(body)
+                .append(reply)
+                .build());
+        logger.info("[Panel] " + name + " -> " + p.getUsername() + ": " + message);
+        chat.add("private_out", null, name, message, component, p.getUniqueId(), p.getUsername());
+        return new JsonObject();
+    }
+
+    private final Map<UUID, Long> lastReply = new ConcurrentHashMap<>();
+
+    /** /panelreply <message>: a player answering the panel. */
+    private void panelReply(com.velocitypowered.api.command.SimpleCommand.Invocation inv) {
+        if (!(inv.source() instanceof Player p)) {
+            inv.source().sendMessage(Component.text("Only players can reply to the panel."));
+            return;
+        }
+        if (inv.arguments().length == 0) {
+            p.sendMessage(Component.text("Usage: /" + inv.alias() + " <message>", NamedTextColor.GRAY));
+            return;
+        }
+        long now = System.currentTimeMillis();
+        Long before = lastReply.put(p.getUniqueId(), now);
+        if (before != null && now - before < 1500) {
+            p.sendMessage(Component.text("Slow down a little.", NamedTextColor.RED));
+            return;
+        }
+        String message = String.join(" ", inv.arguments()).replaceAll("§.", "").replaceAll("\\p{Cntrl}", "").trim();
+        if (message.isEmpty()) return;
+        if (message.length() > 256) message = message.substring(0, 256);
+        chat.add("private_in", p.getUniqueId(), p.getUsername(), message, null, null, null);
+        logger.info(p.getUsername() + " -> [Panel]: " + message);
+        p.sendMessage(Component.text()
+                .append(Component.text("[Panel] ", NamedTextColor.AQUA))
+                .append(Component.text("you → panel: ", NamedTextColor.GRAY))
+                .append(Component.text(message, NamedTextColor.WHITE))
+                .build());
     }
 
     private Player player(JsonObject req) {

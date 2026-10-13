@@ -51,6 +51,7 @@ final class BukkitHandler implements BridgeServer.Handler {
             case "player.action" -> action(req);
             case "chat.history" -> plugin.chat.since(req.has("since") ? req.get("since").getAsLong() : 0);
             case "chat.send" -> chatSend(req);
+            case "chat.private" -> chatPrivate(req);
             case "world.surface" -> surface(req);
             case "world.pregenerate" -> pregenerate(req);
             case "world.pregenerate.status" -> pregenStatus();
@@ -586,6 +587,24 @@ final class BukkitHandler implements BridgeServer.Handler {
         Sync.global(plugin, () -> Bukkit.getOnlinePlayers().isEmpty() || Bukkit.dispatchCommand(Bukkit.getConsoleSender(), "minecraft:tellraw @a " + text));
         plugin.getLogger().info("[Panel] <" + name + "> " + message);
         plugin.chat.add("panel", null, name, message, req.has("component") && req.get("component").isJsonObject() ? req.get("component") : null);
+        return new JsonObject();
+    }
+
+    /** A panel user writing to one player; the player answers with /panelreply. */
+    private JsonElement chatPrivate(JsonObject req) throws Exception {
+        UUID uuid = UUID.fromString(req.get("uuid").getAsString());
+        String name = req.get("name").getAsString();
+        String message = req.get("message").getAsString();
+        if (message.isBlank() || message.length() > 256 || name.length() > 64) throw new IllegalArgumentException("invalid message");
+        JsonElement component = req.has("component") && req.get("component").isJsonObject() ? req.get("component") : null;
+        Player p = Bukkit.getPlayer(uuid);
+        if (p == null || !p.isOnline()) throw new IllegalStateException("player is not online");
+        Sync.entity(plugin, p, () -> {
+            p.spigot().sendMessage(PrivateChat.toPlayer(name, message, component));
+            return null;
+        });
+        plugin.getLogger().info("[Panel] " + name + " -> " + p.getName() + ": " + message);
+        plugin.chat.add("private_out", null, name, message, component, uuid, p.getName());
         return new JsonObject();
     }
 

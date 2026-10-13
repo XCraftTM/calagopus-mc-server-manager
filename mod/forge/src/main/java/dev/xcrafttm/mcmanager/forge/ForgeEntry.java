@@ -1,6 +1,7 @@
 package dev.xcrafttm.mcmanager.forge;
 
 import dev.xcrafttm.mcmanager.mod.ModHandler;
+import net.minecraftforge.event.RegisterCommandsEvent;
 import net.minecraftforge.event.ServerChatEvent;
 import net.minecraftforge.event.server.ServerStartedEvent;
 import net.minecraftforge.event.server.ServerStoppingEvent;
@@ -23,6 +24,7 @@ public final class ForgeEntry {
         ServerStartedEvent.BUS.addListener(this::started);
         ServerStoppingEvent.BUS.addListener(this::stopping);
         ServerChatEvent.BUS.addListener(this::chat);
+        RegisterCommandsEvent.BUS.addListener(e -> ModHandler.registerCommands(e.getDispatcher(), () -> handler));
     }
 
     private void started(ServerStartedEvent event) {

@@ -551,12 +551,15 @@ export interface PregenStatus {
 export interface ChatMessage {
   id: number;
   t: number;
-  kind: 'player' | 'panel';
+  /** `private_out`: a panel user to `target`; `private_in`: a player's /panelreply (`uuid` is the player) */
+  kind: 'player' | 'panel' | 'private_out' | 'private_in';
   uuid: string | null;
   name: string;
   message: string;
   /** formatted panel messages */
   component?: TextComponent | null;
+  target?: string | null;
+  target_name?: string | null;
 }
 
 export interface ChatHistory {

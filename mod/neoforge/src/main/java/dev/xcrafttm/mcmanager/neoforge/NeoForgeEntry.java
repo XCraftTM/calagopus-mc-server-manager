@@ -1,6 +1,7 @@
 package dev.xcrafttm.mcmanager.neoforge;
 
 import dev.xcrafttm.mcmanager.mod.ModHandler;
+import net.neoforged.neoforge.event.RegisterCommandsEvent;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.fml.ModContainer;
@@ -25,6 +26,7 @@ public final class NeoForgeEntry {
         NeoForge.EVENT_BUS.addListener(this::started);
         NeoForge.EVENT_BUS.addListener(this::stopping);
         NeoForge.EVENT_BUS.addListener(this::chat);
+        NeoForge.EVENT_BUS.addListener((RegisterCommandsEvent e) -> ModHandler.registerCommands(e.getDispatcher(), () -> handler));
     }
 
     private void started(ServerStartedEvent event) {

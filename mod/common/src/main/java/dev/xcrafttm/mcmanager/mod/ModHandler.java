@@ -7,6 +7,10 @@ import com.google.gson.JsonParser;
 import com.mojang.serialization.JsonOps;
 import dev.xcrafttm.mcmanager.common.BridgeServer;
 import dev.xcrafttm.mcmanager.common.ChatLog;
+import com.mojang.brigadier.CommandDispatcher;
+import com.mojang.brigadier.arguments.StringArgumentType;
+import net.minecraft.commands.CommandSourceStack;
+import net.minecraft.commands.Commands;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.core.registries.Registries;
@@ -78,7 +82,7 @@ public final class ModHandler {
         hello.addProperty("software_version", server.getServerVersion());
         hello.addProperty("minecraft_version", server.getServerVersion());
         JsonArray caps = new JsonArray();
-        for (String c : new String[] {"players", "actions", "chat", "save", "load", "update", "surface", "registry"}) caps.add(c);
+        for (String c : new String[] {"players", "actions", "chat", "private_chat", "save", "load", "update", "surface", "registry"}) caps.add(c);
         hello.add("capabilities", caps);
         // the server folder (where the panel connects)
         Path root = Path.of("").toAbsolutePath();
@@ -118,6 +122,7 @@ public final class ModHandler {
             case "player.action" -> sync(() -> action(req));
             case "chat.history" -> chat.since(req.has("since") ? req.get("since").getAsLong() : 0);
             case "chat.send" -> sync(() -> chatSend(req));
+            case "chat.private" -> sync(() -> chatPrivate(req));
             case "world.surface" -> sync(() -> surface(req));
             case "registry.enchantments" -> sync(this::enchantments);
             // live inventories and the full player view come from the player file (saved first)
@@ -444,6 +449,91 @@ public final class ModHandler {
         logger.info("[Panel] <" + name + "> " + message);
         chat.add("panel", null, name, message, req.has("component") && req.get("component").isJsonObject() ? req.get("component") : null);
         return new JsonObject();
+    }
+
+    private Component component(JsonElement json) {
+        return ComponentSerialization.CODEC
+                .parse(RegistryOps.create(JsonOps.INSTANCE, server.registryAccess()), json)
+                .getOrThrow(IllegalArgumentException::new);
+    }
+
+    private static JsonObject text(String text, String color) {
+        JsonObject o = new JsonObject();
+        o.addProperty("text", text);
+        o.addProperty("color", color);
+        return o;
+    }
+
+    /** A panel user writing to one player: "[Panel] Name → you: message [Reply]". */
+    private JsonElement chatPrivate(JsonObject req) {
+        UUID uuid = UUID.fromString(req.get("uuid").getAsString());
+        String name = req.get("name").getAsString();
+        String message = req.get("message").getAsString();
+        if (message.isBlank() || message.length() > 256 || name.length() > 64) throw new IllegalArgumentException("invalid message");
+        ServerPlayer p = server.getPlayerList().getPlayer(uuid);
+        if (p == null) throw new IllegalStateException("player is not online");
+        JsonElement given = req.has("component") && req.get("component").isJsonObject() ? req.get("component") : null;
+        JsonObject body = given != null ? given.getAsJsonObject().deepCopy() : text(message, "white");
+        if (!body.has("color")) body.addProperty("color", "white");
+        JsonObject reply = text(" [Reply]", "aqua");
+        JsonObject click = new JsonObject();
+        click.addProperty("action", "suggest_command");
+        click.addProperty("command", "/panelreply ");
+        reply.add("click_event", click);
+        JsonObject hover = new JsonObject();
+        hover.addProperty("action", "show_text");
+        hover.addProperty("value", "Reply to " + name);
+        reply.add("hover_event", hover);
+        JsonArray line = new JsonArray();
+        line.add("");
+        line.add(text("[Panel] ", "aqua"));
+        line.add(text(name + " → you: ", "gray"));
+        line.add(body);
+        line.add(reply);
+        p.sendSystemMessage(component(line));
+        logger.info("[Panel] " + name + " -> " + p.getGameProfile().name() + ": " + message);
+        chat.add("private_out", null, name, message, given, uuid, p.getGameProfile().name());
+        return new JsonObject();
+    }
+
+    private final java.util.Map<UUID, Long> lastReply = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** /panelreply <message>: a player answering the panel. */
+    private void reply(ServerPlayer p, String raw) {
+        long now = System.currentTimeMillis();
+        Long before = lastReply.put(p.getUUID(), now);
+        if (before != null && now - before < 1500) {
+            p.sendSystemMessage(component(text("Slow down a little.", "red")));
+            return;
+        }
+        String message = raw.replaceAll("§.", "").replaceAll("\\p{Cntrl}", "").trim();
+        if (message.isEmpty()) return;
+        if (message.length() > 256) message = message.substring(0, 256);
+        String name = p.getGameProfile().name();
+        chat.add("private_in", p.getUUID(), name, message, null, null, null);
+        logger.info(name + " -> [Panel]: " + message);
+        JsonArray line = new JsonArray();
+        line.add("");
+        line.add(text("[Panel] ", "aqua"));
+        line.add(text("you → panel: ", "gray"));
+        line.add(text(message, "white"));
+        p.sendSystemMessage(component(line));
+    }
+
+    /**
+     * Registers /panelreply (and /preply) on a command dispatcher. Loaders call this whenever the
+     * server builds its commands (start and /reload); the handler may not exist yet at that point.
+     */
+    public static void registerCommands(CommandDispatcher<CommandSourceStack> dispatcher, Supplier<ModHandler> handler) {
+        var node = dispatcher.register(Commands.literal("panelreply")
+                .then(Commands.argument("message", StringArgumentType.greedyString()).executes(c -> {
+                    ModHandler h = handler.get();
+                    ServerPlayer p = c.getSource().getPlayer();
+                    if (h == null || p == null) return 0;
+                    h.reply(p, StringArgumentType.getString(c, "message"));
+                    return 1;
+                })));
+        dispatcher.register(Commands.literal("preply").redirect(node));
     }
 
     // ---------------------------------------------------------------- world, registries

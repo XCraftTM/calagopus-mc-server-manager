@@ -9,7 +9,6 @@ import {
   faHandSparkles,
   faHeart,
   faListCheck,
-  faMapLocationDot,
   faSignal,
   faUser,
   faUserPlus,
@@ -18,7 +17,7 @@ import {
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import { Text } from '@mantine/core';
 import { useQueryClient } from '@tanstack/react-query';
-import { type ReactNode, useMemo, useState } from 'react';
+import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router';
 import { httpErrorToHuman } from '@/api/axios.ts';
 import ActionIcon from '@/elements/buttons/ActionIcon.tsx';
@@ -33,13 +32,13 @@ import TextInput from '@/elements/input/TextInput.tsx';
 import Group from '@/elements/layout/Group.tsx';
 import SegmentedControl from '@/elements/layout/SegmentedControl.tsx';
 import Stack from '@/elements/layout/Stack.tsx';
-import Tabs from '@/elements/layout/Tabs.tsx';
 import { Modal } from '@/elements/modals/Modal.tsx';
 import { type ContextMenuItem, useContextMenu } from '@/elements/overlays/ContextMenu.tsx';
+import Drawer from '@/elements/overlays/Drawer.tsx';
 import Tooltip from '@/elements/overlays/Tooltip.tsx';
+import { usePageBreakpoint } from '@/plugins/viewport/usePageBreakpoint.ts';
 import { useToast } from '@/providers/ToastProvider.tsx';
-import ChatView from '../components/ChatView.tsx';
-import MapView from '../components/MapView.tsx';
+import ChatDock, { type ChatPeer } from '../components/ChatView.tsx';
 import PlayerSideList from '../components/PlayerSideList.tsx';
 import PluginBanner from '../components/PluginBanner.tsx';
 import { PlayerHead } from '../components/Skin.tsx';
@@ -300,17 +299,32 @@ function ListControls({
   }));
   if (compact) {
     return (
-      <Group gap={6} grow wrap='nowrap'>
-        <Select size='xs' value={prefs.filter} onChange={(v) => v && prefs.setFilter(v as Filter)} data={filterData} />
-        <Select size='xs' value={prefs.sort} onChange={(v) => v && prefs.setSort(v as Sort)} data={sortData} />
+      <Group gap={6} wrap='nowrap'>
+        {extra}
+        <Select
+          className='min-w-0 flex-1'
+          size='xs'
+          value={prefs.filter}
+          onChange={(v) => v && prefs.setFilter(v as Filter)}
+          data={filterData}
+        />
+        <Select
+          className='min-w-0 flex-1'
+          size='xs'
+          value={prefs.sort}
+          onChange={(v) => v && prefs.setSort(v as Sort)}
+          data={sortData}
+        />
       </Group>
     );
   }
   return (
     <Group justify='space-between'>
-      <Group gap='sm'>
+      <Group gap='sm' className='min-w-0 max-w-full'>
         {extra}
-        <SegmentedControl value={prefs.filter} onChange={(v) => prefs.setFilter(v as Filter)} data={filterData} />
+        <div className='mcm-filter-scroll'>
+          <SegmentedControl value={prefs.filter} onChange={(v) => prefs.setFilter(v as Filter)} data={filterData} />
+        </div>
       </Group>
       <Select
         className='w-56'
@@ -378,7 +392,7 @@ function usePlayerMenu() {
 }
 
 /** Whitelists someone by name, also a player who never joined. */
-function WhitelistButton() {
+function WhitelistButton({ icon = false }: { icon?: boolean }) {
   const { t } = useExtTranslations();
   const server = useServerUuid();
   const client = useQueryClient();
@@ -403,9 +417,22 @@ function WhitelistButton() {
   };
   return (
     <>
-      <Button leftSection={<FontAwesomeIcon icon={faUserPlus} />} onClick={() => setOpened(true)}>
-        {t('players.whitelistButton', {})}
-      </Button>
+      {icon ? (
+        <Tooltip label={t('players.whitelistButton', {})}>
+          <ActionIcon
+            variant='light'
+            size='input-xs'
+            aria-label={t('players.whitelistButton', {})}
+            onClick={() => setOpened(true)}
+          >
+            <FontAwesomeIcon icon={faUserPlus} />
+          </ActionIcon>
+        </Tooltip>
+      ) : (
+        <Button leftSection={<FontAwesomeIcon icon={faUserPlus} />} onClick={() => setOpened(true)}>
+          {t('players.whitelistButton', {})}
+        </Button>
+      )}
       <Modal opened={opened} onClose={() => setOpened(false)} title={t('players.whitelistButton', {})}>
         <form
           onSubmit={(e) => {
@@ -466,74 +493,133 @@ function PlayerGrid({ search, prefs }: { search: string; prefs: ReturnType<typeo
   );
 }
 
-/** A player's page with the (filtered, sorted) player list docked on the left on wide screens. */
-function PlayerWithList({
-  player,
-  search,
-  prefs,
-}: {
-  player: string;
-  search: string;
-  prefs: ReturnType<typeof useListPrefs>;
-}) {
-  const { players, counts } = usePlayerListing(search, prefs.filter, prefs.sort);
+/** Nothing picked yet: the right side of the desktop layout. */
+function NoPlayerSelected() {
+  const { t } = useExtTranslations();
+  const can = useCan();
   return (
-    <div className='mcm-player-layout'>
-      <PlayerSideList current={player} players={players}>
-        <ListControls prefs={prefs} counts={counts} compact />
-      </PlayerSideList>
-      <PlayerDetail player={player} />
+    <div className='mcm-no-player'>
+      <EmptyState icon={faUser} title={t('players.selectTitle', {})} description={t('players.selectHelp', {})}>
+        {can.moderate && <WhitelistButton />}
+      </EmptyState>
     </div>
   );
 }
 
-const VIEWS = ['list', 'map', 'chat'] as const;
-type View = (typeof VIEWS)[number];
+/**
+ * Desktop: the (filtered, sorted) player list and the chat docked on the left, the selected
+ * player (or nothing yet) on the right.
+ */
+function PlayerWorkspace({
+  player,
+  search,
+  prefs,
+  chat,
+}: {
+  player: string | undefined;
+  search: string;
+  prefs: ReturnType<typeof useListPrefs>;
+  chat: boolean;
+}) {
+  const can = useCan();
+  const { players, counts } = usePlayerListing(search, prefs.filter, prefs.sort);
+  const menu = usePlayerMenu();
+  const peer = usePeer(player);
+  const aside = useRef<HTMLElement>(null);
+  // the docked column reaches from where it currently starts to the bottom of the screen
+  useEffect(() => {
+    const update = () => {
+      const el = aside.current;
+      if (el) el.style.setProperty('--mcm-aside-top', `${Math.max(16, Math.round(el.getBoundingClientRect().top))}px`);
+    };
+    update();
+    // banners above it come and go
+    const observer = new ResizeObserver(update);
+    const page = aside.current?.parentElement?.parentElement;
+    if (page) observer.observe(page);
+    window.addEventListener('scroll', update, { capture: true, passive: true });
+    window.addEventListener('resize', update);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('scroll', update, { capture: true });
+      window.removeEventListener('resize', update);
+    };
+  }, []);
+  return (
+    <div className='mcm-player-layout'>
+      <aside ref={aside} className={`mcm-player-aside ${chat ? 'mcm-player-aside-chat' : ''}`}>
+        <PlayerSideList current={player ?? null} players={players} onMenu={menu.open}>
+          <ListControls prefs={prefs} counts={counts} compact extra={can.moderate ? <WhitelistButton icon /> : null} />
+        </PlayerSideList>
+        {chat && <ChatDock current={peer} />}
+      </aside>
+      {player ? <PlayerDetail player={player} /> : <NoPlayerSelected />}
+      {menu.modal}
+    </div>
+  );
+}
+
+/** Name and uuid of the open player, for their private chat. */
+function usePeer(player: string | undefined): ChatPeer | null {
+  const { data } = usePlayers();
+  return useMemo(() => {
+    if (!player) return null;
+    const p = data?.players.find((x) => x.uuid === player);
+    return p?.name ? { uuid: p.uuid, name: p.name } : null;
+  }, [player, data]);
+}
+
+/** Phones and tablets: the chat behind a floating button, as a sheet from the bottom. */
+function MobileChat({ player }: { player: string | undefined }) {
+  const { t } = useExtTranslations();
+  const [opened, setOpened] = useState(false);
+  const peer = usePeer(player);
+  return (
+    <>
+      <button type='button' className='mcm-chat-fab' aria-label={t('chat.open', {})} onClick={() => setOpened(true)}>
+        <FontAwesomeIcon icon={faComments} />
+      </button>
+      <Drawer
+        opened={opened}
+        onClose={() => setOpened(false)}
+        position='bottom'
+        size='85%'
+        title={t('chat.title', {})}
+        classNames={{ body: 'mcm-chat-drawer-body', content: 'mcm-chat-drawer' }}
+      >
+        <ChatDock current={peer} />
+      </Drawer>
+    </>
+  );
+}
 
 /**
- * Players, the world map and the chat as tabs of one page; a selected player opens inside the
- * list tab, so the header and tabs stay in place.
+ * The player list and the chat. Wide screens keep the list and chat docked on the left with the
+ * selected player on the right; narrower ones show the cards, then the player, with the chat
+ * behind a button.
  */
 export default function PlayersPage() {
   const { t } = useExtTranslations();
   const can = useCan();
-  const server = useServerUuid();
-  const navigate = useNavigate();
   const { player } = useParams<{ player?: string }>();
   const { data } = usePlayers();
   const [search, setSearch] = useState('');
   const prefs = useListPrefs();
-  const [params, setParams] = useSearchParams();
+  const [params] = useSearchParams();
+  const server = useServerUuid();
+  const navigate = useNavigate();
+  // the docked layout needs about 1280px (the same breakpoint as the CSS)
+  const wide = usePageBreakpoint('xl');
   const { data: overview } = useOverview();
   const proxy = !!overview?.info.is_proxy;
-  // a proxy has no world; its chat comes from the helper plugin only
-  const allowed: Record<View, boolean> = {
-    list: can.read,
-    map: can.map && !proxy,
-    chat: can.chat && (!proxy || !!overview?.info.plugin),
-  };
-  const requested = (player ? 'list' : params.get('view')) as View | null;
-  const view: View =
-    requested && VIEWS.includes(requested) && allowed[requested]
-      ? requested
-      : (VIEWS.find((v) => allowed[v]) ?? 'list');
+  // a proxy has no log chat; its chat comes from the helper plugin only
+  const chat = can.chat && (!proxy || !!overview?.info.plugin);
   const online = data?.online_count ?? (data?.players ?? []).filter((p) => p.online).length;
 
-  const changeView = (v: string | null) => {
-    const next = (v ?? 'list') as View;
-    if (player) {
-      // leaving a player: back to the players page on that tab
-      navigate(`/server/${server}/minecraft/players${next === 'list' ? '' : `?view=${next}`}`);
-      return;
-    }
-    setParams(
-      (p) => {
-        p.set('view', next);
-        return p;
-      },
-      { replace: true },
-    );
-  };
+  // old links: ?view=map
+  useEffect(() => {
+    if (params.get('view') === 'map') navigate(`/server/${server}/minecraft/map`, { replace: true });
+  }, [params]);
 
   return (
     <ServerContentContainer
@@ -543,42 +629,24 @@ export default function PlayersPage() {
         max: String(data?.max_players ?? '?'),
         total: String(data?.players.length ?? 0),
       })}
-      {...(view === 'list' ? { search, setSearch } : {})}
+      {...(can.read ? { search, setSearch } : {})}
     >
       <Stack>
         <PluginBanner compact />
-        <Tabs value={view} onChange={changeView} keepMounted={false}>
-          <Tabs.List>
-            {allowed.list && (
-              <Tabs.Tab value='list' leftSection={<FontAwesomeIcon icon={faUsers} />}>
-                {t('players.tabs.list', {})}
-              </Tabs.Tab>
-            )}
-            {allowed.map && (
-              <Tabs.Tab value='map' leftSection={<FontAwesomeIcon icon={faMapLocationDot} />}>
-                {t('players.tabs.map', {})}
-              </Tabs.Tab>
-            )}
-            {allowed.chat && (
-              <Tabs.Tab value='chat' leftSection={<FontAwesomeIcon icon={faComments} />}>
-                {t('players.tabs.chat', {})}
-              </Tabs.Tab>
-            )}
-          </Tabs.List>
-          <Tabs.Panel value='list' pt='md'>
-            {player ? (
-              <PlayerWithList player={player} search={search} prefs={prefs} />
-            ) : (
-              <PlayerGrid search={search} prefs={prefs} />
-            )}
-          </Tabs.Panel>
-          <Tabs.Panel value='map' pt='md'>
-            <MapView />
-          </Tabs.Panel>
-          <Tabs.Panel value='chat' pt='md'>
-            <ChatView />
-          </Tabs.Panel>
-        </Tabs>
+        {!can.read ? (
+          chat && (
+            <Card withBorder padding={0} className='mcm-chat-standalone'>
+              <ChatDock current={null} />
+            </Card>
+          )
+        ) : wide ? (
+          <PlayerWorkspace player={player} search={search} prefs={prefs} chat={chat} />
+        ) : player ? (
+          <PlayerDetail player={player} />
+        ) : (
+          <PlayerGrid search={search} prefs={prefs} />
+        )}
+        {can.read && !wide && chat && <MobileChat player={player} />}
       </Stack>
     </ServerContentContainer>
   );
