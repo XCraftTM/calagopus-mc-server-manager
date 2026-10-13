@@ -212,27 +212,28 @@ export default function MapView() {
   const allPlayers = useMemo(() => {
     const online = (players?.players ?? []).filter((p) => p.online && p.pos);
     const onlineIds = new Set(online.map((p) => p.uuid));
-    const offline: PlayerSummary[] = showOffline
-      ? (index?.saved_positions ?? [])
-          .filter((s) => !onlineIds.has(s.uuid))
-          .map((s) => {
-            const known = players?.players.find((p) => p.uuid === s.uuid);
-            return {
-              ...(known ?? ({} as PlayerSummary)),
-              uuid: s.uuid,
-              name: known?.name ?? s.name,
-              skin: known?.skin ?? null,
-              pos: s.pos,
-              dimension: s.dimension,
-              online: false,
-              yaw: null,
-              health: known?.health ?? null,
-              food: known?.food ?? null,
-              xp_level: known?.xp_level ?? null,
-              max_health: known?.max_health ?? null,
-            } as PlayerSummary;
-          })
-      : [];
+    // without the plugin, online players have no live position: show where they were last saved
+    const onlineWithout = new Set((players?.players ?? []).filter((p) => p.online && !p.pos).map((p) => p.uuid));
+    const offline: PlayerSummary[] = (index?.saved_positions ?? [])
+      .filter((s) => !onlineIds.has(s.uuid) && (showOffline || onlineWithout.has(s.uuid)))
+      .map((s) => {
+        const known = players?.players.find((p) => p.uuid === s.uuid);
+        return {
+          ...(known ?? ({} as PlayerSummary)),
+          uuid: s.uuid,
+          name: known?.name ?? s.name,
+          skin: known?.skin ?? null,
+          pos: s.pos,
+          dimension: s.dimension,
+          online: onlineWithout.has(s.uuid),
+          savedPosition: true,
+          yaw: null,
+          health: known?.health ?? null,
+          food: known?.food ?? null,
+          xp_level: known?.xp_level ?? null,
+          max_health: known?.max_health ?? null,
+        } as PlayerSummary & { savedPosition?: boolean };
+      });
     return [...offline, ...online];
   }, [players, index, showOffline]);
 
@@ -245,7 +246,10 @@ export default function MapView() {
           x: p.pos![0],
           z: p.pos![2],
           yaw: p.online ? p.yaw : null,
-          label: p.name ?? p.uuid,
+          label:
+            (p as { savedPosition?: boolean }).savedPosition && p.online
+              ? `${p.name ?? p.uuid} · ${t('map.lastSaved', {})}`
+              : (p.name ?? p.uuid),
           highlight: p.online || p.uuid === selected,
           icon: (
             <PlayerHead
@@ -258,7 +262,7 @@ export default function MapView() {
           ),
           onClick: () => select(p),
         })),
-    [allPlayers, dimension, selected],
+    [allPlayers, dimension, selected, t],
   );
   const selectedPlayer = allPlayers.find((p) => p.uuid === selected) ?? null;
 

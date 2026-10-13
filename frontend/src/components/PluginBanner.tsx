@@ -12,7 +12,26 @@ import { api, qk } from '../lib/api.ts';
 import { useCan, useOverview, useServerUuid } from '../lib/hooks.ts';
 import { useExtTranslations } from '../translations.ts';
 
-/** Explains what live data adds and offers to install the helper plugin. */
+/** Closed in this page load (also when cookies are blocked). */
+const hidden = new Set<string>();
+const COOKIE = 'mcm_plugin_banner';
+
+/** Closed banners, in a cookie without expiry: it lasts until the browser closes, in every tab. */
+function dismissed(): string[] {
+  const raw = document.cookie
+    .split('; ')
+    .find((c) => c.startsWith(`${COOKIE}=`))
+    ?.slice(COOKIE.length + 1);
+  try {
+    return raw ? decodeURIComponent(raw).split(',') : [];
+  } catch {
+    return [];
+  }
+}
+
+const dismissKey = (server: string, variant: string) => `${server.slice(0, 8)}:${variant}`;
+
+/** Explains what live data adds and offers to install the helper plugin; can be closed until the browser closes. */
 export default function PluginBanner({ compact = false }: { compact?: boolean }) {
   const { t } = useExtTranslations();
   const server = useServerUuid();
@@ -21,6 +40,19 @@ export default function PluginBanner({ compact = false }: { compact?: boolean })
   const client = useQueryClient();
   const { addToast } = useToast();
   const [installing, setInstalling] = useState(false);
+  const [, rerender] = useState(0);
+  // closed banners stay closed until the browser closes (per server; a newer plugin version shows again)
+  const dismiss = (variant: string) => {
+    const key = dismissKey(server, variant);
+    hidden.add(key);
+    const keys = [...new Set([...dismissed(), key])].slice(-50);
+    document.cookie = `${COOKIE}=${encodeURIComponent(keys.join(','))}; path=/; SameSite=Lax`;
+    rerender((n) => n + 1);
+  };
+  const closed = (variant: string) => {
+    const key = dismissKey(server, variant);
+    return hidden.has(key) || dismissed().includes(key);
+  };
 
   if (!data) return null;
   const info = data.info;
@@ -31,9 +63,16 @@ export default function PluginBanner({ compact = false }: { compact?: boolean })
       (!!info.plugin.jar_sha256 &&
         !!data.plugin_bundled_sha256 &&
         info.plugin.jar_sha256 !== data.plugin_bundled_sha256);
-    if (outdated && can.plugin && info.plugin_platform !== 'none') {
+    const variant = `update-${data.plugin_bundled_version}-${(data.plugin_bundled_sha256 ?? '').slice(0, 12)}`;
+    if (outdated && can.plugin && info.plugin_platform !== 'none' && !closed(variant)) {
       return (
-        <Alert color='blue' icon={<FontAwesomeIcon icon={faPlug} />} title={t('plugin.updateTitle', {})}>
+        <Alert
+          color='blue'
+          icon={<FontAwesomeIcon icon={faPlug} />}
+          title={t('plugin.updateTitle', {})}
+          withCloseButton
+          onClose={() => dismiss(variant)}
+        >
           <Stack gap='xs' align='flex-start'>
             <Text size='sm'>
               {t('plugin.updateText', { installed: info.plugin.plugin_version, bundled: data.plugin_bundled_version })}
@@ -63,11 +102,15 @@ export default function PluginBanner({ compact = false }: { compact?: boolean })
 
   const supported = info.plugin_platform !== 'none';
   if (compact && !supported) return null;
+  const variant = !supported ? 'unsupported' : info.plugin_installed ? 'not-running' : 'install';
+  if (closed(variant)) return null;
   return (
     <Alert
       color={supported ? 'yellow' : 'gray'}
       icon={<FontAwesomeIcon icon={faPlug} />}
       title={supported ? t('plugin.bannerTitle', {}) : t('plugin.unsupportedTitle', {})}
+      withCloseButton
+      onClose={() => dismiss(variant)}
     >
       <Stack gap='xs' align='flex-start'>
         <Text size='sm'>

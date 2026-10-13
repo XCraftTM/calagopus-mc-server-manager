@@ -3,9 +3,9 @@
 use crate::{
     ctx::Ctx,
     mc::{item, models, player::{InventoryOp, PlayerPatch}},
-    chat, media, notes, players,
+    chat, content, media, notes, players,
     players::PlayerAction,
-    plugin_jar, quick_settings,
+    plugin_jar, quick_settings, world_settings,
 };
 use utoipa_axum::router::OpenApiRouter;
 use axum::{
@@ -32,6 +32,7 @@ pub const P_MAP: &str = "mc-manager.map";
 pub const P_PLUGIN: &str = "mc-manager.plugin";
 pub const P_CHAT: &str = "mc-manager.chat";
 pub const P_SETTINGS: &str = "mc-manager.settings";
+pub const P_CONTENT: &str = "mc-manager.content";
 
 fn bad(e: impl std::fmt::Display) -> ApiResponse {
     ApiResponse::error(e.to_string())
@@ -56,7 +57,7 @@ struct RefreshQuery {
 }
 
 async fn overview(state: GetState, permissions: GetPermissionManager, server: GetServer, Query(q): Query<RefreshQuery>) -> ApiResponseResult {
-    let any = [P_READ, P_MAP, P_PLUGIN, P_SETTINGS, P_CHAT].iter().any(|p| permissions.has_server_permission(p).is_ok());
+    let any = [P_READ, P_MAP, P_PLUGIN, P_SETTINGS, P_CHAT, P_CONTENT].iter().any(|p| permissions.has_server_permission(p).is_ok());
     if !any {
         permissions.has_server_permission(P_READ)?;
     }
@@ -269,13 +270,22 @@ struct TileQuery {
     dimension: String,
     x: i32,
     z: i32,
+    /// the region's mtime from the map index
+    v: Option<i64>,
+    #[serde(default = "one")]
+    scale: u32,
+}
+
+fn one() -> u32 {
+    1
 }
 
 async fn map_tile(state: GetState, permissions: GetPermissionManager, server: GetServer, Query(q): Query<TileQuery>) -> ApiResponseResult {
     permissions.has_server_permission(P_MAP)?;
     let ctx = ctx(&state, server).await?;
-    match media::map_tile(&ctx, &q.dimension, q.x, q.z).await {
-        Ok(Some(bytes)) => png(bytes, 30),
+    match media::map_tile(&ctx, &q.dimension, q.x, q.z, q.v, q.scale).await {
+        // the URL carries the region's mtime, so a cached copy is valid until the region changes
+        Ok(Some(bytes)) => png(bytes, if q.v.is_some() { 86400 } else { 30 }),
         Ok(None) => ApiResponse::error("region not found").with_status(axum::http::StatusCode::NOT_FOUND).ok(),
         Err(e) => Err(bad(format!("{e:#}"))),
     }
@@ -492,6 +502,266 @@ async fn update_quick_settings(
     json(result)
 }
 
+async fn world_state(state: GetState, permissions: GetPermissionManager, server: GetServer) -> ApiResponseResult {
+    permissions.has_server_permission(P_SETTINGS)?;
+    let ctx = ctx(&state, server).await?;
+    json(world_settings::read(&ctx).await.map_err(|e| bad(format!("{e:#}")))?)
+}
+
+async fn world_action(
+    state: GetState,
+    permissions: GetPermissionManager,
+    server: GetServer,
+    logger: GetServerActivityLogger,
+    shared::Payload(action): shared::Payload<world_settings::WorldAction>,
+) -> ApiResponseResult {
+    permissions.has_server_permission(P_SETTINGS)?;
+    action.validate().map_err(bad)?;
+    let ctx = ctx(&state, server).await?;
+    let result = world_settings::apply(&ctx, &action).await.map_err(|e| bad(format!("{e:#}")))?;
+    let detail = match &action {
+        world_settings::WorldAction::Time { value } => json!({ "time": value }),
+        world_settings::WorldAction::Weather { value } => json!({ "weather": value }),
+        world_settings::WorldAction::Spawn { x, y, z } => json!({ "spawn": [x, y, z] }),
+        world_settings::WorldAction::Border { center_x, center_z, size, .. } => json!({ "border": { "center_x": center_x, "center_z": center_z, "size": size } }),
+    };
+    logger.log("server:mcmanager.world", json!({ "change": detail, "live": result.live })).await;
+    json(result)
+}
+
+async fn server_icon(state: GetState, permissions: GetPermissionManager, server: GetServer) -> ApiResponseResult {
+    permissions.has_server_permission(P_SETTINGS)?;
+    let ctx = ctx(&state, server).await?;
+    match world_settings::icon(&ctx).await.map_err(bad)? {
+        Some(bytes) => ApiResponse::new(axum::body::Body::from(bytes))
+            .with_header("Content-Type", "image/png")
+            .with_header("Cache-Control", "private, no-cache")
+            .with_header("X-Content-Type-Options", "nosniff")
+            .ok(),
+        None => ApiResponse::error("no server icon").with_status(axum::http::StatusCode::NOT_FOUND).ok(),
+    }
+}
+
+#[derive(Deserialize)]
+struct IconPayload {
+    /// base64 PNG
+    data: String,
+}
+
+async fn set_server_icon(
+    state: GetState,
+    permissions: GetPermissionManager,
+    server: GetServer,
+    logger: GetServerActivityLogger,
+    shared::Payload(data): shared::Payload<IconPayload>,
+) -> ApiResponseResult {
+    use base64::Engine;
+    permissions.has_server_permission(P_SETTINGS)?;
+    if data.data.len() > 4 * 1024 * 1024 {
+        return ApiResponse::error("the icon is too large").ok();
+    }
+    let bytes = base64::engine::general_purpose::STANDARD.decode(data.data.trim()).map_err(|_| bad("invalid image data"))?;
+    let ctx = ctx(&state, server).await?;
+    let restart = world_settings::set_icon(&ctx, bytes).await.map_err(|e| bad(format!("{e:#}")))?;
+    logger.log("server:mcmanager.server-icon", json!({ "action": "set" })).await;
+    json(json!({ "restart": restart }))
+}
+
+async fn delete_server_icon(state: GetState, permissions: GetPermissionManager, server: GetServer, logger: GetServerActivityLogger) -> ApiResponseResult {
+    permissions.has_server_permission(P_SETTINGS)?;
+    let ctx = ctx(&state, server).await?;
+    let restart = world_settings::delete_icon(&ctx).await.map_err(|e| bad(format!("{e:#}")))?;
+    logger.log("server:mcmanager.server-icon", json!({ "action": "delete" })).await;
+    json(json!({ "restart": restart }))
+}
+
+// ------------------------------------------------------------------------------------------------
+// content
+
+async fn content_target(state: GetState, permissions: GetPermissionManager, server: GetServer, Query(q): Query<RefreshQuery>) -> ApiResponseResult {
+    permissions.has_server_permission(P_CONTENT)?;
+    let ctx = ctx(&state, server).await?;
+    let target = content::target(&ctx, q.refresh).await.map_err(|e| bad(format!("{e:#}")))?;
+    json(json!({ "target": target, "software": content::SOFTWARE }))
+}
+
+#[derive(Deserialize)]
+struct ContentSettingsPayload {
+    /// `null` keeps, `""` resets to detection
+    software: Option<String>,
+    minecraft_version: Option<String>,
+    /// `null` keeps, `""` removes
+    curseforge_key: Option<String>,
+}
+
+async fn content_settings(
+    state: GetState,
+    permissions: GetPermissionManager,
+    server: GetServer,
+    logger: GetServerActivityLogger,
+    shared::Payload(data): shared::Payload<ContentSettingsPayload>,
+) -> ApiResponseResult {
+    permissions.has_server_permission(P_CONTENT)?;
+    if let Some(sw) = &data.software
+        && !sw.is_empty()
+        && !content::SOFTWARE.contains(&sw.as_str())
+    {
+        return ApiResponse::error("software: unknown server software").ok();
+    }
+    if let Some(v) = &data.minecraft_version
+        && (v.len() > 32 || !v.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ' ')))
+    {
+        return ApiResponse::error("minecraft_version: invalid version").ok();
+    }
+    if let Some(k) = &data.curseforge_key
+        && (k.len() > 200 || k.contains(['\n', '\r', '\0']))
+    {
+        return ApiResponse::error("curseforge_key: invalid key").ok();
+    }
+    let ctx = ctx(&state, server).await?;
+    content::settings::update(&state, ctx.uuid(), data.software.as_deref(), data.minecraft_version.as_deref(), data.curseforge_key.as_deref())
+        .await
+        .map_err(|e| bad(format!("{e:#}")))?;
+    ctx.invalidate();
+    logger
+        .log(
+            "server:mcmanager.content-settings",
+            json!({ "software": data.software, "minecraft_version": data.minecraft_version, "curseforge_key": data.curseforge_key.as_ref().map(|k| if k.is_empty() { "removed" } else { "set" }) }),
+        )
+        .await;
+    let target = content::target(&ctx, true).await.map_err(|e| bad(format!("{e:#}")))?;
+    json(json!({ "target": target, "software": content::SOFTWARE }))
+}
+
+#[derive(Deserialize)]
+struct InstalledQuery {
+    kind: content::Kind,
+    #[serde(default)]
+    updates: bool,
+    #[serde(default)]
+    refresh: bool,
+}
+
+async fn content_installed(state: GetState, permissions: GetPermissionManager, server: GetServer, Query(q): Query<InstalledQuery>) -> ApiResponseResult {
+    permissions.has_server_permission(P_CONTENT)?;
+    let ctx = ctx(&state, server).await?;
+    let items = content::installed(&ctx, q.kind, q.updates, q.refresh).await.map_err(|e| bad(format!("{e:#}")))?;
+    json(json!({ "items": items }))
+}
+
+async fn content_search(state: GetState, permissions: GetPermissionManager, server: GetServer, Query(q): Query<content::SearchQuery>) -> ApiResponseResult {
+    permissions.has_server_permission(P_CONTENT)?;
+    if q.query.len() > 200 {
+        return ApiResponse::error("query: at most 200 characters").ok();
+    }
+    let ctx = ctx(&state, server).await?;
+    json(content::search(&ctx, &q).await.map_err(|e| bad(format!("{e:#}")))?)
+}
+
+#[derive(Deserialize)]
+struct FiltersQuery {
+    store: content::Store,
+    kind: content::Kind,
+}
+
+async fn content_filters(state: GetState, permissions: GetPermissionManager, server: GetServer, Query(q): Query<FiltersQuery>) -> ApiResponseResult {
+    permissions.has_server_permission(P_CONTENT)?;
+    let ctx = ctx(&state, server).await?;
+    let result = match q.store {
+        content::Store::Modrinth => json!(content::modrinth::filters(&state.client, &state, q.kind).await.map_err(|e| bad(format!("{e:#}")))?),
+        content::Store::Hangar => json!({ "categories": content::hangar::CATEGORIES.iter().map(|c| json!({ "name": c })).collect::<Vec<_>>() }),
+        content::Store::Curseforge => {
+            let key = content::settings::get(&state, ctx.uuid()).await.ok().and_then(|s| s.curseforge_key);
+            match key {
+                Some(key) => json!({ "categories": content::curseforge::categories(&state.client, &state, &key, q.kind).await.map_err(|e| bad(format!("{e:#}")))? }),
+                None => json!({ "categories": [] }),
+            }
+        }
+        content::Store::Spigot => json!({ "categories": [] }),
+    };
+    json(result)
+}
+
+#[derive(Deserialize)]
+struct ProjectQuery {
+    store: content::Store,
+    kind: content::Kind,
+    id: String,
+}
+
+async fn content_project(state: GetState, permissions: GetPermissionManager, server: GetServer, Query(q): Query<ProjectQuery>) -> ApiResponseResult {
+    permissions.has_server_permission(P_CONTENT)?;
+    if q.id.is_empty() || q.id.len() > 128 {
+        return ApiResponse::error("invalid project id").ok();
+    }
+    let ctx = ctx(&state, server).await?;
+    json(content::project(&ctx, q.store, q.kind, &q.id).await.map_err(|e| bad(format!("{e:#}")))?)
+}
+
+async fn content_install(
+    state: GetState,
+    permissions: GetPermissionManager,
+    server: GetServer,
+    logger: GetServerActivityLogger,
+    shared::Payload(req): shared::Payload<content::InstallRequest>,
+) -> ApiResponseResult {
+    permissions.has_server_permission(P_CONTENT)?;
+    if req.project_id.is_empty() || req.project_id.len() > 128 || req.version_id.as_ref().is_some_and(|v| v.len() > 128) {
+        return ApiResponse::error("invalid project").ok();
+    }
+    let ctx = ctx(&state, server).await?;
+    let plan = content::install(&ctx, &req).await.map_err(|e| bad(format!("{e:#}")))?;
+    if !req.dry_run {
+        logger
+            .log(
+                if req.replace.is_some() { "server:mcmanager.content-update" } else { "server:mcmanager.content-install" },
+                json!({
+                    "store": req.store,
+                    "kind": req.kind,
+                    "items": plan.items.iter().map(|i| json!({ "title": i.title, "version": i.version, "file": i.file_name, "replaces": i.replaces })).collect::<Vec<_>>(),
+                }),
+            )
+            .await;
+    }
+    json(plan)
+}
+
+#[derive(Deserialize)]
+struct ContentFilePayload {
+    kind: content::Kind,
+    file: String,
+    #[serde(default)]
+    enabled: bool,
+}
+
+async fn content_toggle(
+    state: GetState,
+    permissions: GetPermissionManager,
+    server: GetServer,
+    logger: GetServerActivityLogger,
+    shared::Payload(data): shared::Payload<ContentFilePayload>,
+) -> ApiResponseResult {
+    permissions.has_server_permission(P_CONTENT)?;
+    let ctx = ctx(&state, server).await?;
+    let file = content::set_enabled(&ctx, data.kind, &data.file, data.enabled).await.map_err(|e| bad(format!("{e:#}")))?;
+    logger.log("server:mcmanager.content-toggle", json!({ "kind": data.kind, "file": data.file, "enabled": data.enabled })).await;
+    json(json!({ "file": file }))
+}
+
+async fn content_remove(
+    state: GetState,
+    permissions: GetPermissionManager,
+    server: GetServer,
+    logger: GetServerActivityLogger,
+    shared::Payload(data): shared::Payload<ContentFilePayload>,
+) -> ApiResponseResult {
+    permissions.has_server_permission(P_CONTENT)?;
+    let ctx = ctx(&state, server).await?;
+    content::remove(&ctx, data.kind, &data.file).await.map_err(|e| bad(format!("{e:#}")))?;
+    logger.log("server:mcmanager.content-remove", json!({ "kind": data.kind, "file": data.file })).await;
+    json(json!({}))
+}
+
 pub fn router(state: &State) -> OpenApiRouter<State> {
     OpenApiRouter::new()
         .route("/overview", get(overview))
@@ -515,5 +785,16 @@ pub fn router(state: &State) -> OpenApiRouter<State> {
         .route("/map/pregenerate", get(pregen_status).post(pregen_start))
         .route("/chat", get(chat_history).post(chat_send))
         .route("/quick-settings", get(quick_settings).put(update_quick_settings))
+        .route("/quick-settings/world", get(world_state).post(world_action))
+        .route("/quick-settings/icon", get(server_icon).put(set_server_icon).delete(delete_server_icon))
+        .route("/content", get(content_target))
+        .route("/content/settings", axum::routing::put(content_settings))
+        .route("/content/installed", get(content_installed))
+        .route("/content/search", get(content_search))
+        .route("/content/filters", get(content_filters))
+        .route("/content/project", get(content_project))
+        .route("/content/install", post(content_install))
+        .route("/content/toggle", post(content_toggle))
+        .route("/content/remove", post(content_remove))
         .with_state(state.clone())
 }

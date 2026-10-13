@@ -24,6 +24,9 @@ use wings_api::client::WingsClient;
 
 static INFO_CACHE: LazyLock<Mutex<HashMap<uuid::Uuid, (Instant, ServerInfo)>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 const INFO_TTL: Duration = Duration::from_secs(120);
+/// One detection per server at a time (a map view fires many requests at once).
+static DETECTING: LazyLock<Mutex<HashMap<uuid::Uuid, std::sync::Arc<tokio::sync::Mutex<()>>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 
 pub struct Ctx {
     pub state: State,
@@ -31,13 +34,17 @@ pub struct Ctx {
     pub client: std::sync::Arc<WingsClient>,
     pub fs: WingsFs,
     pub settings: ExtensionSettingsData,
+    /// The node's host name (for reaching the game server directly, e.g. Query).
+    pub node_host: Option<String>,
 }
 
 impl Ctx {
     pub async fn new(state: &State, server: Server) -> anyhow::Result<Self> {
-        let client = std::sync::Arc::new(server.node.fetch_cached(&state.database).await?.api_client(&state.database).await?);
+        let node = server.node.fetch_cached(&state.database).await?;
+        let node_host = node.public_url.as_ref().unwrap_or(&node.url).host_str().map(str::to_string);
+        let client = std::sync::Arc::new(node.api_client(&state.database).await?);
         let fs = WingsFs { client: client.clone(), server: server.uuid };
-        Ok(Self { state: state.clone(), settings: settings::get(state).await, server, client, fs })
+        Ok(Self { state: state.clone(), settings: settings::get(state).await, server, client, fs, node_host })
     }
 
     pub fn uuid(&self) -> uuid::Uuid {
@@ -58,6 +65,14 @@ impl Ctx {
 
     /// Server detection, cached for two minutes (`refresh` bypasses the cache).
     pub async fn info(&self, refresh: bool) -> anyhow::Result<ServerInfo> {
+        if !refresh
+            && let Some((at, info)) = INFO_CACHE.lock().get(&self.server.uuid)
+            && at.elapsed() < INFO_TTL
+        {
+            return Ok(info.clone());
+        }
+        let lock = DETECTING.lock().entry(self.server.uuid).or_default().clone();
+        let _guard = lock.lock().await;
         if !refresh
             && let Some((at, info)) = INFO_CACHE.lock().get(&self.server.uuid)
             && at.elapsed() < INFO_TTL
@@ -128,9 +143,13 @@ impl Ctx {
                 Some("SPIGOT".into())
             } else if has("bukkit.yml", false) {
                 Some("PAPER".into())
-            } else if has("mods", true) && has(".fabric", true) {
+            } else if has("quilt-server-launcher.jar", false) || has(".quilt", true) {
+                Some("QUILT".into())
+            } else if has(".fabric", true) || has("fabric-server-launcher.properties", false) || has("fabric-server-launch.jar", false) {
                 Some("FABRIC".into())
-            } else if has("mods", true) {
+            } else if fs.list("libraries/net/neoforged/neoforge").await.ok().flatten().is_some_and(|e| !e.is_empty()) {
+                Some("NEOFORGE".into())
+            } else if fs.list("libraries/net/minecraftforge/forge").await.ok().flatten().is_some_and(|e| !e.is_empty()) || has("mods", true) {
                 Some("FORGE".into())
             } else if has("server.properties", false) {
                 Some("VANILLA".into())
@@ -170,6 +189,32 @@ impl Ctx {
             .or_else(|| level.version.clone())
             .or_else(|| mcjars.as_ref().filter(|_| !is_proxy).and_then(|b| b.version.clone()));
         let data_version = plugin.as_ref().and_then(|h| h.data_version).or(level.data_version);
+        // last resort for modded servers: the vanilla jar the launcher unpacked (versions/<mc>/)
+        let minecraft_version = match minecraft_version {
+            Some(v) => Some(v),
+            None if !is_proxy => fs
+                .list("versions")
+                .await
+                .ok()
+                .flatten()
+                .and_then(|e| e.into_iter().filter(|e| e.directory && e.name.chars().next().is_some_and(|c| c.is_ascii_digit())).map(|e| e.name).max()),
+            None => None,
+        };
+
+        // the server's own settings win over detection
+        let overrides = crate::content::settings::get(&self.state, self.server.uuid).await.unwrap_or_default();
+        let detected_software = software.clone();
+        let detected_minecraft_version = minecraft_version.clone();
+        let software_overridden = overrides.software.is_some();
+        let version_overridden = overrides.minecraft_version.is_some();
+        let software = overrides.software.or(software);
+        let minecraft_version = overrides.minecraft_version.or(minecraft_version);
+        if software_overridden && let Some(sw) = &software {
+            let (platform, _) = detect::platform_for(sw);
+            if plugin.is_none() {
+                plugin_platform = platform;
+            }
+        }
 
         Ok(ServerInfo {
             jar,
@@ -177,6 +222,10 @@ impl Ctx {
             mcjars,
             software,
             minecraft_version,
+            detected_software,
+            detected_minecraft_version,
+            software_overridden,
+            version_overridden,
             data_version,
             is_proxy,
             plugin_platform,
@@ -227,11 +276,16 @@ impl Ctx {
         self.assets_manager().stack(&version, pack, self.settings.max_resource_pack_mb as u64, layers).await
     }
 
-    /// Runs console commands (vanilla fallback when no plugin is installed).
+    /// Runs console commands (vanilla fallback when no plugin is installed). On Bukkit-based
+    /// servers vanilla commands are sent as `minecraft:<command>`, so a plugin that registers a
+    /// command of the same name can't change what they do (plain vanilla, Fabric and Forge have no
+    /// namespaced commands).
     pub async fn console(&self, commands: Vec<String>) -> anyhow::Result<()> {
         if commands.is_empty() {
             return Ok(());
         }
+        let bukkit = self.info(false).await.is_ok_and(|i| i.plugin_platform == PluginPlatform::Bukkit);
+        let commands: Vec<String> = if bukkit { commands.iter().map(|c| namespaced(c)).collect() } else { commands };
         for c in &commands {
             if c.contains('\n') || c.contains('\r') || c.len() > 1024 {
                 anyhow::bail!("invalid console command");
@@ -246,8 +300,59 @@ impl Ctx {
         Ok(())
     }
 
+    /// Where the game server can be reached directly: the allocation's alias or address, or the
+    /// node's host when it listens on every address.
+    pub fn query_host(&self) -> Option<String> {
+        let a = &self.server.allocation.as_ref()?.allocation;
+        if let Some(alias) = a.ip_alias.as_ref().filter(|a| !a.is_empty()) {
+            return Some(alias.to_string());
+        }
+        let ip = a.ip.ip();
+        if ip.is_unspecified() { self.node_host.clone() } else { Some(ip.to_string()) }
+    }
+
     /// The game port of the primary allocation.
     pub fn port(&self) -> Option<u16> {
         self.server.allocation.as_ref().map(|a| a.allocation.port as u16)
+    }
+}
+
+/// Vanilla commands the extension sends.
+const VANILLA: &[&str] = &[
+    "ban", "ban-ip", "clear", "defaultgamemode", "deop", "difficulty", "effect", "execute", "gamemode", "gamerule", "give", "item",
+    "kick", "kill", "list", "op", "pardon", "pardon-ip", "save-all", "say", "setworldspawn", "spawnpoint", "summon", "teleport", "tell",
+    "tellraw", "time", "title", "tp", "weather", "whitelist", "worldborder", "xp", "experience",
+];
+
+/// `tp a b` → `minecraft:tp a b`, also after `run` in `execute … run …`.
+pub fn namespaced(command: &str) -> String {
+    let execute = command.split(' ').next() == Some("execute");
+    let mut out = Vec::new();
+    let mut next_is_command = true;
+    for word in command.split(' ') {
+        if next_is_command && VANILLA.contains(&word) {
+            out.push(format!("minecraft:{word}"));
+        } else {
+            out.push(word.to_string());
+        }
+        // only `execute` has subcommands; anything else (message text) stays as it is
+        next_is_command = execute && word == "run";
+    }
+    out.join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn namespaces_vanilla_commands() {
+        assert_eq!(super::namespaced("gamemode creative Steve"), "minecraft:gamemode creative Steve");
+        assert_eq!(
+            super::namespaced("execute in minecraft:the_nether run tp Steve 1 2 3"),
+            "minecraft:execute in minecraft:the_nether run minecraft:tp Steve 1 2 3"
+        );
+        assert_eq!(super::namespaced("tellraw @a {\"text\":\"run time\"}"), "minecraft:tellraw @a {\"text\":\"run time\"}");
+        assert_eq!(super::namespaced("tellraw @a {\"text\":\"we run time out\"}"), "minecraft:tellraw @a {\"text\":\"we run time out\"}");
+        assert_eq!(super::namespaced("minecraft:kill Steve"), "minecraft:kill Steve");
+        assert_eq!(super::namespaced("customplugincmd x"), "customplugincmd x");
     }
 }

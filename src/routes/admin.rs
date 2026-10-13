@@ -31,14 +31,20 @@ async fn put_settings(
     permissions.has_admin_permission("extensions.manage")?;
     let mut settings = state.settings.get_mut().await?;
     let ext: &mut ExtensionSettingsData = settings.find_mut_extension_settings()?;
+    let packs_turned_off = ext.texture_packs && !data.texture_packs;
     *ext = data.clone();
     settings.save().await?;
     // switching user packs on/off changes what everyone sees
     crate::texture_packs::invalidate(None);
+    // turning user packs off removes them all; the panel defaults stay
+    let mut removed = 0;
+    if packs_turned_off {
+        removed = crate::texture_packs::purge_user_packs(&state, &data).await.map_err(|e| ApiResponse::error(format!("{e:#}")))?;
+    }
     logger
-        .log("settings:extensions:update", json!({ "extension": "dev.xcrafttm.mcmanager" }))
+        .log("settings:extensions:update", json!({ "extension": "dev.xcrafttm.mcmanager", "removed_user_texture_packs": removed }))
         .await;
-    ApiResponse::new_serialized(json!({ "settings": data })).ok()
+    ApiResponse::new_serialized(json!({ "settings": data, "removed_user_texture_packs": removed })).ok()
 }
 
 async fn clear_cache(state: GetState, permissions: GetPermissionManager, logger: GetAdminActivityLogger) -> ApiResponseResult {

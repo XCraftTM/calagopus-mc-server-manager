@@ -184,6 +184,17 @@ pub async fn delete(state: &shared::State, settings: &ExtensionSettingsData, own
     collect_garbage(state, settings, Some(&sha)).await
 }
 
+/// Deletes every user's own packs (the panel defaults stay). Used when an admin turns user packs
+/// off. Returns how many were removed.
+pub async fn purge_user_packs(state: &shared::State, settings: &ExtensionSettingsData) -> anyhow::Result<u64> {
+    let result = sqlx::query(sqlx::AssertSqlSafe(format!(r#"DELETE FROM "{PACKS}" WHERE user_uuid IS NOT NULL"#)))
+        .execute(state.database.write())
+        .await?;
+    invalidate(None);
+    collect_garbage(state, settings, None).await?;
+    Ok(result.rows_affected())
+}
+
 /// Removes stored files no pack refers to any more (`only`: just this one).
 pub async fn collect_garbage(state: &shared::State, settings: &ExtensionSettingsData, only: Option<&str>) -> anyhow::Result<()> {
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(

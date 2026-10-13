@@ -1,17 +1,20 @@
 import { faChevronDown, faChevronRight, faCube } from '@fortawesome/free-solid-svg-icons';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
+import { useQuery } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
 import { z } from 'zod';
 import Divider from '@/elements/layout/Divider.tsx';
 import { useUserSetting } from '@/lib/userSettings.ts';
 import { useServerCan } from '@/plugins/usePermissions.ts';
 import { useServerStore } from '@/stores/server.ts';
+import { PACKAGE, packsApi } from '../lib/api.ts';
 import { isMinecraftServer, PERMS } from '../lib/hooks.ts';
 import { useExtTranslations } from '../translations.ts';
 
 /** Our sidebar routes, in display order, with the permissions that make them visible. */
 export const SIDEBAR_ROUTES = [
   { path: '/minecraft/players', permission: [PERMS.read, PERMS.map, PERMS.chat] },
+  { path: '/minecraft/content', permission: [PERMS.content] },
   { path: '/minecraft/settings', permission: [PERMS.settings, PERMS.read, PERMS.map, PERMS.plugin] },
 ] as const;
 
@@ -23,9 +26,18 @@ export const isOurLink = (to: string | undefined) =>
 const ACCOUNT_PATH = '/account/minecraft/texture-packs';
 export const isOurAccountLink = (to: string | undefined) => to === ACCOUNT_PATH;
 
-/** The account sidebar has no categories either: our entry gets its own "Minecraft" header. */
+/**
+ * The account sidebar has no categories either: our entry gets its own "Minecraft" header. Both
+ * disappear when there is nothing to manage (user packs switched off and no panel defaults).
+ */
 export function AccountCategory({ children }: { children: ReactNode }) {
   const { t } = useExtTranslations();
+  const { data } = useQuery({
+    queryKey: ['extensions', PACKAGE, 'texture-packs', 'sidebar'],
+    queryFn: packsApi.list,
+    staleTime: 60_000,
+  });
+  if (!data || (!data.limits.uploads_allowed && data.defaults.length === 0)) return null;
   return (
     <>
       <Divider

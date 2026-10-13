@@ -264,18 +264,97 @@ export async function itemGeometry(server: string, item: IconInput): Promise<Ite
     return { kind: 'block', special: null, elements: model.elements, textures, tint: tintFor(model, item) };
   }
   if (model.layers.length === 0) return null;
-  // one double-sided plane per layer; later layers sit slightly in front
-  const elements: BlockElement[] = model.layers.map((texture, i) => ({
-    from: [0, 0, 8 + i * 0.02],
-    to: [16, 16, 8 + i * 0.02],
+  // like the game's generated item models: front and back 1/16 apart, with side faces along every
+  // edge between opaque and transparent pixels so the item has thickness
+  const planes: BlockElement[] = model.layers.map((texture, i) => ({
+    from: [0, 0, 7.5 - i * 0.01],
+    to: [16, 16, 8.5 + i * 0.01],
     shade: false,
     faces: {
       south: { texture, uv: [0, 0, 16, 16], tintindex: i },
       north: { texture, uv: [16, 0, 0, 16], tintindex: i },
     },
   }));
-  const textures = await texturesFor(server, elements);
-  return { kind: 'flat', special: null, elements, textures, tint: tintFor(model, item) };
+  const textures = await texturesFor(server, planes);
+  const sides = model.layers.flatMap((texture, i) => {
+    const img = textures.get(texture);
+    return img ? extrusion(img, texture, i) : [];
+  });
+  return { kind: 'flat', special: null, elements: [...planes, ...sides], textures, tint: tintFor(model, item) };
+}
+
+const extrusions = new Map<string, BlockElement[]>();
+
+/** Side faces of a flat item layer (runs of edge pixels merged into strips), cached per texture. */
+function extrusion(img: HTMLImageElement, texture: string, tintindex: number): BlockElement[] {
+  const key = `${img.src}|${tintindex}`;
+  const hit = extrusions.get(key);
+  if (hit) return hit;
+  const n = Math.min(img.naturalWidth, img.naturalHeight, 256);
+  if (n === 0) return [];
+  const { ctx } = makeCanvas(n, n);
+  // first frame of animated textures
+  ctx.drawImage(img, 0, 0, n, n, 0, 0, n, n);
+  let data: Uint8ClampedArray;
+  try {
+    data = ctx.getImageData(0, 0, n, n).data;
+  } catch {
+    return [];
+  }
+  const solid = (x: number, y: number) => x >= 0 && y >= 0 && x < n && y < n && data[(y * n + x) * 4 + 3] > 0;
+  const s = 16 / n;
+  const out: BlockElement[] = [];
+  const z0 = 7.5,
+    z1 = 8.5;
+  // left/right edges: vertical runs per column
+  for (const [dx, face] of [
+    [-1, 'west'],
+    [1, 'east'],
+  ] as const) {
+    for (let x = 0; x < n; x++) {
+      let y = 0;
+      while (y < n) {
+        if (!(solid(x, y) && !solid(x + dx, y))) {
+          y++;
+          continue;
+        }
+        const start = y;
+        while (y < n && solid(x, y) && !solid(x + dx, y)) y++;
+        const px = (dx < 0 ? x : x + 1) * s;
+        out.push({
+          from: [px, 16 - y * s, z0],
+          to: [px, 16 - start * s, z1],
+          faces: { [face]: { texture, uv: [x * s, start * s, (x + 1) * s, y * s], tintindex } },
+        });
+      }
+    }
+  }
+  // top/bottom edges: horizontal runs per row
+  for (const [dy, face] of [
+    [-1, 'up'],
+    [1, 'down'],
+  ] as const) {
+    for (let y = 0; y < n; y++) {
+      let x = 0;
+      while (x < n) {
+        if (!(solid(x, y) && !solid(x, y + dy))) {
+          x++;
+          continue;
+        }
+        const start = x;
+        while (x < n && solid(x, y) && !solid(x, y + dy)) x++;
+        const py = 16 - (dy < 0 ? y : y + 1) * s;
+        out.push({
+          from: [start * s, py, z0],
+          to: [x * s, py, z1],
+          faces: { [face]: { texture, uv: [start * s, y * s, x * s, (y + 1) * s], tintindex } },
+        });
+      }
+    }
+  }
+  if (extrusions.size > 500) extrusions.clear();
+  extrusions.set(key, out);
+  return out;
 }
 
 /** Icons get a margin of 2/16 on every side: the game doesn't clip models to the slot. */

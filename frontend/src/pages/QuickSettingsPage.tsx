@@ -31,6 +31,7 @@ import { useServerCan } from '@/plugins/usePermissions.ts';
 import { useToast } from '@/providers/ToastProvider.tsx';
 import McText from '../components/McText.tsx';
 import PluginBanner from '../components/PluginBanner.tsx';
+import WorldControls from '../components/WorldControls.tsx';
 import { api, qk } from '../lib/api.ts';
 import { useLangFns } from '../lib/gameData.ts';
 import { formatDuration, useCan, useOverview, usePlayers, useServerUuid } from '../lib/hooks.ts';
@@ -341,6 +342,7 @@ export default function QuickSettingsPage() {
         <Stack>
           <PluginBanner />
           {can.settings && <SettingsForm />}
+          {can.settings && info.layout && <WorldControls />}
           <div className='grid grid-cols-1 lg:grid-cols-2 gap-4'>
             <TitleCard title={t('overview.software', {})} icon={<FontAwesomeIcon icon={faServer} />}>
               <Stack gap='xs'>

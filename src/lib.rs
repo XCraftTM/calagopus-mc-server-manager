@@ -13,12 +13,14 @@ use std::sync::Arc;
 
 mod bridge;
 mod chat;
+pub mod content;
 mod ctx;
 mod detect;
 pub mod mc;
 mod media;
 pub mod nbt;
 mod notes;
+mod online;
 mod ping;
 mod players;
 mod plugin_jar;
@@ -27,6 +29,7 @@ mod routes;
 mod settings;
 mod texture_packs;
 mod wings;
+mod world_settings;
 
 pub const PACKAGE: &str = "dev.xcrafttm.mcmanager";
 
@@ -70,7 +73,8 @@ impl Extension for ExtensionStruct {
                     ("map", "Allows viewing the world map and player positions on it."),
                     ("plugin", "Allows installing the helper plugin into the server."),
                     ("chat", "Allows reading the in-game chat and sending messages under one's own name."),
-                    ("settings", "Allows changing common server settings (server.properties and game rules)."),
+                    ("settings", "Allows changing common server settings (server.properties, game rules, world spawn and border, server icon)."),
+                    ("content", "Allows browsing, installing, updating, disabling and removing plugins, mods and datapacks, and setting the server's content settings (CurseForge API key, version override)."),
                 ]),
             },
         )
@@ -88,6 +92,12 @@ impl Extension for ExtensionStruct {
                 if due {
                     *LAST_GC.lock() = Some(std::time::Instant::now());
                     let settings = settings::get(&state).await;
+                    // user packs left over from before an admin switched them off
+                    if !settings.texture_packs
+                        && let Err(e) = texture_packs::purge_user_packs(&state, &settings).await
+                    {
+                        tracing::warn!("removing user texture packs failed: {e:#}");
+                    }
                     if let Err(e) = texture_packs::collect_garbage(&state, &settings, None).await {
                         tracing::warn!("texture pack cleanup failed: {e:#}");
                     }

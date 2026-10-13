@@ -2,8 +2,17 @@ import { axiosInstance } from '@/api/axios.ts';
 import type {
   Advancements,
   ChatHistory,
+  ContentFilters,
+  ContentHit,
+  ContentKind,
+  ContentProject,
+  ContentSearchParams,
+  ContentStore,
+  ContentTarget,
   ExtensionSettings,
   HistoryEvent,
+  InstalledContent,
+  InstallPlan,
   InventoryOp,
   MapIndex,
   Note,
@@ -22,6 +31,8 @@ import type {
   TexturePackLimits,
   TexturePackList,
   TexturePackPreferences,
+  WorldAction,
+  WorldState,
 } from './types.ts';
 
 export const PACKAGE = 'dev.xcrafttm.mcmanager';
@@ -112,7 +123,63 @@ export const api = {
     server: string,
     patch: { properties: Record<string, string>; game_rules: Record<string, string> },
   ) => (await axiosInstance.put<QuickResult>(`${base(server)}/quick-settings`, patch)).data,
+  world: async (server: string) => (await axiosInstance.get<WorldState>(`${base(server)}/quick-settings/world`)).data,
+  worldAction: async (server: string, action: WorldAction) =>
+    (await axiosInstance.post<{ live: boolean }>(`${base(server)}/quick-settings/world`, action)).data,
+  iconUrl: (server: string, version: number) => `${base(server)}/quick-settings/icon?v=${version}`,
+  setIcon: async (server: string, data: string) =>
+    (await axiosInstance.put<{ restart: boolean }>(`${base(server)}/quick-settings/icon`, { data })).data,
+  deleteIcon: async (server: string) =>
+    (await axiosInstance.delete<{ restart: boolean }>(`${base(server)}/quick-settings/icon`)).data,
   json: async <T>(server: string, path: string) => (await axiosInstance.get<T>(assetUrl(server, path))).data,
+};
+
+type ContentTargetResponse = { target: ContentTarget; software: string[] };
+
+export const contentApi = {
+  target: async (server: string, refresh = false) =>
+    (
+      await axiosInstance.get<ContentTargetResponse>(`${base(server)}/content`, {
+        params: refresh ? { refresh: true } : {},
+      })
+    ).data,
+  saveSettings: async (
+    server: string,
+    patch: { software?: string; minecraft_version?: string; curseforge_key?: string },
+  ) => (await axiosInstance.put<ContentTargetResponse>(`${base(server)}/content/settings`, patch)).data,
+  installed: async (server: string, kind: ContentKind, updates: boolean, refresh = false) =>
+    (
+      await axiosInstance.get<{ items: InstalledContent[] }>(`${base(server)}/content/installed`, {
+        params: { kind, updates, refresh },
+      })
+    ).data.items,
+  search: async (server: string, params: ContentSearchParams, signal?: AbortSignal) =>
+    (
+      await axiosInstance.get<{ hits: ContentHit[]; total: number }>(`${base(server)}/content/search`, {
+        params,
+        signal,
+      })
+    ).data,
+  filters: async (server: string, store: ContentStore, kind: ContentKind) =>
+    (await axiosInstance.get<ContentFilters>(`${base(server)}/content/filters`, { params: { store, kind } })).data,
+  project: async (server: string, store: ContentStore, kind: ContentKind, id: string) =>
+    (await axiosInstance.get<ContentProject>(`${base(server)}/content/project`, { params: { store, kind, id } })).data,
+  install: async (
+    server: string,
+    req: {
+      store: ContentStore;
+      kind: ContentKind;
+      project_id: string;
+      version_id?: string | null;
+      replace?: string | null;
+      dependencies?: boolean;
+      dry_run?: boolean;
+    },
+  ) => (await axiosInstance.post<InstallPlan>(`${base(server)}/content/install`, req)).data,
+  toggle: async (server: string, kind: ContentKind, file: string, enabled: boolean) =>
+    (await axiosInstance.post<{ file: string }>(`${base(server)}/content/toggle`, { kind, file, enabled })).data,
+  remove: async (server: string, kind: ContentKind, file: string) =>
+    axiosInstance.post(`${base(server)}/content/remove`, { kind, file }),
 };
 
 /** Texture pack endpoints; the same shape for a user's own packs and the admin's defaults. */

@@ -1,6 +1,7 @@
 import { faCrosshairs, faMinus, faPlus } from '@fortawesome/free-solid-svg-icons';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
-import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { axiosInstance } from '@/api/axios.ts';
 import ActionIcon from '@/elements/buttons/ActionIcon.tsx';
 import Tooltip from '@/elements/overlays/Tooltip.tsx';
 import { useServerStore } from '@/stores/server.ts';
@@ -32,6 +33,159 @@ interface Props {
 
 const MIN_ZOOM = 1 / 16;
 const MAX_ZOOM = 8;
+/** Tiles fetched at once (the server renders a few at a time anyway). */
+const CONCURRENCY = 6;
+/** Decoded tiles kept in memory (bytes of RGBA). */
+const MAX_BYTES = 256 * 1024 * 1024;
+
+type Tile = { bitmap: ImageBitmap | null; failed: boolean; used: number; bytes: number };
+
+/** Smallest server-side tile size that still covers the screen pixels a region takes up. */
+function scaleFor(zoom: number) {
+  const px = 512 * zoom * (window.devicePixelRatio || 1);
+  let s = 1;
+  while (s < 16 && 512 / (s * 2) >= px) s *= 2;
+  return s;
+}
+
+/**
+ * Region tiles drawn on one canvas. Tiles load nearest to the middle of the view first, at most a
+ * few at a time; ones scrolled out of view before they arrive are cancelled. Decoding happens off
+ * the main thread (createImageBitmap), and zoomed out the server sends smaller tiles.
+ */
+function useTiles(server: string, dimension: string, visible: RegionInfo[], center: [number, number], zoom: number) {
+  const tiles = useRef(new Map<string, Tile>());
+  /** region → keys of its loaded tiles (any scale or version), for fallbacks while loading */
+  const byRegion = useRef(new Map<string, Set<string>>());
+  const inflight = useRef(new Map<string, AbortController>());
+  const bytes = useRef(0);
+  const [tick, setTick] = useState(0);
+  const frame = useRef(0);
+  const bump = useCallback(() => {
+    if (frame.current) return;
+    frame.current = requestAnimationFrame(() => {
+      frame.current = 0;
+      setTick((t) => t + 1);
+    });
+  }, []);
+
+  const scale = scaleFor(zoom);
+  const keyOf = (r: RegionInfo, s: number) => `${dimension}|${r.x}|${r.z}|${r.modified}|${s}`;
+  const regionKey = (r: RegionInfo) => `${dimension}|${r.x}|${r.z}`;
+
+  const evict = () => {
+    if (bytes.current <= MAX_BYTES) return;
+    const keep = new Set(visible.map((r) => keyOf(r, scale)));
+    const order = [...tiles.current.entries()].filter(([k]) => !keep.has(k)).sort((a, b) => a[1].used - b[1].used);
+    for (const [k, t] of order) {
+      if (bytes.current <= MAX_BYTES * 0.8) break;
+      t.bitmap?.close();
+      bytes.current -= t.bytes;
+      tiles.current.delete(k);
+      const rk = k.split('|').slice(0, 3).join('|');
+      byRegion.current.get(rk)?.delete(k);
+    }
+  };
+
+  // what to fetch: visible tiles at the current scale, nearest to the middle first
+  const wanted = useMemo(() => {
+    const [cx, cz] = center;
+    return visible
+      .map((r) => ({ r, d: Math.hypot(r.x * 512 + 256 - cx, r.z * 512 + 256 - cz) }))
+      .sort((a, b) => a.d - b.d)
+      .map(({ r }) => r);
+  }, [visible, center[0], center[1]]);
+
+  const schedule = useRef<() => void>(() => undefined);
+  schedule.current = () => {
+    const want = new Map(wanted.map((r) => [keyOf(r, scale), r]));
+    // cancel what is no longer on screen
+    for (const [k, c] of inflight.current) {
+      if (!want.has(k)) {
+        c.abort();
+        inflight.current.delete(k);
+      }
+    }
+    for (const [k, r] of want) {
+      if (inflight.current.size >= CONCURRENCY) break;
+      if (tiles.current.has(k) || inflight.current.has(k)) continue;
+      const controller = new AbortController();
+      inflight.current.set(k, controller);
+      const s = scale;
+      axiosInstance
+        .get<Blob>(`${tileUrl(server, dimension, r.x, r.z, r.modified)}&scale=${s}`, {
+          responseType: 'blob',
+          signal: controller.signal,
+        })
+        .then((res) => createImageBitmap(res.data))
+        .then(
+          (bitmap) => {
+            const size = bitmap.width * bitmap.height * 4;
+            tiles.current.set(k, { bitmap, failed: false, used: performance.now(), bytes: size });
+            bytes.current += size;
+            const rk = regionKey(r);
+            if (!byRegion.current.has(rk)) byRegion.current.set(rk, new Set());
+            byRegion.current.get(rk)!.add(k);
+            evict();
+          },
+          () => {
+            if (controller.signal.aborted) return;
+            // missing or unreadable regions stay empty instead of being asked for again
+            tiles.current.set(k, { bitmap: null, failed: true, used: performance.now(), bytes: 0 });
+          },
+        )
+        .finally(() => {
+          if (inflight.current.get(k) === controller) inflight.current.delete(k);
+          bump();
+          schedule.current();
+        });
+    }
+  };
+
+  useEffect(() => {
+    schedule.current();
+  }, [wanted, scale, server, dimension]);
+
+  useEffect(
+    () => () => {
+      for (const c of inflight.current.values()) c.abort();
+      inflight.current.clear();
+      for (const t of tiles.current.values()) t.bitmap?.close();
+      tiles.current.clear();
+      byRegion.current.clear();
+      bytes.current = 0;
+      if (frame.current) cancelAnimationFrame(frame.current);
+    },
+    [],
+  );
+
+  /** The best loaded bitmap for a region: the current scale, else the closest other one. */
+  const bitmapFor = (r: RegionInfo): ImageBitmap | null => {
+    const exact = tiles.current.get(keyOf(r, scale));
+    if (exact?.bitmap) {
+      exact.used = performance.now();
+      return exact.bitmap;
+    }
+    const keys = byRegion.current.get(regionKey(r));
+    if (!keys?.size) return null;
+    let best: { t: Tile; score: number } | null = null;
+    for (const k of keys) {
+      const t = tiles.current.get(k);
+      if (!t?.bitmap) continue;
+      const parts = k.split('|');
+      const s = Number(parts[4]);
+      // same version first, then the nearest scale (sharper preferred)
+      const score =
+        (Number(parts[3]) === r.modified ? 0 : 100) + Math.abs(Math.log2(s / scale)) + (s > scale ? 0.5 : 0);
+      if (!best || score < best.score) best = { t, score };
+    }
+    if (best) best.t.used = performance.now();
+    return best?.t.bitmap ?? null;
+  };
+
+  const done = visible.filter((r) => tiles.current.has(keyOf(r, scale))).length;
+  return { bitmapFor, done, tick };
+}
 
 /** Pan & zoom map of region tiles (1 px = 1 block at zoom 1). */
 export default function WorldMap({
@@ -112,17 +266,36 @@ export default function WorldMap({
   }, [regions, toWorld, size]);
 
   // tiles are rendered on demand by the server: show how many of the visible ones have arrived
-  const [loaded, setLoaded] = useState<Set<string>>(() => new Set());
-  const markLoaded = useCallback((key: string) => {
-    setLoaded((prev) => {
-      if (prev.has(key)) return prev;
-      const next = new Set(prev);
-      next.add(key);
-      return next;
-    });
-  }, []);
-  const loadedVisible = visible.filter((r) => loaded.has(`${r.x},${r.z},${r.modified}`)).length;
+  const { bitmapFor, done: loadedVisible, tick } = useTiles(server, dimension, visible, [view.x, view.z], view.zoom);
   const loading = visible.length - loadedVisible;
+
+  const canvas = useRef<HTMLCanvasElement>(null);
+  useLayoutEffect(() => {
+    const el = canvas.current;
+    if (!el) return;
+    const dpr = window.devicePixelRatio || 1;
+    const w = Math.round(size.w * dpr),
+      h = Math.round(size.h * dpr);
+    if (el.width !== w || el.height !== h) {
+      el.width = w;
+      el.height = h;
+    }
+    const ctx = el.getContext('2d');
+    if (!ctx) return;
+    ctx.clearRect(0, 0, w, h);
+    const tile = 512 * view.zoom * dpr;
+    for (const r of visible) {
+      const bitmap = bitmapFor(r);
+      if (!bitmap) continue;
+      // whole device pixels on both edges, so neighbouring tiles meet without seams
+      const x0 = Math.round(((r.x * 512 - view.x) * view.zoom + size.w / 2) * dpr);
+      const y0 = Math.round(((r.z * 512 - view.z) * view.zoom + size.h / 2) * dpr);
+      const x1 = Math.round(x0 + tile);
+      const y1 = Math.round(y0 + tile);
+      ctx.imageSmoothingEnabled = tile < bitmap.width;
+      ctx.drawImage(bitmap, x0, y0, x1 - x0, y1 - y0);
+    }
+  }, [visible, view, size, tick, dimension]);
 
   const zoomBy = (f: number) => setView((v) => ({ ...v, zoom: Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, v.zoom * f)) }));
 
@@ -221,28 +394,7 @@ export default function WorldMap({
           </span>
         </div>
       )}
-      {visible.map((r) => {
-        const pos = toScreen(r.x * 512, r.z * 512);
-        return (
-          <img
-            key={`${r.x},${r.z},${r.modified}`}
-            className='mcm-map-tile'
-            src={tileUrl(server, dimension, r.x, r.z, r.modified)}
-            alt=''
-            draggable={false}
-            loading='lazy'
-            onLoad={() => markLoaded(`${r.x},${r.z},${r.modified}`)}
-            onError={() => markLoaded(`${r.x},${r.z},${r.modified}`)}
-            style={{
-              left: pos.left,
-              top: pos.top,
-              width: 512 * view.zoom,
-              height: 512 * view.zoom,
-              imageRendering: view.zoom >= 1 ? 'pixelated' : 'auto',
-            }}
-          />
-        );
-      })}
+      <canvas ref={canvas} className='mcm-map-canvas' style={{ width: size.w, height: size.h }} />
       {markers.map((m) => {
         const pos = toScreen(m.x, m.z);
         if (pos.left < -40 || pos.top < -40 || pos.left > size.w + 40 || pos.top > size.h + 40) return null;

@@ -284,10 +284,22 @@ pub async fn list(ctx: &Ctx) -> anyhow::Result<PlayerList> {
         }
     } else if let Some(ping) = &ping {
         for (name, id) in &ping.sample {
-            if let Some(u) = parse_uuid(id) {
+            if let Some(u) = parse_uuid(id).filter(|u| !u.is_nil()) {
                 let entry = players.entry(u).or_insert_with(|| PlayerSummary { uuid: u, ..Default::default() });
                 entry.online = true;
                 entry.name.get_or_insert_with(|| name.clone());
+            }
+        }
+        // the sample lists at most 12 (or nobody with hide-online-players): ask Query / `/list`
+        if !sample_complete(ping)
+            && let Some(list) = crate::online::players(ctx).await
+        {
+            let by_name: HashMap<String, uuid::Uuid> = files.names.iter().map(|(u, n)| (n.to_lowercase(), *u)).collect();
+            for (name, id) in list {
+                let Some(u) = id.or_else(|| by_name.get(&name.to_lowercase()).copied()) else { continue };
+                let entry = players.entry(u).or_insert_with(|| PlayerSummary { uuid: u, ..Default::default() });
+                entry.online = true;
+                entry.name.get_or_insert(name);
             }
         }
     }
@@ -376,9 +388,26 @@ pub async fn online_state(ctx: &Ctx, uuid: uuid::Uuid, plugin_players: Option<&[
     match ping::ping(&ctx.client, ctx.uuid(), port).await {
         Ok(p) if p.online == 0 => OnlineState::Offline,
         Ok(p) if p.sample.iter().any(|(_, id)| parse_uuid(id) == Some(uuid)) => OnlineState::Online,
-        Ok(p) if p.sample.len() as i64 >= p.online => OnlineState::Offline,
+        Ok(p) if sample_complete(&p) => OnlineState::Offline,
+        Ok(_) => match crate::online::players(ctx).await {
+            Some(list) => {
+                let name = json_list(&ctx.fs, "usercache.json")
+                    .await
+                    .into_iter()
+                    .find(|e| e["uuid"].as_str().and_then(parse_uuid) == Some(uuid))
+                    .and_then(|e| e["name"].as_str().map(str::to_lowercase));
+                let online = list.iter().any(|(n, id)| *id == Some(uuid) || (id.is_none() && name.as_deref() == Some(n.to_lowercase().as_str())));
+                if online { OnlineState::Online } else { OnlineState::Offline }
+            }
+            None => OnlineState::Unknown,
+        },
         _ => OnlineState::Unknown,
     }
+}
+
+/// The status sample names everyone online (servers may hide it, or send placeholders).
+fn sample_complete(p: &ping::PingResult) -> bool {
+    p.sample.len() as i64 >= p.online && p.sample.iter().all(|(_, id)| parse_uuid(id).is_some_and(|u| !u.is_nil()))
 }
 
 async fn server_running(ctx: &Ctx) -> bool {

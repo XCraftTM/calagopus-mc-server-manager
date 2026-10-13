@@ -362,6 +362,10 @@ export interface ServerInfo {
   mcjars: McjarsBuild | null;
   software: string | null;
   minecraft_version: string | null;
+  detected_software: string | null;
+  detected_minecraft_version: string | null;
+  software_overridden: boolean;
+  version_overridden: boolean;
   data_version: number | null;
   is_proxy: boolean;
   plugin_platform: 'bukkit' | 'velocity' | 'none';
@@ -566,4 +570,173 @@ export interface QuickSettings {
 export interface QuickResult {
   live: string[];
   restart: string[];
+}
+
+export interface WorldBorder {
+  center_x: number;
+  center_z: number;
+  size: number;
+  damage_per_block: number;
+  safe_zone: number;
+  warning_blocks: number;
+  warning_time: number;
+}
+
+export interface WorldState {
+  running: boolean;
+  source: 'live' | 'files';
+  time: number | null;
+  weather: 'clear' | 'rain' | 'thunder' | null;
+  spawn: { x: number; y: number; z: number } | null;
+  border: WorldBorder | null;
+  icon: boolean;
+}
+
+export type WorldAction =
+  | { action: 'time'; value: string }
+  | { action: 'weather'; value: string }
+  | { action: 'spawn'; x: number; y: number; z: number }
+  | ({ action: 'border'; seconds?: number } & Partial<WorldBorder>);
+
+// ---------------------------------------------------------------------------------------------
+// content
+
+export type ContentKind = 'plugin' | 'mod' | 'datapack';
+export type ContentStore = 'modrinth' | 'hangar' | 'curseforge' | 'spigot';
+
+export interface KindTarget {
+  kind: ContentKind;
+  folder: string;
+  loaders: string[];
+  stores: ContentStore[];
+  hangar_platform: string | null;
+}
+
+export interface ContentTarget {
+  software: string | null;
+  minecraft_version: string | null;
+  detected_software: string | null;
+  detected_version: string | null;
+  software_overridden: boolean;
+  version_overridden: boolean;
+  kinds: KindTarget[];
+  curseforge: boolean;
+}
+
+export interface InstalledRef {
+  file: string;
+  version: string | null;
+  enabled: boolean;
+}
+
+export interface ContentHit {
+  store: ContentStore;
+  id: string;
+  slug: string;
+  title: string;
+  author: string | null;
+  description: string;
+  icon_url: string | null;
+  downloads: number;
+  follows: number | null;
+  updated: string | null;
+  categories: string[];
+  loaders: string[];
+  game_versions: string[];
+  client_side: string | null;
+  server_side: string | null;
+  url: string;
+  downloadable: boolean;
+  installed: InstalledRef | null;
+  compatible: boolean;
+}
+
+export interface ContentVersion {
+  store: ContentStore;
+  project_id: string;
+  id: string;
+  name: string;
+  number: string;
+  channel: 'release' | 'beta' | 'alpha';
+  date: string;
+  loaders: string[];
+  game_versions: string[];
+  file_name: string | null;
+  size: number | null;
+  external_url: string | null;
+  dependencies: { project_id: string; version_id: string | null; name: string | null; kind: string }[];
+  changelog: string | null;
+  compatible?: boolean;
+}
+
+export interface JarMeta {
+  id: string | null;
+  name: string | null;
+  version: string | null;
+  description: string | null;
+  authors: string[];
+  platform: string | null;
+  folia: boolean;
+  depends: string[];
+}
+
+export interface InstalledContent {
+  file: string;
+  kind: ContentKind;
+  enabled: boolean;
+  directory: boolean;
+  size: number;
+  modified: number;
+  sha256: string | null;
+  meta: JarMeta;
+  project: ContentHit | null;
+  version: ContentVersion | null;
+  update: ContentVersion | null;
+  update_error: string | null;
+}
+
+export interface ContentFilters {
+  categories: { name: string; id?: number; icon?: string | null; header?: string | null }[];
+  loaders?: string[];
+  game_versions?: string[];
+}
+
+export interface ContentProject {
+  project: ContentHit;
+  versions: ContentVersion[];
+  recommended: string | null;
+}
+
+export interface InstallPlan {
+  items: {
+    store: ContentStore;
+    project_id: string;
+    title: string;
+    icon_url: string | null;
+    version_id: string;
+    version: string;
+    file_name: string;
+    size: number | null;
+    replaces: string | null;
+    dependency: boolean;
+  }[];
+  manual: { title: string; url: string | null; reason: string }[];
+  satisfied: string[];
+  written: string[];
+}
+
+export interface ContentSearchParams {
+  store: ContentStore;
+  kind: ContentKind;
+  query?: string;
+  sort?: string;
+  offset?: number;
+  limit?: number;
+  categories?: string;
+  loaders?: string;
+  version?: string;
+  environments?: string;
+  open_source?: boolean;
+  show_unsupported?: boolean;
+  hide_installed?: boolean;
 }

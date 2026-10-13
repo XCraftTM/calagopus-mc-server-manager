@@ -1,4 +1,4 @@
-import { faCube, faPalette, faPeopleGroup, faSliders } from '@fortawesome/free-solid-svg-icons';
+import { faCube, faPalette, faPeopleGroup, faPuzzlePiece, faSliders } from '@fortawesome/free-solid-svg-icons';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import { lazy, type ReactElement } from 'react';
 import { Navigate, useParams } from 'react-router';
@@ -13,6 +13,7 @@ import { getExtTranslations } from './translations.ts';
 // pages are split into their own chunks; the panel renders routes inside <Suspense>
 const LazyPlayers = lazy(() => import('./pages/PlayersPage.tsx'));
 const LazySettings = lazy(() => import('./pages/QuickSettingsPage.tsx'));
+const LazyContent = lazy(() => import('./pages/ContentPage.tsx'));
 const LazyPacks = lazy(() => import('./pages/TexturePacksPage.tsx'));
 // every server page waits for the viewer's texture pack version (it is part of all asset URLs)
 const PlayersPage = () => (
@@ -25,6 +26,7 @@ const QuickSettingsPage = () => (
     <LazySettings />
   </PackGate>
 );
+const ContentPage = () => <LazyContent />;
 const TexturePacksPage = () => <LazyPacks />;
 /** Old links (overview, map) land on the players page. */
 const ToPlayers = ({ view }: { view?: string }) => {
@@ -57,6 +59,14 @@ class DevXcrafttmMcmanagerExtension extends Extension {
           path: '/minecraft/players/:player',
           element: PlayersPage,
           permission: PERMS.read,
+        })
+        .addServerRoute({
+          name: () => tr().t('sidebar.content', {}),
+          icon: faPuzzlePiece,
+          path: '/minecraft/content',
+          exact: true,
+          element: ContentPage,
+          permission: PERMS.content,
         })
         .addServerRoute({
           name: () => tr().t('sidebar.settings', {}),

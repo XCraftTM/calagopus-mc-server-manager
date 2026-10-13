@@ -19,6 +19,7 @@ export const PERMS = {
   plugin: 'mc-manager.plugin',
   chat: 'mc-manager.chat',
   settings: 'mc-manager.settings',
+  content: 'mc-manager.content',
 } as const;
 
 export function useServerUuid() {
@@ -67,6 +68,7 @@ export function useCan() {
     plugin: useServerCan(PERMS.plugin),
     chat: useServerCan(PERMS.chat),
     settings: useServerCan(PERMS.settings),
+    content: useServerCan(PERMS.content),
   };
 }
 

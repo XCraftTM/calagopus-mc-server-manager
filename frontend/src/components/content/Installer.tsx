@@ -1,0 +1,213 @@
+import { faArrowUpRightFromSquare, faDownload } from '@fortawesome/free-solid-svg-icons';
+import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
+import { Text } from '@mantine/core';
+import { createContext, type ReactNode, useContext, useState } from 'react';
+import { httpErrorToHuman } from '@/api/axios.ts';
+import Button from '@/elements/buttons/Button.tsx';
+import Badge from '@/elements/data-display/Badge.tsx';
+import Alert from '@/elements/feedback/Alert.tsx';
+import Group from '@/elements/layout/Group.tsx';
+import Stack from '@/elements/layout/Stack.tsx';
+import { Modal } from '@/elements/modals/Modal.tsx';
+import Code from '@/elements/typography/Code.tsx';
+import { useToast } from '@/providers/ToastProvider.tsx';
+import { contentApi } from '../../lib/api.ts';
+import { useServerUuid } from '../../lib/hooks.ts';
+import type { ContentStore, InstallPlan } from '../../lib/types.ts';
+import { useExtTranslations } from '../../translations.ts';
+import { ContentIcon, fileSize, StoreBadge, useContentRefresh, useKind } from './common.tsx';
+
+export interface InstallTarget {
+  store: ContentStore;
+  project_id: string;
+  version_id?: string | null;
+  replace?: string | null;
+  title: string;
+}
+
+interface InstallerApi {
+  /** Shows what will be installed (with dependencies) and installs after confirming. */
+  install: (target: InstallTarget, options?: { confirm?: boolean }) => Promise<boolean>;
+  /** Project id (or replaced file) being worked on. */
+  busy: Set<string>;
+}
+
+const InstallerContext = createContext<InstallerApi | null>(null);
+export const useInstaller = () => {
+  const i = useContext(InstallerContext);
+  if (!i) throw new Error('InstallerProvider missing');
+  return i;
+};
+
+/** Install / update flow with a confirmation listing every file (dependencies, replaced files). */
+export function InstallerProvider({ children, onChanged }: { children: ReactNode; onChanged: () => void }) {
+  const { t } = useExtTranslations();
+  const server = useServerUuid();
+  const { kind, target: kt } = useKind();
+  const { addToast } = useToast();
+  const refresh = useContentRefresh(server);
+  const [busy, setBusy] = useState<Set<string>>(new Set());
+  const [pending, setPending] = useState<{
+    target: InstallTarget;
+    plan: InstallPlan;
+    resolve: (ok: boolean) => void;
+  } | null>(null);
+  const [running, setRunning] = useState(false);
+
+  const mark = (key: string, on: boolean) =>
+    setBusy((b) => {
+      const next = new Set(b);
+      if (on) next.add(key);
+      else next.delete(key);
+      return next;
+    });
+
+  const run = async (target: InstallTarget) => {
+    const plan = await contentApi.install(server, {
+      store: target.store,
+      kind,
+      project_id: target.project_id,
+      version_id: target.version_id ?? null,
+      replace: target.replace ?? null,
+    });
+    addToast(
+      target.replace
+        ? t('content.updatedToast', { name: target.title })
+        : t('content.installedToast', { list: plan.items.map((i) => i.title).join(', ') }),
+      'success',
+    );
+    refresh();
+    onChanged();
+  };
+
+  const install: InstallerApi['install'] = async (target, options) => {
+    const key = target.replace ?? target.project_id;
+    mark(key, true);
+    try {
+      const plan = await contentApi.install(server, {
+        store: target.store,
+        kind,
+        project_id: target.project_id,
+        version_id: target.version_id ?? null,
+        replace: target.replace ?? null,
+        dry_run: true,
+      });
+      const simple = plan.items.length === 1 && plan.manual.length === 0;
+      if (simple && options?.confirm === false) {
+        await run(target);
+        return true;
+      }
+      return await new Promise<boolean>((resolve) => setPending({ target, plan, resolve }));
+    } catch (e) {
+      addToast(httpErrorToHuman(e), 'error');
+      return false;
+    } finally {
+      mark(key, false);
+    }
+  };
+
+  const close = (ok: boolean) => {
+    pending?.resolve(ok);
+    setPending(null);
+  };
+
+  const update = !!pending?.target.replace;
+  return (
+    <InstallerContext.Provider value={{ install, busy }}>
+      {children}
+      <Modal
+        opened={pending !== null}
+        onClose={() => !running && close(false)}
+        size='lg'
+        title={
+          pending
+            ? update
+              ? t('content.plan.updateTitle', { name: pending.target.title })
+              : t('content.plan.title', { name: pending.target.title })
+            : ''
+        }
+      >
+        {pending && (
+          <Stack>
+            <Text size='sm'>{t('content.plan.files', { folder: `${kt.folder}/` })}</Text>
+            <Stack gap='xs'>
+              {pending.plan.items.map((i) => (
+                <Group key={`${i.store}:${i.project_id}`} wrap='nowrap' gap='sm' className='mcm-plan-item'>
+                  <ContentIcon url={i.icon_url} size={36} />
+                  <Stack gap={2} className='min-w-0 flex-1'>
+                    <Group gap={6}>
+                      <Text fw={600} size='sm'>
+                        {i.title}
+                      </Text>
+                      <Badge size='sm' variant='default' tt='none'>
+                        {i.version}
+                      </Badge>
+                      <StoreBadge store={i.store} />
+                      {i.dependency && (
+                        <Badge size='sm' variant='light' color='gray'>
+                          {t('content.plan.dependency', {})}
+                        </Badge>
+                      )}
+                    </Group>
+                    <Text size='xs' c='dimmed' className='break-all'>
+                      <Code>{i.file_name}</Code> {fileSize(i.size)}
+                      {i.replaces &&
+                        i.replaces !== i.file_name &&
+                        ` · ${t('content.plan.replaces', { file: i.replaces })}`}
+                    </Text>
+                  </Stack>
+                </Group>
+              ))}
+            </Stack>
+            {pending.plan.satisfied.length > 0 && (
+              <Text size='xs' c='dimmed'>
+                {t('content.plan.satisfied', { list: pending.plan.satisfied.join(', ') })}
+              </Text>
+            )}
+            {pending.plan.manual.length > 0 && (
+              <Alert color='yellow' title={t('content.plan.manual', {})}>
+                <Stack gap={4}>
+                  {pending.plan.manual.map((m) => (
+                    <Text key={m.title} size='sm'>
+                      {m.url ? (
+                        <a href={m.url} target='_blank' rel='noreferrer'>
+                          {m.title} <FontAwesomeIcon icon={faArrowUpRightFromSquare} size='xs' />
+                        </a>
+                      ) : (
+                        <b>{m.title}</b>
+                      )}
+                      {` — ${m.reason}`}
+                    </Text>
+                  ))}
+                </Stack>
+              </Alert>
+            )}
+            <Group gap='xs'>
+              <Button
+                leftSection={<FontAwesomeIcon icon={faDownload} />}
+                loading={running}
+                disabled={pending.plan.items.length === 0}
+                onClick={async () => {
+                  setRunning(true);
+                  try {
+                    await run(pending.target);
+                    close(true);
+                  } catch (e) {
+                    addToast(httpErrorToHuman(e), 'error');
+                  } finally {
+                    setRunning(false);
+                  }
+                }}
+              >
+                {update ? t('content.plan.confirmUpdate', {}) : t('content.plan.confirm', {})}
+              </Button>
+              <Button variant='default' disabled={running} onClick={() => close(false)}>
+                {t('common.cancel', {})}
+              </Button>
+            </Group>
+          </Stack>
+        )}
+      </Modal>
+    </InstallerContext.Provider>
+  );
+}

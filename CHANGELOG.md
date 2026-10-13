@@ -3,6 +3,45 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.3.0] - 2026-10-13
+
+### Added
+
+- **Content** in the server's Minecraft section: plugins, mods and datapacks (whatever the server runs).
+  - Browse Modrinth, Hangar, CurseForge and SpigotMC. The search covers every store at once with the results
+    grouped by store, or one store with its own filters (Modrinth: categories, loaders, game version, client/server
+    environment, open source, hide installed, show unsupported).
+  - Installed projects are marked in the results. Install picks the newest compatible release and the file for the
+    server's own loader (Paper before Spigot before Bukkit, Folia only Folia builds), with required dependencies.
+    A confirmation lists every file.
+  - Installed tab: every file with its store, version and updates, enable/disable (`.disabled`), remove, update one
+    or all. Files are identified by hash (Modrinth SHA-1, Hangar SHA-256, CurseForge fingerprint), and updates stay
+    on the same variant: a Paper build is never replaced by the Spigot build of the same or a newer version.
+  - Settings: override the detected server software and Minecraft version (also used by the rest of the
+    extension), and a CurseForge API key per server (stored encrypted).
+- Quick Settings **World** card: time of day, weather, world spawn, world border (center, size, shrink/grow time,
+  damage, warnings) and the server icon (any image, scaled to 64×64). Live through commands while the server runs;
+  spawn and border are written to the world files of a stopped server, for every world format.
+- Player overview: a remembered switch to show armor and held items on the 3D model.
+- The helper plugin banner can be closed; it stays closed until the browser is closed (a newer plugin shows again).
+- Detection of Fabric, Quilt, Forge and NeoForge servers from their files, and the Minecraft version from
+  `versions/` as a last resort.
+
+### Changed
+
+- Held flat items have thickness like in game (side faces along the pixel edges) instead of looking like paper.
+- World map: tiles are drawn on one canvas and load from the middle of the view outwards, a few at a time; tiles
+  scrolled out of view are cancelled, zoomed out the server sends smaller tiles, decoded images are capped in
+  memory. The server renders at most a few regions at once, serves cached tiles without asking Wings and reuses
+  folder listings, so big maps no longer slow the panel down.
+- Vanilla commands go out as `minecraft:<command>` on Spigot/Paper servers (console fallbacks and the helper
+  plugin), so plugins that replace `/gamemode`, `/tp`, … can't break them.
+- Without the helper plugin, online players are found through Query (`enable-query=true`) or `/list uuids` when
+  the status ping doesn't list everyone; the world map shows online players at their last saved position even
+  with "Show offline players" off.
+- Turning off user texture packs in the admin settings deletes every user's own packs (after a confirmation; the
+  panel defaults stay), and the account sidebar hides Texture Packs when there is nothing to manage.
+
 ## [0.2.2] - 2026-10-12
 
 ### Fixed

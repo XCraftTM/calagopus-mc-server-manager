@@ -164,6 +164,19 @@ final class BukkitHandler implements BridgeServer.Handler {
             j.addProperty("entities", w.getEntities().size());
             Location spawn = w.getSpawnLocation();
             j.add("spawn", pos(spawn));
+            try {
+                org.bukkit.WorldBorder b = w.getWorldBorder();
+                JsonObject border = new JsonObject();
+                border.addProperty("center_x", b.getCenter().getX());
+                border.addProperty("center_z", b.getCenter().getZ());
+                border.addProperty("size", b.getSize());
+                border.addProperty("damage_per_block", b.getDamageAmount());
+                border.addProperty("safe_zone", b.getDamageBuffer());
+                border.addProperty("warning_blocks", b.getWarningDistance());
+                border.addProperty("warning_time", b.getWarningTime());
+                j.add("border", border);
+            } catch (Throwable ignored) {
+            }
             worlds.add(j);
         }
         o.add("worlds", worlds);
@@ -569,7 +582,7 @@ final class BukkitHandler implements BridgeServer.Handler {
         if (!body.has("color")) body.addProperty("color", "white");
         text.add(body);
         // nobody online: "No player was found" would be the only effect
-        Sync.global(plugin, () -> Bukkit.getOnlinePlayers().isEmpty() || Bukkit.dispatchCommand(Bukkit.getConsoleSender(), "tellraw @a " + text));
+        Sync.global(plugin, () -> Bukkit.getOnlinePlayers().isEmpty() || Bukkit.dispatchCommand(Bukkit.getConsoleSender(), "minecraft:tellraw @a " + text));
         plugin.getLogger().info("[Panel] <" + name + "> " + message);
         plugin.chat.add("panel", null, name, message, req.has("component") && req.get("component").isJsonObject() ? req.get("component") : null);
         return new JsonObject();
@@ -745,10 +758,10 @@ final class BukkitHandler implements BridgeServer.Handler {
                     // the OfflinePlayer API only knows the name of players in the server's profile cache
                     if (n != null && n.matches("[A-Za-z0-9_]{1,16}")) {
                         String cmd = switch (action) {
-                            case "op" -> "op " + n;
-                            case "deop" -> "deop " + n;
-                            case "whitelist_add" -> "whitelist add " + n;
-                            default -> "whitelist remove " + n;
+                            case "op" -> "minecraft:op " + n;
+                            case "deop" -> "minecraft:deop " + n;
+                            case "whitelist_add" -> "minecraft:whitelist add " + n;
+                            default -> "minecraft:whitelist remove " + n;
                         };
                         Bukkit.dispatchCommand(Bukkit.getConsoleSender(), cmd);
                     } else if (action.startsWith("whitelist")) {
@@ -833,6 +846,8 @@ final class BukkitHandler implements BridgeServer.Handler {
 
     /** JSON text goes through the vanilla commands, so components work on Spigot and Paper alike. */
     private void tellraw(Player p, String command, String json) throws Exception {
+        // namespaced, so plugins that replace the vanilla command can't break it
+        if (!command.startsWith("minecraft:")) command = "minecraft:" + command;
         String cmd = command.contains("%s") ? String.format(command, p.getName()) + " " + json : command + " " + p.getName() + " " + json;
         Sync.global(plugin, () -> Bukkit.dispatchCommand(Bukkit.getConsoleSender(), cmd));
     }

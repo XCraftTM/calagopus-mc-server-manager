@@ -41,6 +41,11 @@ pub struct ServerInfo {
     /// Upper-case software name (PAPER, PURPUR, VELOCITY, VANILLA, FABRIC, ...)
     pub software: Option<String>,
     pub minecraft_version: Option<String>,
+    /// What detection found, before the server's overrides.
+    pub detected_software: Option<String>,
+    pub detected_minecraft_version: Option<String>,
+    pub software_overridden: bool,
+    pub version_overridden: bool,
     pub data_version: Option<i32>,
     pub is_proxy: bool,
     pub plugin_platform: PluginPlatform,

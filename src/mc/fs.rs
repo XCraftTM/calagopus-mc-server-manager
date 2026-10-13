@@ -22,6 +22,13 @@ pub trait ServerFs: Send + Sync {
     /// SHA-256 of a file (hex). `Ok(None)` when it does not exist.
     async fn sha256(&self, path: &str) -> anyhow::Result<Option<String>>;
     async fn create_dir(&self, path: &str) -> anyhow::Result<()>;
+    /// Deletes files or folders (names inside `dir`).
+    async fn delete(&self, dir: &str, names: &[String]) -> anyhow::Result<()>;
+    /// Renames `from` to `to` inside `dir`.
+    async fn rename(&self, dir: &str, from: &str, to: &str) -> anyhow::Result<()>;
+    /// Hashes of several files at once, by path. `algorithm`: `sha1`, `sha256` or `curseforge`
+    /// (CurseForge's MurmurHash2 fingerprint, as a decimal number).
+    async fn fingerprints(&self, paths: &[String], algorithm: &str) -> anyhow::Result<std::collections::HashMap<String, String>>;
 }
 
 pub async fn read_string(fs: &dyn ServerFs, path: &str, max_size: u64) -> anyhow::Result<Option<String>> {
@@ -98,6 +105,39 @@ impl ServerFs for LocalFs {
     async fn create_dir(&self, path: &str) -> anyhow::Result<()> {
         tokio::fs::create_dir_all(self.resolve(path)).await?;
         Ok(())
+    }
+
+    async fn delete(&self, dir: &str, names: &[String]) -> anyhow::Result<()> {
+        for n in names {
+            let p = self.resolve(dir).join(n);
+            if p.is_dir() {
+                tokio::fs::remove_dir_all(p).await?;
+            } else {
+                tokio::fs::remove_file(p).await?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn rename(&self, dir: &str, from: &str, to: &str) -> anyhow::Result<()> {
+        tokio::fs::rename(self.resolve(dir).join(from), self.resolve(dir).join(to)).await?;
+        Ok(())
+    }
+
+    async fn fingerprints(&self, paths: &[String], algorithm: &str) -> anyhow::Result<std::collections::HashMap<String, String>> {
+        use sha2::Digest;
+        let mut out = std::collections::HashMap::new();
+        for p in paths {
+            let Some(bytes) = self.read(p, u64::MAX).await? else { continue };
+            let v = match algorithm {
+                "sha1" => hex::encode(sha1::Sha1::digest(&bytes)),
+                "sha256" => hex::encode(sha2::Sha256::digest(&bytes)),
+                "curseforge" => crate::content::jar::curseforge_fingerprint(&bytes).to_string(),
+                _ => anyhow::bail!("unknown algorithm"),
+            };
+            out.insert(p.clone(), v);
+        }
+        Ok(out)
     }
 }
 

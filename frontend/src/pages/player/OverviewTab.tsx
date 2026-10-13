@@ -2,6 +2,7 @@ import { faFlask, faHeartPulse, faInfo, faPlus, faSliders, faTrash, faUser } fro
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import { Slider, Text } from '@mantine/core';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { z } from 'zod';
 import ActionIcon from '@/elements/buttons/ActionIcon.tsx';
 import Button from '@/elements/buttons/Button.tsx';
 import TitleCard from '@/elements/data-display/TitleCard.tsx';
@@ -11,6 +12,7 @@ import Switch from '@/elements/input/Switch.tsx';
 import Group from '@/elements/layout/Group.tsx';
 import Stack from '@/elements/layout/Stack.tsx';
 import Tooltip from '@/elements/overlays/Tooltip.tsx';
+import { useUserSetting } from '@/lib/userSettings.ts';
 import { useKeyboardShortcut } from '@/plugins/quick-actions/useKeyboardShortcuts.ts';
 import { useServerStore } from '@/stores/server.ts';
 import { viewFromSpec } from '../../components/ItemBuilder.tsx';
@@ -184,8 +186,11 @@ function Effects({
   );
 }
 
+const BOOL = z.boolean();
+
 export default function OverviewTab({ detail }: { detail: PlayerDetail }) {
   const { t } = useExtTranslations();
+  const [showEquipment, setShowEquipment] = useUserSetting('dev.xcrafttm.mcmanager::model_show_equipment', BOOL, true);
   const names = useLangFns();
   const can = useCan();
   const view = detail.data!;
@@ -263,7 +268,20 @@ export default function OverviewTab({ detail }: { detail: PlayerDetail }) {
       <Stack>
         <TitleCard title={t('overview.appearance', {})} icon={<FontAwesomeIcon icon={faUser} />}>
           <Stack align='center' gap='sm'>
-            <PlayerModel uuid={view.uuid} name={detail.summary.name} texture={detail.summary.skin} size={280} />
+            <PlayerModel
+              uuid={view.uuid}
+              name={detail.summary.name}
+              texture={detail.summary.skin}
+              size={280}
+              equipment={showEquipment ? view.equipment : null}
+              mainHand={showEquipment ? (view.inventory.find((i) => i.slot === view.selected_slot) ?? null) : null}
+            />
+            <Switch
+              size='xs'
+              label={t('overview.showEquipment', {})}
+              checked={showEquipment}
+              onChange={(e) => setShowEquipment(e.currentTarget.checked)}
+            />
             <GameModeSwitcher value={view.gamemode} editable={editable} onChange={(g) => patch({ gamemode: g })} />
             <Text size='sm' fw={600}>
               {t(`gamemode.${view.gamemode}`, {})}

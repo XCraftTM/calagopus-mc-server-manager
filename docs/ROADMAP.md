@@ -1,6 +1,6 @@
 # Roadmap
 
-The sidebar section **Minecraft** is built to grow. Done so far: **Overview**, **Players**, **World Map**.
+The sidebar section **Minecraft** is built to grow. Done so far: **Players** (list, World Map, Chat), **Content**, **Quick Settings**; texture packs in the account settings.
 
 ## Players (done in 0.1, ideas for later)
 
@@ -17,17 +17,20 @@ The sidebar section **Minecraft** is built to grow. Done so far: **Overview**, *
 - [ ] "Compare" two players' stats, leaderboards per statistic
 - [ ] Offline player search by name history (Mojang name lookups)
 - [ ] Bulk actions on the player list (whitelist several, kick all, message all)
-- [ ] Live chat log and chat as console, per player chat history (opt-in, privacy)
+- [x] Live chat log and chatting under the panel name
+- [ ] Per player chat history (opt-in, privacy)
 - [ ] Alt-account detection by shared IPs (moderators only)
 - [ ] Recipe book editor, scoreboard/team membership, attribute editor
 - [ ] Bedrock (Geyser/Floodgate) players: show the platform and the Xbox gamertag
 
 ## Content
 
-- [ ] Installed plugins / mods / datapacks with versions, enable/disable (rename to `.disabled`)
-- [ ] Update checks against Modrinth / Hangar / SpigotMC / CurseForge by jar hash
-- [ ] One-click install from Modrinth and Hangar with dependency resolution
-- [ ] Datapack manager per world, resource pack preview from `server.properties`
+- [x] Installed plugins / mods / datapacks with versions, enable/disable (rename to `.disabled`)
+- [x] Update checks against Modrinth / Hangar / CurseForge by hash (SpigotMC for files the panel installed)
+- [x] One-click install from Modrinth, Hangar, CurseForge and SpigotMC with dependency resolution
+- [x] Override of the detected software and Minecraft version
+- [ ] Datapacks of other worlds than the main one, resource pack preview from `server.properties`
+- [ ] Modpacks (Modrinth `.mrpack`, CurseForge) and changelogs between installed and new versions
 
 ## Configs
 
@@ -35,17 +38,18 @@ The sidebar section **Minecraft** is built to grow. Done so far: **Overview**, *
       `paper-world-defaults.yml`, `velocity.toml`, `purpur.yml` with descriptions, defaults and
       validation per version
 - [ ] Diff against the defaults of the detected version (from mcjars.app config data)
-- [ ] Gamerules editor (live through the plugin, otherwise `level.dat`)
+- [x] Common game rules (live through `/gamerule`, otherwise the world files)
 
 ## Quick Settings
 
-- [ ] Difficulty, game mode, PvP, whitelist, max players, MOTD (with the game's text renderer),
+- [x] Difficulty, game mode, PvP, whitelist, max players, MOTD (with the game's text renderer),
       view/simulation distance, server icon upload with preview
-- [ ] Time and weather control, world border, spawn point
+- [x] Time and weather control, world border, spawn point
 
 ## Worlds
 
 - [ ] World list with size, seed, last played; download, reset, import
+- [x] Map: tiles load from the middle of the view, smaller tiles when zoomed out, limited server-side rendering
 - [ ] Map: biome and height views, chunk/region boundaries, prune unused chunks (by InhabitedTime)
 - [ ] Entity and tile-entity counts per chunk (lag finder), loaded chunks heat map via the plugin
 

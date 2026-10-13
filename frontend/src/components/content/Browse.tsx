@@ -1,0 +1,593 @@
+import {
+  faArrowUpRightFromSquare,
+  faCheck,
+  faChevronLeft,
+  faChevronRight,
+  faDownload,
+  faGear,
+  faMagnifyingGlass,
+} from '@fortawesome/free-solid-svg-icons';
+import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
+import { Button as LinkButton, Text } from '@mantine/core';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
+import { useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router';
+import { httpErrorToHuman } from '@/api/axios.ts';
+import Button from '@/elements/buttons/Button.tsx';
+import Badge from '@/elements/data-display/Badge.tsx';
+import Card from '@/elements/data-display/Card.tsx';
+import Alert from '@/elements/feedback/Alert.tsx';
+import Spinner from '@/elements/feedback/Spinner.tsx';
+import Checkbox from '@/elements/input/Checkbox.tsx';
+import Select from '@/elements/input/Select.tsx';
+import TextInput from '@/elements/input/TextInput.tsx';
+import Group from '@/elements/layout/Group.tsx';
+import SegmentedControl from '@/elements/layout/SegmentedControl.tsx';
+import Stack from '@/elements/layout/Stack.tsx';
+import { contentApi, qk } from '../../lib/api.ts';
+import { relativeTime, useServerUuid } from '../../lib/hooks.ts';
+import type { ContentHit, ContentSearchParams, ContentStore, ContentTarget } from '../../lib/types.ts';
+import { useExtTranslations } from '../../translations.ts';
+import { ContentIcon, compact, StoreBadge, useKind } from './common.tsx';
+import { useInstaller } from './Installer.tsx';
+import ProjectModal from './ProjectModal.tsx';
+
+/** Modrinth mixes loaders into a project's categories; they aren't topics. */
+const LOADERS = new Set([
+  'bukkit',
+  'spigot',
+  'paper',
+  'purpur',
+  'folia',
+  'velocity',
+  'bungeecord',
+  'waterfall',
+  'sponge',
+  'fabric',
+  'forge',
+  'neoforge',
+  'quilt',
+  'datapack',
+  'geyser',
+  'minecraft',
+]);
+
+const SORTS = ['relevance', 'downloads', 'follows', 'newest', 'updated'] as const;
+const PAGE = 20;
+
+function useDebounced<T>(value: T, ms: number) {
+  const [v, setV] = useState(value);
+  useEffect(() => {
+    const id = window.setTimeout(() => setV(value), ms);
+    return () => window.clearTimeout(id);
+  }, [value, ms]);
+  return v;
+}
+
+const label = (s: string) => s.replace(/[-_]/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+
+/** One search result: what it is, and Install / Installed right under it. */
+function HitCard({ hit, onOpen, showStore }: { hit: ContentHit; onOpen: () => void; showStore?: boolean }) {
+  const { t } = useExtTranslations();
+  const installer = useInstaller();
+  const projectId = hit.store === 'hangar' ? hit.slug : hit.id;
+  return (
+    <Card withBorder padding='sm' className='mcm-hit'>
+      <Group wrap='nowrap' align='flex-start' gap='sm'>
+        <button type='button' className='mcm-hit-icon' onClick={onOpen} aria-label={hit.title}>
+          <ContentIcon url={hit.icon_url} size={52} />
+        </button>
+        <Stack gap={4} className='min-w-0 flex-1'>
+          <Group gap={6} wrap='wrap'>
+            <button type='button' className='mcm-hit-title' onClick={onOpen}>
+              {hit.title}
+            </button>
+            {hit.author && (
+              <Text size='xs' c='dimmed'>
+                {t('content.by', { author: hit.author })}
+              </Text>
+            )}
+            {showStore && <StoreBadge store={hit.store} />}
+          </Group>
+          <Text size='sm' c='dimmed' lineClamp={2}>
+            {hit.description}
+          </Text>
+          <Group gap={6} wrap='wrap'>
+            <Text size='xs' c='dimmed'>
+              <FontAwesomeIcon icon={faDownload} /> {compact(hit.downloads)}
+            </Text>
+            {hit.updated && (
+              <Text size='xs' c='dimmed'>
+                {t('content.updatedAgo', { time: relativeTime(Date.parse(hit.updated)) })}
+              </Text>
+            )}
+            {hit.categories
+              .filter((c) => !LOADERS.has(c))
+              .slice(0, 3)
+              .map((c) => (
+                <Badge key={c} size='xs' variant='default'>
+                  {label(c)}
+                </Badge>
+              ))}
+            {!hit.compatible && (
+              <Badge size='xs' color='red' variant='light'>
+                {t('content.unsupported', {})}
+              </Badge>
+            )}
+          </Group>
+          <Group gap='xs' mt={2}>
+            {hit.installed ? (
+              <Badge color='green' tt='none' leftSection={<FontAwesomeIcon icon={faCheck} />}>
+                {hit.installed.version
+                  ? t('content.installedVersion', { version: hit.installed.version })
+                  : t('content.installedBadge', {})}
+              </Badge>
+            ) : hit.downloadable ? (
+              <Button
+                size='xs'
+                leftSection={<FontAwesomeIcon icon={faDownload} />}
+                loading={installer.busy.has(projectId)}
+                disabled={!hit.compatible}
+                onClick={() => void installer.install({ store: hit.store, project_id: projectId, title: hit.title })}
+              >
+                {t('content.install', {})}
+              </Button>
+            ) : (
+              <LinkButton
+                size='xs'
+                variant='default'
+                component='a'
+                href={hit.url}
+                target='_blank'
+                rel='noreferrer'
+                leftSection={<FontAwesomeIcon icon={faArrowUpRightFromSquare} />}
+              >
+                {t('content.notDownloadable', {})}
+              </LinkButton>
+            )}
+            {hit.installed && !hit.installed.enabled && (
+              <Badge color='gray' variant='light'>
+                {t('content.disabledBadge', {})}
+              </Badge>
+            )}
+            <Button size='xs' variant='subtle' onClick={onOpen}>
+              {t('content.versions', {})}
+            </Button>
+          </Group>
+        </Stack>
+      </Group>
+    </Card>
+  );
+}
+
+interface Filters {
+  categories: string[];
+  loaders: string[] | null;
+  version: string | null;
+  environments: string[];
+  openSource: boolean;
+  hideInstalled: boolean;
+  showUnsupported: boolean;
+}
+
+const NO_FILTERS: Filters = {
+  categories: [],
+  loaders: null,
+  version: null,
+  environments: [],
+  openSource: false,
+  hideInstalled: false,
+  showUnsupported: false,
+};
+
+/** Filter panel; what it offers depends on the store (Modrinth has the most). */
+function FilterPanel({
+  store,
+  target,
+  filters,
+  onChange,
+}: {
+  store: ContentStore;
+  target: ContentTarget;
+  filters: Filters;
+  onChange: (f: Filters) => void;
+}) {
+  const { t } = useExtTranslations();
+  const server = useServerUuid();
+  const { kind, target: kt } = useKind();
+  const { data } = useQuery({
+    queryKey: qk(server, 'content', 'filters', store, kind),
+    queryFn: () => contentApi.filters(server, store, kind),
+    staleTime: 3600_000,
+    enabled: store !== 'spigot',
+  });
+  const set = (patch: Partial<Filters>) => onChange({ ...filters, ...patch });
+  const toggle = (list: string[], v: string) => (list.includes(v) ? list.filter((x) => x !== v) : [...list, v]);
+  const loaders = filters.loaders ?? kt.loaders;
+  const categories = (data?.categories ?? []).filter((c) => store !== 'modrinth' || c.header === 'categories');
+
+  return (
+    <Stack gap='md' className='mcm-filters'>
+      <Group justify='space-between'>
+        <Text fw={600}>{t('content.filters.title', {})}</Text>
+        <Button size='compact-xs' variant='subtle' onClick={() => onChange(NO_FILTERS)}>
+          {t('content.filters.clear', {})}
+        </Button>
+      </Group>
+      <Stack gap={6}>
+        <Checkbox
+          label={t('content.filters.hideInstalled', {})}
+          checked={filters.hideInstalled}
+          onChange={(e) => set({ hideInstalled: e.currentTarget.checked })}
+        />
+        {store !== 'spigot' && (
+          <Checkbox
+            label={t('content.filters.showUnsupported', {})}
+            checked={filters.showUnsupported}
+            onChange={(e) => set({ showUnsupported: e.currentTarget.checked })}
+          />
+        )}
+        {store === 'modrinth' && (
+          <Checkbox
+            label={t('content.filters.openSource', {})}
+            checked={filters.openSource}
+            onChange={(e) => set({ openSource: e.currentTarget.checked })}
+          />
+        )}
+      </Stack>
+
+      {store === 'modrinth' && kind !== 'datapack' && (
+        <Stack gap={6}>
+          <Text size='sm' fw={600}>
+            {t('content.filters.environment', {})}
+          </Text>
+          {(['client', 'server'] as const).map((env) => (
+            <Checkbox
+              key={env}
+              label={t(`content.filters.${env}`, {})}
+              checked={filters.environments.includes(env)}
+              onChange={() => set({ environments: toggle(filters.environments, env) })}
+            />
+          ))}
+        </Stack>
+      )}
+
+      {store === 'modrinth' && !filters.showUnsupported && (
+        <>
+          <Select
+            label={t('content.filters.gameVersion', {})}
+            searchable
+            value={filters.version ?? target.minecraft_version ?? null}
+            onChange={(v) => set({ version: v })}
+            data={(data?.game_versions ?? []).slice(0, 300)}
+          />
+          {kind !== 'datapack' && (
+            <Stack gap={6}>
+              <Text size='sm' fw={600}>
+                {t('content.filters.loaders', {})}
+              </Text>
+              {(data?.loaders ?? kt.loaders)
+                .filter((l) => (kind === 'plugin' ? true : !['datapack'].includes(l)))
+                .map((l) => (
+                  <Checkbox
+                    key={l}
+                    label={label(l)}
+                    checked={loaders.includes(l)}
+                    onChange={() => {
+                      const next = toggle(loaders, l);
+                      set({ loaders: next.length ? next : null });
+                    }}
+                  />
+                ))}
+            </Stack>
+          )}
+        </>
+      )}
+
+      {store === 'modrinth' && categories.length > 0 && (
+        <Stack gap={6}>
+          <Text size='sm' fw={600}>
+            {t('content.filters.categories', {})}
+          </Text>
+          {categories.map((c) => (
+            <Checkbox
+              key={c.name}
+              label={label(c.name)}
+              checked={filters.categories.includes(c.name)}
+              onChange={() => set({ categories: toggle(filters.categories, c.name) })}
+            />
+          ))}
+        </Stack>
+      )}
+
+      {(store === 'hangar' || store === 'curseforge') && categories.length > 0 && (
+        <Select
+          label={t('content.filters.category', {})}
+          clearable
+          placeholder={t('content.filters.anyCategory', {})}
+          value={filters.categories[0] ?? null}
+          onChange={(v) => set({ categories: v ? [v] : [] })}
+          data={categories.map((c) => ({ value: c.id !== undefined ? String(c.id) : c.name, label: label(c.name) }))}
+        />
+      )}
+    </Stack>
+  );
+}
+
+function searchParams(
+  store: ContentStore,
+  kind: ContentSearchParams['kind'],
+  query: string,
+  sort: string,
+  f: Filters,
+  offset: number,
+  limit: number,
+): ContentSearchParams {
+  return {
+    store,
+    kind,
+    query,
+    sort,
+    offset,
+    limit,
+    categories: f.categories.join(','),
+    loaders: f.loaders?.join(',') ?? '',
+    version: f.version ?? '',
+    environments: f.environments.join(','),
+    open_source: f.openSource,
+    show_unsupported: f.showUnsupported,
+    hide_installed: f.hideInstalled,
+  };
+}
+
+/** Top results of one store, for the "all stores" view. */
+function StoreSection({
+  store,
+  query,
+  sort,
+  onShowAll,
+  onOpen,
+  onSettings,
+  hasKey,
+}: {
+  store: ContentStore;
+  query: string;
+  sort: string;
+  onShowAll: () => void;
+  onOpen: (hit: ContentHit) => void;
+  onSettings: () => void;
+  hasKey: boolean;
+}) {
+  const { t } = useExtTranslations();
+  const server = useServerUuid();
+  const { kind } = useKind();
+  const needsKey = store === 'curseforge' && !hasKey;
+  const params = searchParams(store, kind, query, sort, NO_FILTERS, 0, 5);
+  const { data, isLoading, error } = useQuery({
+    queryKey: qk(server, 'content', 'search', params),
+    queryFn: ({ signal }) => contentApi.search(server, params, signal),
+    enabled: !needsKey,
+    staleTime: 60_000,
+  });
+  return (
+    <Stack gap='xs'>
+      <Group justify='space-between' wrap='nowrap'>
+        <Group gap='xs'>
+          <StoreBadge store={store} />
+          {data && (
+            <Text size='sm' c='dimmed'>
+              {t('content.results', { count: compact(data.total) })}
+            </Text>
+          )}
+        </Group>
+        {!needsKey && (
+          <Button
+            size='compact-sm'
+            variant='subtle'
+            rightSection={<FontAwesomeIcon icon={faChevronRight} />}
+            onClick={onShowAll}
+          >
+            {t('content.showAll', { store: t(`content.stores.${store}`, {}) })}
+          </Button>
+        )}
+      </Group>
+      {needsKey ? (
+        <Alert color='gray'>
+          <Group gap='sm'>
+            <Text size='sm'>{t('content.needsKey', {})}</Text>
+            <Button size='xs' variant='default' leftSection={<FontAwesomeIcon icon={faGear} />} onClick={onSettings}>
+              {t('content.openSettings', {})}
+            </Button>
+          </Group>
+        </Alert>
+      ) : isLoading ? (
+        <Spinner.Centered />
+      ) : error ? (
+        <Alert color='red'>{t('content.loadFailed', { error: httpErrorToHuman(error) })}</Alert>
+      ) : data?.hits.length ? (
+        <div className='mcm-hits'>
+          {data.hits.map((h) => (
+            <HitCard key={h.id} hit={h} onOpen={() => onOpen(h)} />
+          ))}
+        </div>
+      ) : (
+        <Text size='sm' c='dimmed'>
+          {t('content.noResults', {})}
+        </Text>
+      )}
+    </Stack>
+  );
+}
+
+/** Search across the stores (grouped by store) or within one store with its filters. */
+export default function Browse({ target, onSettings }: { target: ContentTarget; onSettings: () => void }) {
+  const { t } = useExtTranslations();
+  const server = useServerUuid();
+  const { kind, target: kt } = useKind();
+  const [params, setParams] = useSearchParams();
+  const storeParam = params.get('store');
+  const store: ContentStore | 'all' = kt.stores.includes(storeParam as ContentStore)
+    ? (storeParam as ContentStore)
+    : 'all';
+  const [text, setText] = useState(params.get('q') ?? '');
+  const query = useDebounced(text.trim(), 350);
+  const [sort, setSort] = useState<string>('relevance');
+  const [filters, setFilters] = useState<Filters>(NO_FILTERS);
+  const [page, setPage] = useState(0);
+  const [open, setOpen] = useState<ContentHit | null>(null);
+
+  const setStore = (s: string) =>
+    setParams(
+      (p) => {
+        if (s === 'all') p.delete('store');
+        else p.set('store', s);
+        return p;
+      },
+      { replace: true },
+    );
+  useEffect(() => {
+    setParams(
+      (p) => {
+        if (query) p.set('q', query);
+        else p.delete('q');
+        return p;
+      },
+      { replace: true },
+    );
+  }, [query]);
+  useEffect(() => {
+    setFilters(NO_FILTERS);
+  }, [store, kind]);
+  useEffect(() => setPage(0), [store, kind, query, sort, filters]);
+
+  const single = store !== 'all' && (store !== 'curseforge' || target.curseforge);
+  const search = useMemo(
+    () => (single ? searchParams(store as ContentStore, kind, query, sort, filters, page * PAGE, PAGE) : null),
+    [single, store, kind, query, sort, filters, page],
+  );
+  const results = useQuery({
+    queryKey: qk(server, 'content', 'search', search),
+    queryFn: ({ signal }) => contentApi.search(server, search!, signal),
+    enabled: !!search,
+    placeholderData: keepPreviousData,
+    staleTime: 60_000,
+  });
+  const pages = results.data ? Math.max(1, Math.ceil(results.data.total / PAGE)) : 1;
+
+  return (
+    <Stack>
+      <Group gap='sm' wrap='wrap' align='flex-end'>
+        <TextInput
+          className='flex-1 min-w-[220px]'
+          leftSection={<FontAwesomeIcon icon={faMagnifyingGlass} />}
+          placeholder={
+            store === 'all'
+              ? t('content.searchAll', {})
+              : t('content.searchPlaceholder', { kind: t(`content.kinds.${kind}`, {}).toLowerCase() })
+          }
+          value={text}
+          onChange={(e) => setText(e.currentTarget.value)}
+        />
+        <Select
+          className='w-[180px]'
+          value={sort}
+          onChange={(v) => v && setSort(v)}
+          data={SORTS.map((s) => ({ value: s, label: t(`content.sorts.${s}`, {}) }))}
+        />
+      </Group>
+      <SegmentedControl
+        className='mcm-store-switch'
+        value={store}
+        onChange={setStore}
+        data={[
+          { value: 'all', label: t('content.stores.all', {}) },
+          ...kt.stores.map((s) => ({ value: s, label: t(`content.stores.${s}`, {}) })),
+        ]}
+      />
+
+      {store === 'all' ? (
+        <Stack gap='xl'>
+          {kt.stores.map((s) => (
+            <StoreSection
+              key={s}
+              store={s}
+              query={query}
+              sort={sort}
+              hasKey={target.curseforge}
+              onShowAll={() => setStore(s)}
+              onOpen={setOpen}
+              onSettings={onSettings}
+            />
+          ))}
+        </Stack>
+      ) : !single ? (
+        <Alert color='gray'>
+          <Group gap='sm'>
+            <Text size='sm'>{t('content.needsKey', {})}</Text>
+            <Button size='xs' variant='default' leftSection={<FontAwesomeIcon icon={faGear} />} onClick={onSettings}>
+              {t('content.openSettings', {})}
+            </Button>
+          </Group>
+        </Alert>
+      ) : (
+        <div className='mcm-browse'>
+          <Card withBorder padding='md' className='mcm-browse-filters'>
+            <FilterPanel store={store as ContentStore} target={target} filters={filters} onChange={setFilters} />
+          </Card>
+          <Stack gap='sm' className='min-w-0'>
+            {results.isLoading ? (
+              <Spinner.Centered />
+            ) : results.error ? (
+              <Alert color='red'>{t('content.loadFailed', { error: httpErrorToHuman(results.error) })}</Alert>
+            ) : results.data?.hits.length ? (
+              <>
+                <Text size='sm' c='dimmed'>
+                  {t('content.results', { count: compact(results.data.total) })}
+                </Text>
+                <div className={`mcm-hits ${results.isFetching ? 'mcm-fetching' : ''}`}>
+                  {results.data.hits.map((h) => (
+                    <HitCard key={h.id} hit={h} onOpen={() => setOpen(h)} />
+                  ))}
+                </div>
+                <Group gap='xs'>
+                  <Button
+                    size='xs'
+                    variant='default'
+                    disabled={page === 0}
+                    leftSection={<FontAwesomeIcon icon={faChevronLeft} />}
+                    onClick={() => setPage((p) => Math.max(0, p - 1))}
+                  >
+                    {t('content.prev', {})}
+                  </Button>
+                  <Text size='sm' c='dimmed'>
+                    {`${page + 1} / ${pages}`}
+                  </Text>
+                  <Button
+                    size='xs'
+                    variant='default'
+                    disabled={page + 1 >= pages}
+                    rightSection={<FontAwesomeIcon icon={faChevronRight} />}
+                    onClick={() => setPage((p) => p + 1)}
+                  >
+                    {t('content.next', {})}
+                  </Button>
+                </Group>
+              </>
+            ) : (
+              <Text size='sm' c='dimmed'>
+                {t('content.noResults', {})}
+              </Text>
+            )}
+          </Stack>
+        </div>
+      )}
+      {open && (
+        <ProjectModal
+          store={open.store}
+          id={open.store === 'hangar' ? open.slug : open.id}
+          onClose={() => setOpen(null)}
+        />
+      )}
+    </Stack>
+  );
+}

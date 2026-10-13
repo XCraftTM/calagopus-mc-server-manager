@@ -133,4 +133,62 @@ impl ServerFs for WingsFs {
             Err(e) => Err(e.into()),
         }
     }
+
+    async fn delete(&self, dir: &str, names: &[String]) -> anyhow::Result<()> {
+        self.client
+            .post_servers_server_files_delete(
+                self.server,
+                &wings_api::servers_server_files_delete::post::RequestBody {
+                    root: if dir.is_empty() { "/".into() } else { dir.into() },
+                    files: names.iter().map(|n| n.as_str().into()).collect(),
+                },
+            )
+            .await?;
+        Ok(())
+    }
+
+    async fn rename(&self, dir: &str, from: &str, to: &str) -> anyhow::Result<()> {
+        self.client
+            .put_servers_server_files_rename(
+                self.server,
+                &wings_api::servers_server_files_rename::put::RequestBody {
+                    root: if dir.is_empty() { "/".into() } else { dir.into() },
+                    files: vec![wings_api::servers_server_files_rename::put::RequestBodyFiles { from: from.into(), to: to.into() }],
+                },
+            )
+            .await?;
+        Ok(())
+    }
+
+    async fn fingerprints(&self, paths: &[String], algorithm: &str) -> anyhow::Result<std::collections::HashMap<String, String>> {
+        let algorithm = match algorithm {
+            "sha1" => wings_api::Algorithm::Sha1,
+            "sha256" => wings_api::Algorithm::Sha256,
+            "curseforge" => wings_api::Algorithm::Curseforge,
+            _ => anyhow::bail!("unknown algorithm"),
+        };
+        let mut out = std::collections::HashMap::new();
+        for chunk in paths.chunks(40) {
+            let resp = self
+                .client
+                .get_servers_server_files_fingerprints(
+                    self.server,
+                    &wings_api::servers_server_files_fingerprints::get::Query {
+                        algorithm: Some(algorithm),
+                        files: Some(chunk.iter().map(|p| p.as_str().into()).collect()),
+                        ..Default::default()
+                    },
+                )
+                .await?;
+            for (k, v) in resp.fingerprints {
+                // keyed by the path as asked (with or without a leading slash)
+                let k = k.trim_start_matches('/').to_string();
+                let path = chunk.iter().find(|p| p.trim_start_matches('/') == k || p.rsplit('/').next() == Some(k.as_str()));
+                if let Some(p) = path {
+                    out.insert(p.clone(), v.to_string());
+                }
+            }
+        }
+        Ok(out)
+    }
 }

@@ -1,6 +1,7 @@
 import { faBroom, faFloppyDisk } from '@fortawesome/free-solid-svg-icons';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import { Text } from '@mantine/core';
+import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { httpErrorToHuman } from '@/api/axios.ts';
 import Button from '@/elements/buttons/Button.tsx';
@@ -11,10 +12,11 @@ import Switch from '@/elements/input/Switch.tsx';
 import TextInput from '@/elements/input/TextInput.tsx';
 import Group from '@/elements/layout/Group.tsx';
 import Stack from '@/elements/layout/Stack.tsx';
+import ConfirmationModal from '@/elements/modals/ConfirmationModal.tsx';
 import { useKeyboardShortcut } from '@/plugins/quick-actions/useKeyboardShortcuts.ts';
 import { useToast } from '@/providers/ToastProvider.tsx';
 import PackList from '../components/PackList.tsx';
-import { adminApi, defaultPacks, packsApi } from '../lib/api.ts';
+import { adminApi, defaultPacks, PACKAGE, packsApi } from '../lib/api.ts';
 import type { ExtensionSettings, TexturePack, TexturePackLimits } from '../lib/types.ts';
 import { useExtTranslations } from '../translations.ts';
 
@@ -41,22 +43,35 @@ export default function ConfigurationPage() {
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
   savingRef.current = saving;
+  const queryClient = useQueryClient();
+  /** user packs allowed in the saved settings */
+  const savedPacks = useRef(false);
+  const [confirmPurge, setConfirmPurge] = useState(false);
 
   useEffect(() => {
     adminApi
       .settings()
       .then((d) => {
         setSettings(d.settings);
+        savedPacks.current = d.settings.texture_packs;
         setCacheSize(d.cache_size);
       })
       .catch((e) => addToast(httpErrorToHuman(e), 'error'));
   }, []);
 
-  const save = async () => {
+  const save = async (confirmed = false) => {
     if (!settings || savingRef.current) return;
+    // switching user packs off deletes them: ask first
+    if (!confirmed && savedPacks.current && !settings.texture_packs) {
+      setConfirmPurge(true);
+      return;
+    }
     setSaving(true);
     try {
-      setSettings(await adminApi.save(settings));
+      const saved = await adminApi.save(settings);
+      setSettings(saved);
+      savedPacks.current = saved.texture_packs;
+      queryClient.invalidateQueries({ queryKey: ['extensions', PACKAGE, 'texture-packs'] });
       addToast(t('config.saved', {}), 'success');
     } catch (e) {
       addToast(httpErrorToHuman(e), 'error');
@@ -72,9 +87,26 @@ export default function ConfigurationPage() {
 
   return (
     <Stack>
-      <Button className='w-fit!' leftSection={<FontAwesomeIcon icon={faFloppyDisk} />} loading={saving} onClick={save}>
+      <Button
+        className='w-fit!'
+        leftSection={<FontAwesomeIcon icon={faFloppyDisk} />}
+        loading={saving}
+        onClick={() => void save()}
+      >
         {t('common.save', {})}
       </Button>
+      <ConfirmationModal
+        opened={confirmPurge}
+        onClose={() => setConfirmPurge(false)}
+        title={t('config.purgeTitle', {})}
+        confirm={t('config.purgeConfirm', {})}
+        onConfirmed={async () => {
+          setConfirmPurge(false);
+          await save(true);
+        }}
+      >
+        <Text size='sm'>{t('config.purgeText', {})}</Text>
+      </ConfirmationModal>
       <TitleCard title={t('config.lookups', {})}>
         <Stack>
           <Switch

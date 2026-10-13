@@ -42,10 +42,20 @@ optional helper plugin for Spigot, Paper (and forks, including Folia) and Veloci
   water depth and height shading; nether view below the roof
 - All online players as heads (with facing), optionally the last known position of offline players
 
+**Content**
+- Plugins, mods and datapacks from Modrinth, Hangar, CurseForge (with an API key) and SpigotMC: search every store
+  at once or one store with all its filters, installed projects marked in the results
+- Installs the right file for the server (Paper before Spigot, Folia-only on Folia, the server's Minecraft version)
+  with required dependencies
+- Installed list with source, version and updates that keep the same variant (a Paper build stays a Paper build),
+  enable/disable, remove, update all
+- Override the detected software and Minecraft version when detection is wrong
+
 **Chat and Quick Settings**
 - Chat tab on the Players page: the players' chat (nothing else from the console) and a box to talk as yourself
 - Quick Settings: MOTD (with preview), difficulty, default game mode, whitelist, view distance, … and common game
   rules, for every world format; applied live where possible, otherwise with a restart button
+- Time, weather, world spawn, world border and the server icon
 
 **Texture packs**
 - Every user can upload their own resource packs (Faithful 32x/64x, …) in their **account settings**;
@@ -108,7 +118,8 @@ Velocity. It is also attached to every release if you prefer to install it by ha
 | `mc-manager.map` | The world map |
 | `mc-manager.plugin` | Installing the helper plugin |
 | `mc-manager.chat` | Reading the chat and sending messages under one's own panel name |
-| `mc-manager.settings` | Changing common server.properties keys and game rules (Quick Settings) |
+| `mc-manager.settings` | Changing common server.properties keys, game rules, time, weather, spawn, border and the icon (Quick Settings) |
+| `mc-manager.content` | Browsing, installing, updating, disabling and removing plugins, mods and datapacks; content settings |
 
 Texture packs are managed by everyone who can open the Minecraft section; the user permission
 `mc-manager.texture-packs` exists so API keys can be scoped. Admins choose the limits (on/off, packs per user, size).

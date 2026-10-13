@@ -374,6 +374,43 @@ pub fn encode_png(pixels: &[u8], width: u32, height: u32) -> anyhow::Result<Vec<
     Ok(out.into_inner())
 }
 
+/// Box-filters an RGBA image down by `factor` (a power of two; transparent pixels don't darken
+/// their neighbours).
+pub fn downscale(pixels: &[u8], width: u32, height: u32, factor: u32) -> (Vec<u8>, u32, u32) {
+    let (w, h) = ((width / factor).max(1), (height / factor).max(1));
+    let mut out = vec![0u8; (w * h * 4) as usize];
+    for y in 0..h {
+        for x in 0..w {
+            let (mut r, mut g, mut b, mut a, mut n) = (0u32, 0u32, 0u32, 0u32, 0u32);
+            for dy in 0..factor {
+                for dx in 0..factor {
+                    let (sx, sy) = (x * factor + dx, y * factor + dy);
+                    if sx >= width || sy >= height {
+                        continue;
+                    }
+                    let i = ((sy * width + sx) * 4) as usize;
+                    let pa = pixels[i + 3] as u32;
+                    a += pa;
+                    if pa > 0 {
+                        r += pixels[i] as u32 * pa;
+                        g += pixels[i + 1] as u32 * pa;
+                        b += pixels[i + 2] as u32 * pa;
+                        n += pa;
+                    }
+                }
+            }
+            let o = ((y * w + x) * 4) as usize;
+            if let (Some(r), Some(g), Some(b)) = (r.checked_div(n), g.checked_div(n), b.checked_div(n)) {
+                out[o] = r as u8;
+                out[o + 1] = g as u8;
+                out[o + 2] = b as u8;
+            }
+            out[o + 3] = (a / (factor * factor)) as u8;
+        }
+    }
+    (out, w, h)
+}
+
 /// `r.-1.2.mca` → (-1, 2)
 pub fn parse_region_name(name: &str) -> Option<(i32, i32)> {
     let rest = name.strip_prefix("r.")?.strip_suffix(".mca")?;

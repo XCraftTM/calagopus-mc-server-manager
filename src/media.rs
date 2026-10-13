@@ -226,45 +226,121 @@ async fn color_table(ctx: &Ctx) -> anyhow::Result<Arc<ColorTable>> {
 /// Bumped whenever rendering changes, so cached tiles from older versions are not reused.
 const RENDER_VERSION: u32 = 2;
 
-/// PNG for one region; cached on disk until the region file changes.
-pub async fn map_tile(ctx: &Ctx, dimension: &str, x: i32, z: i32) -> anyhow::Result<Option<Vec<u8>>> {
+/// Region renders at once across all servers: rendering is CPU-heavy and a big map asks for
+/// hundreds of tiles, which must not starve the panel (or a game server on the same machine).
+static RENDERS: LazyLock<tokio::sync::Semaphore> = LazyLock::new(|| {
+    let cpus = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2);
+    tokio::sync::Semaphore::new((cpus / 2).clamp(1, 4))
+});
+
+type Listing = (std::time::Instant, Arc<Vec<fs::Entry>>);
+/// Region folder listings, reused for a few seconds (every tile request needs the file's mtime).
+static LISTINGS: LazyLock<Mutex<HashMap<(uuid::Uuid, String), Listing>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+async fn region_listing(ctx: &Ctx, dir: &str) -> anyhow::Result<Arc<Vec<fs::Entry>>> {
+    let key = (ctx.uuid(), dir.to_string());
+    if let Some((at, entries)) = LISTINGS.lock().get(&key)
+        && at.elapsed() < std::time::Duration::from_secs(10)
+    {
+        return Ok(entries.clone());
+    }
+    let entries = Arc::new(ctx.fs.list(dir).await?.unwrap_or_default());
+    let mut cache = LISTINGS.lock();
+    if cache.len() > 256 {
+        cache.clear();
+    }
+    cache.insert(key, (std::time::Instant::now(), entries.clone()));
+    Ok(entries)
+}
+
+fn tile_file(cache: &std::path::Path, x: i32, z: i32, modified: i64, scale: u32) -> std::path::PathBuf {
+    if scale == 1 {
+        cache.join(format!("{x}.{z}.{modified}.v{RENDER_VERSION}.png"))
+    } else {
+        cache.join(format!("{x}.{z}.{modified}.v{RENDER_VERSION}.s{scale}.png"))
+    }
+}
+
+/// PNG for one region (`scale` 1, 2, 4, 8 or 16: 512/scale pixels wide); cached on disk until the
+/// region file changes. `modified` is the region's mtime as the map index reported it: when a
+/// render for it is cached, Wings isn't asked at all.
+pub async fn map_tile(ctx: &Ctx, dimension: &str, x: i32, z: i32, modified: Option<i64>, scale: u32) -> anyhow::Result<Option<Vec<u8>>> {
     if !ctx.settings.maps {
         anyhow::bail!("maps are disabled by the administrator");
     }
+    if !matches!(scale, 1 | 2 | 4 | 8 | 16) {
+        anyhow::bail!("scale must be 1, 2, 4, 8 or 16");
+    }
+    let dim_key = dimension.replace([':', '/'], "_");
+    let cache = ctx.settings.cache_dir().join("maps").join(ctx.uuid().to_string()).join(&dim_key);
+    if let Some(m) = modified
+        && let Ok(bytes) = tokio::fs::read(tile_file(&cache, x, z, m, scale)).await
+    {
+        return Ok(Some(bytes));
+    }
+
     let layout = ctx.layout().await?;
     let dim = layout.dimension(dimension).ok_or_else(|| anyhow::anyhow!("unknown dimension"))?;
     let dir = fs::join(&[&dim.path, "region"]);
     let name = format!("r.{x}.{z}.mca");
-    let entries = ctx.fs.list(&dir).await?.unwrap_or_default();
+    let entries = region_listing(ctx, &dir).await?;
     let Some(entry) = entries.iter().find(|e| e.name == name) else { return Ok(None) };
-
-    let dim_key = dimension.replace([':', '/'], "_");
-    let cache = ctx.settings.cache_dir().join("maps").join(ctx.uuid().to_string()).join(&dim_key);
-    let file = cache.join(format!("{x}.{z}.{}.v{RENDER_VERSION}.png", entry.modified));
+    let file = tile_file(&cache, x, z, entry.modified, scale);
     if let Ok(bytes) = tokio::fs::read(&file).await {
         return Ok(Some(bytes));
     }
-    let max = ctx.settings.max_region_mb as u64 * 1024 * 1024;
-    let Some(data) = ctx.fs.read(&fs::join(&[&dir, &name]), max).await? else { return Ok(None) };
-    let colors = color_table(ctx).await?;
-    let mode = region::mode_for(dimension);
-    let png = tokio::task::spawn_blocking(move || {
-        let (pixels, _) = region::render(&data, mode, &colors);
-        region::encode_png(&pixels, region::TILE, region::TILE)
+
+    let full_file = tile_file(&cache, x, z, entry.modified, 1);
+    let full = tokio::fs::read(&full_file).await.ok();
+    let _permit = RENDERS.acquire().await?;
+    // another request may have rendered it while this one waited
+    if let Ok(bytes) = tokio::fs::read(&file).await {
+        return Ok(Some(bytes));
+    }
+    let full = match full {
+        Some(bytes) => bytes,
+        None => match tokio::fs::read(&full_file).await {
+            Ok(bytes) => bytes,
+            Err(_) => {
+                let max = ctx.settings.max_region_mb as u64 * 1024 * 1024;
+                let Some(data) = ctx.fs.read(&fs::join(&[&dir, &name]), max).await? else { return Ok(None) };
+                let colors = color_table(ctx).await?;
+                let mode = region::mode_for(dimension);
+                let png = tokio::task::spawn_blocking(move || {
+                    let (pixels, _) = region::render(&data, mode, &colors);
+                    region::encode_png(&pixels, region::TILE, region::TILE)
+                })
+                .await??;
+                let _ = tokio::fs::create_dir_all(&cache).await;
+                // drop older renders of this region
+                if let Ok(mut rd) = tokio::fs::read_dir(&cache).await {
+                    let prefix = format!("{x}.{z}.");
+                    let current = format!("{x}.{z}.{}.", entry.modified);
+                    while let Ok(Some(e)) = rd.next_entry().await {
+                        let n = e.file_name().to_string_lossy().into_owned();
+                        if n.starts_with(&prefix) && !n.starts_with(&current) {
+                            let _ = tokio::fs::remove_file(e.path()).await;
+                        }
+                    }
+                }
+                let _ = tokio::fs::write(&full_file, &png).await;
+                png
+            }
+        },
+    };
+    if scale == 1 {
+        return Ok(Some(full));
+    }
+    let small = tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<u8>> {
+        let img = image::load_from_memory_with_format(&full, image::ImageFormat::Png)?.to_rgba8();
+        let (w, h) = img.dimensions();
+        let (pixels, sw, sh) = region::downscale(img.as_raw(), w, h, scale);
+        region::encode_png(&pixels, sw, sh)
     })
     .await??;
     let _ = tokio::fs::create_dir_all(&cache).await;
-    // drop older renders of this region
-    if let Ok(mut rd) = tokio::fs::read_dir(&cache).await {
-        let prefix = format!("{x}.{z}.");
-        while let Ok(Some(e)) = rd.next_entry().await {
-            if e.file_name().to_string_lossy().starts_with(&prefix) {
-                let _ = tokio::fs::remove_file(e.path()).await;
-            }
-        }
-    }
-    let _ = tokio::fs::write(&file, &png).await;
-    Ok(Some(png))
+    let _ = tokio::fs::write(&file, &small).await;
+    Ok(Some(small))
 }
 
 /// Where a player can stand at block x/z: the plugin asks the live world, otherwise the region file.
