@@ -72,11 +72,11 @@ function HitCard({ hit, onOpen, showStore }: { hit: ContentHit; onOpen: () => vo
   const projectId = hit.store === 'hangar' ? hit.slug : hit.id;
   return (
     <Card withBorder padding='sm' className='mcm-hit'>
-      <Group wrap='nowrap' align='flex-start' gap='sm'>
+      <Group wrap='nowrap' align='stretch' gap='sm' className='mcm-hit-body'>
         <button type='button' className='mcm-hit-icon' onClick={onOpen} aria-label={hit.title}>
           <ContentIcon url={hit.icon_url} size={52} />
         </button>
-        <Stack gap={4} className='min-w-0 flex-1'>
+        <Stack gap={4} className='min-w-0 flex-1 mcm-hit-main'>
           <Group gap={6} wrap='wrap'>
             <button type='button' className='mcm-hit-title' onClick={onOpen}>
               {hit.title}
@@ -88,7 +88,7 @@ function HitCard({ hit, onOpen, showStore }: { hit: ContentHit; onOpen: () => vo
             )}
             {showStore && <StoreBadge store={hit.store} />}
           </Group>
-          <Text size='sm' c='dimmed' lineClamp={2}>
+          <Text size='sm' c='dimmed' lineClamp={2} className='mcm-hit-desc'>
             {hit.description}
           </Text>
           <Group gap={6} wrap='wrap'>
@@ -114,7 +114,7 @@ function HitCard({ hit, onOpen, showStore }: { hit: ContentHit; onOpen: () => vo
               </Badge>
             )}
           </Group>
-          <Group gap='xs' mt={2}>
+          <Group gap='xs' className='mcm-hit-actions'>
             {hit.installed ? (
               <InstalledButton installed={hit.installed} title={hit.title} />
             ) : hit.downloadable ? (
@@ -357,7 +357,7 @@ function StoreSection({
   const server = useServerUuid();
   const { kind } = useKind();
   const needsKey = store === 'curseforge' && !hasKey;
-  const params = searchParams(store, kind, query, sort, NO_FILTERS, 0, 5);
+  const params = searchParams(store, kind, query, sort, NO_FILTERS, 0, 6);
   const { data, isLoading, error } = useQuery({
     queryKey: qk(server, 'content', 'search', params),
     queryFn: ({ signal }) => contentApi.search(server, params, signal),

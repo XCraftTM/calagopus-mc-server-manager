@@ -1000,6 +1000,23 @@
   gap: 8px;
   transition: opacity 0.15s;
 }
+.mcm-hit {
+  height: 100%;
+}
+.mcm-hit-body {
+  height: 100%;
+}
+.mcm-hit-icon {
+  align-self: flex-start;
+}
+/* two lines even when the text is shorter, and the actions sit on the card's bottom edge */
+.mcm-hit-desc {
+  min-height: 2lh;
+}
+.mcm-hit-actions {
+  margin-top: auto;
+  padding-top: 2px;
+}
 .mcm-fetching {
   opacity: 0.6;
 }
