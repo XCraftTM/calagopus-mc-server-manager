@@ -54,6 +54,7 @@ final class BukkitHandler implements BridgeServer.Handler {
             case "chat.private" -> chatPrivate(req);
             case "luckperms.lookup" -> dev.xcrafttm.mcmanager.common.LuckPermsLookup.lookup(req.getAsJsonArray("uuids"), getClass().getClassLoader());
             case "world.surface" -> surface(req);
+            case "world.gamerules" -> gameRules(req);
             case "world.pregenerate" -> pregenerate(req);
             case "world.pregenerate.status" -> pregenStatus();
             case "registry.enchantments" -> Sync.global(plugin, this::enchantments);
@@ -607,6 +608,24 @@ final class BukkitHandler implements BridgeServer.Handler {
         plugin.getLogger().info("[Panel] " + name + " -> " + p.getName() + ": " + message);
         plugin.chat.add("private_out", null, name, message, component, uuid, p.getName());
         return new JsonObject();
+    }
+
+    /** Every game rule of one world with its current value (names as the server knows them). */
+    @SuppressWarnings("deprecation")
+    private JsonElement gameRules(JsonObject req) throws Exception {
+        World w = worldFor(req.has("dimension") ? req.get("dimension").getAsString() : null);
+        if (w == null) throw new IllegalArgumentException("unknown world");
+        return Sync.global(plugin, () -> {
+            JsonObject rules = new JsonObject();
+            for (String name : w.getGameRules()) {
+                String value = w.getGameRuleValue(name);
+                if (value != null) rules.addProperty(name, value);
+            }
+            JsonObject r = new JsonObject();
+            r.addProperty("world", w.getName());
+            r.add("rules", rules);
+            return r;
+        });
     }
 
     // ---------------------------------------------------------------- registries

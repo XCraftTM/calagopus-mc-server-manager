@@ -31,6 +31,7 @@ mod settings;
 mod templates;
 mod texture_packs;
 mod wings;
+mod worlds;
 mod world_settings;
 
 pub const PACKAGE: &str = "dev.xcrafttm.mcmanager";

@@ -143,7 +143,7 @@ enum RuleStore {
 const MAX_PROPERTIES: u64 = 256 * 1024;
 const MAX_NBT: u64 = 16 * 1024 * 1024;
 
-async fn running(ctx: &Ctx) -> bool {
+pub(crate) async fn running(ctx: &Ctx) -> bool {
     matches!(ctx.client.get_servers_server(ctx.uuid()).await, Ok(s) if matches!(s.state, wings_api::ServerState::Running | wings_api::ServerState::Starting))
 }
 

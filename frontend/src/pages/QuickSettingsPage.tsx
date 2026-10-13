@@ -4,7 +4,6 @@ import {
   faEarthEurope,
   faFloppyDisk,
   faGaugeHigh,
-  faGavel,
   faPlug,
   faPlus,
   faRotate,
@@ -17,6 +16,7 @@ import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import { Text, Textarea } from '@mantine/core';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
+import { useNavigate } from 'react-router';
 import { httpErrorToHuman } from '@/api/axios.ts';
 import sendPowerAction from '@/api/server/sendPowerAction.ts';
 import ActionIcon from '@/elements/buttons/ActionIcon.tsx';
@@ -77,7 +77,8 @@ function SettingInput({
 }) {
   const { t } = useExtTranslations();
   const kind = setting.kind;
-  const description = setting.key;
+  const known = t(`quick.descriptions.${setting.key.replace(/[^a-z0-9]/gi, '_')}` as 'quick.descriptions.motd', {});
+  const description = known.startsWith('quick.descriptions.') ? setting.key : known;
   switch (kind.type) {
     case 'bool':
       return (
@@ -291,13 +292,13 @@ function BackendServers({
 function SettingsForm() {
   const { t } = useExtTranslations();
   const server = useServerUuid();
+  const navigate = useNavigate();
   const client = useQueryClient();
   const { addToast } = useToast();
   const canRestart = useServerCan('control.restart');
   const key = qk(server, 'quick-settings');
   const { data, isLoading, error } = useQuery({ queryKey: key, queryFn: () => api.quickSettings(server) });
   const [props, setProps] = useState<Record<string, string>>({});
-  const [rules, setRules] = useState<Record<string, string>>({});
   const [servers, setServers] = useState<BackendServer[]>([]);
   const [order, setOrder] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
@@ -307,7 +308,6 @@ function SettingsForm() {
   useEffect(() => {
     if (!data) return;
     setProps(Object.fromEntries(data.properties.map((p) => [p.key, p.value])));
-    setRules(Object.fromEntries(data.game_rules.map((r) => [r.key, r.value])));
     setServers(data.proxy?.servers ?? []);
     setOrder(data.proxy?.try_order ?? []);
   }, [data]);
@@ -317,16 +317,11 @@ function SettingsForm() {
       .filter((p) => props[p.key] !== undefined && props[p.key] !== p.value)
       .map((p) => [p.key, props[p.key]]),
   );
-  const changedRules = Object.fromEntries(
-    (data?.game_rules ?? [])
-      .filter((r) => rules[r.key] !== undefined && rules[r.key] !== r.value)
-      .map((r) => [r.key, rules[r.key]]),
-  );
   const serversChanged =
     !!data?.proxy &&
     (JSON.stringify(servers) !== JSON.stringify(data.proxy.servers) ||
       JSON.stringify(order) !== JSON.stringify(data.proxy.try_order));
-  const dirty = Object.keys(changedProps).length + Object.keys(changedRules).length > 0 || serversChanged;
+  const dirty = Object.keys(changedProps).length > 0 || serversChanged;
   // Ctrl+S like the rest of the panel
   useKeyboardShortcut('s', () => void saveRef.current(), { id: 'general.save', enabled: dirty && !saving });
 
@@ -343,7 +338,6 @@ function SettingsForm() {
     try {
       const r = await api.saveQuickSettings(server, {
         properties: changedProps,
-        game_rules: changedRules,
         ...(serversChanged ? { servers, try_order: order } : {}),
       });
       setRestart(r.restart);
@@ -418,24 +412,19 @@ function SettingsForm() {
             <BackendServers servers={servers} order={order} onServers={setServers} onOrder={setOrder} />
           </TitleCard>
         ) : (
-          <TitleCard title={t('quick.gameRules', {})} icon={<FontAwesomeIcon icon={faGavel} />}>
-            {data.game_rules.length === 0 ? (
+          <TitleCard title={t('quick.worldsMoved', {})} icon={<FontAwesomeIcon icon={faEarthEurope} />}>
+            <Stack gap='sm' align='flex-start'>
               <Text size='sm' c='dimmed'>
-                {t('quick.noGameRules', {})}
+                {t('quick.worldsMovedText', {})}
               </Text>
-            ) : (
-              <div className='grid grid-cols-1 md:grid-cols-2 gap-4'>
-                {data.game_rules.map((r) => (
-                  <SettingInput
-                    key={r.key}
-                    name={label(r.key)}
-                    setting={r}
-                    value={rules[r.key] ?? r.value}
-                    onChange={(v) => setRules({ ...rules, [r.key]: v })}
-                  />
-                ))}
-              </div>
-            )}
+              <Button
+                variant='light'
+                leftSection={<FontAwesomeIcon icon={faEarthEurope} />}
+                onClick={() => navigate(`/server/${server}/minecraft/worlds`)}
+              >
+                {t('quick.openWorlds', {})}
+              </Button>
+            </Stack>
           </TitleCard>
         )}
       </div>
@@ -454,7 +443,6 @@ function SettingsForm() {
             disabled={!dirty || saving}
             onClick={() => {
               setProps(Object.fromEntries(data.properties.map((p) => [p.key, p.value])));
-              setRules(Object.fromEntries(data.game_rules.map((r) => [r.key, r.value])));
               setServers(data.proxy?.servers ?? []);
               setOrder(data.proxy?.try_order ?? []);
             }}
@@ -518,7 +506,7 @@ export default function QuickSettingsPage() {
         <Stack>
           <PluginBanner />
           {can.settings && <SettingsForm />}
-          {can.settings && info.layout && <WorldControls />}
+          {can.settings && info.layout && <WorldControls part='icon' />}
           <div className='grid grid-cols-1 lg:grid-cols-2 gap-4'>
             <TitleCard title={t('overview.software', {})} icon={<FontAwesomeIcon icon={faServer} />}>
               <Stack gap='xs'>

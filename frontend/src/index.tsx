@@ -1,5 +1,6 @@
 import {
   faCube,
+  faEarthEurope,
   faMapLocationDot,
   faPalette,
   faPeopleGroup,
@@ -20,6 +21,7 @@ import { getExtTranslations } from './translations.ts';
 // pages are split into their own chunks; the panel renders routes inside <Suspense>
 const LazyPlayers = lazy(() => import('./pages/PlayersPage.tsx'));
 const LazyMap = lazy(() => import('./pages/MapPage.tsx'));
+const LazyWorlds = lazy(() => import('./pages/WorldsPage.tsx'));
 const LazySettings = lazy(() => import('./pages/QuickSettingsPage.tsx'));
 const LazyContent = lazy(() => import('./pages/ContentPage.tsx'));
 const LazyPacks = lazy(() => import('./pages/TexturePacksPage.tsx'));
@@ -32,6 +34,11 @@ const PlayersPage = () => (
 const MapPage = () => (
   <PackGate>
     <LazyMap />
+  </PackGate>
+);
+const WorldsPage = () => (
+  <PackGate>
+    <LazyWorlds />
   </PackGate>
 );
 const QuickSettingsPage = () => (
@@ -80,6 +87,14 @@ class DevXcrafttmMcmanagerExtension extends Extension {
           exact: true,
           element: MapPage,
           permission: PERMS.map,
+        })
+        .addServerRoute({
+          name: () => tr().t('sidebar.worlds', {}),
+          icon: faEarthEurope,
+          path: '/minecraft/worlds',
+          exact: true,
+          element: WorldsPage,
+          permission: PERMS.settings,
         })
         .addServerRoute({
           name: () => tr().t('sidebar.content', {}),

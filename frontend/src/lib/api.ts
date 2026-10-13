@@ -9,6 +9,7 @@ import type {
   ContentSearchParams,
   ContentStore,
   ContentTarget,
+  Datapacks,
   EnchantmentDef,
   ExtensionSettings,
   HistoryEvent,
@@ -34,7 +35,9 @@ import type {
   TexturePackList,
   TexturePackPreferences,
   WorldAction,
+  WorldRules,
   WorldState,
+  Worlds,
 } from './types.ts';
 
 export const PACKAGE = 'dev.xcrafttm.mcmanager';
@@ -148,13 +151,27 @@ export const api = {
     (await axiosInstance.post<{ item: ItemView }>(`${base(server)}/items/parse`, { raw })).data.item,
   sendPrivate: async (server: string, uuid: string, name: string, message: string, component?: TextComponentObject) =>
     axiosInstance.post(`${base(server)}/chat/private`, { uuid, name, message, component }),
+  worlds: async (server: string) => (await axiosInstance.get<Worlds>(`${base(server)}/worlds`)).data,
+  worldRules: async (server: string, world: string) =>
+    (await axiosInstance.get<WorldRules>(`${base(server)}/worlds/rules`, { params: { world } })).data,
+  saveWorldRules: async (server: string, world: string, rules: Record<string, string>, sync: boolean) =>
+    (
+      await axiosInstance.patch<{ worlds: string[]; live: boolean }>(
+        `${base(server)}/worlds/rules`,
+        { rules, sync },
+        { params: { world } },
+      )
+    ).data,
+  datapacks: async (server: string) => (await axiosInstance.get<Datapacks>(`${base(server)}/worlds/datapacks`)).data,
+  datapackAction: async (server: string, id: string, action: 'enable' | 'disable' | 'remove') =>
+    axiosInstance.post(`${base(server)}/worlds/datapacks`, { id, action }),
   quickSettings: async (server: string) =>
     (await axiosInstance.get<QuickSettings>(`${base(server)}/quick-settings`)).data,
   saveQuickSettings: async (
     server: string,
     patch: {
       properties: Record<string, string>;
-      game_rules: Record<string, string>;
+      game_rules?: Record<string, string>;
       servers?: { name: string; address: string }[];
       try_order?: string[];
     },

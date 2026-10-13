@@ -777,3 +777,59 @@ export interface EnchantmentDef {
   max_level: number | null;
   source: 'plugin' | 'datapack' | 'mod';
 }
+
+export interface WorldEntry {
+  /** dimension id (`minecraft:overworld`, `bukkit:<folder>`, datapack dimensions) */
+  id: string;
+  environment: 'overworld' | 'nether' | 'end' | 'custom';
+  folder: string;
+}
+
+export interface WorldGroup {
+  /** the main world's folder */
+  id: string;
+  main: boolean;
+  /** one set of game rules for every world of the group */
+  shared_rules: boolean;
+  worlds: WorldEntry[];
+}
+
+export interface Worlds {
+  running: boolean;
+  layout: 'legacy' | 'modern';
+  level: string;
+  groups: WorldGroup[];
+}
+
+export interface WorldRule {
+  key: string;
+  category: string;
+  kind: SettingKind;
+  default: string | null;
+  value: string;
+  /** language keys for the name, best first */
+  lang: string[];
+}
+
+export interface WorldRules {
+  world: string;
+  store: 'legacy' | 'level_dat' | 'saved_data';
+  source: 'live' | 'files';
+  running: boolean;
+  rules: WorldRule[];
+}
+
+export interface Datapack {
+  id: string;
+  enabled: boolean;
+  kind: 'builtin' | 'file' | 'feature';
+  file: string | null;
+  size: number | null;
+  pending: boolean;
+}
+
+export interface Datapacks {
+  running: boolean;
+  folder: string;
+  packs: Datapack[];
+}

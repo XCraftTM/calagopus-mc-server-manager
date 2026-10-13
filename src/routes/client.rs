@@ -684,6 +684,64 @@ async fn chat_private(
     json(json!({}))
 }
 
+async fn worlds_list(state: GetState, permissions: GetPermissionManager, server: GetServer) -> ApiResponseResult {
+    permissions.has_server_permission(P_SETTINGS)?;
+    let ctx = ctx(&state, server).await?;
+    json(crate::worlds::list(&ctx).await.map_err(|e| bad(format!("{e:#}")))?)
+}
+
+#[derive(Deserialize)]
+struct WorldQuery {
+    world: String,
+}
+
+async fn world_rules(state: GetState, permissions: GetPermissionManager, server: GetServer, Query(q): Query<WorldQuery>) -> ApiResponseResult {
+    permissions.has_server_permission(P_SETTINGS)?;
+    let ctx = ctx(&state, server).await?;
+    json(crate::worlds::rules(&ctx, &q.world).await.map_err(|e| bad(format!("{e:#}")))?)
+}
+
+async fn set_world_rules(
+    state: GetState,
+    permissions: GetPermissionManager,
+    server: GetServer,
+    logger: GetServerActivityLogger,
+    Query(q): Query<WorldQuery>,
+    shared::Payload(data): shared::Payload<crate::worlds::RulesPatch>,
+) -> ApiResponseResult {
+    permissions.has_server_permission(P_SETTINGS)?;
+    let ctx = ctx(&state, server).await?;
+    let result = crate::worlds::set_rules(&ctx, &q.world, &data).await.map_err(|e| bad(format!("{e:#}")))?;
+    logger.log("server:mcmanager.game-rules", json!({ "worlds": result.worlds, "rules": data.rules })).await;
+    json(result)
+}
+
+async fn world_datapacks(state: GetState, permissions: GetPermissionManager, server: GetServer) -> ApiResponseResult {
+    permissions.has_server_permission(P_SETTINGS)?;
+    let ctx = ctx(&state, server).await?;
+    json(crate::worlds::datapacks(&ctx).await.map_err(|e| bad(format!("{e:#}")))?)
+}
+
+#[derive(Deserialize)]
+struct DatapackPayload {
+    id: String,
+    action: crate::worlds::PackAction,
+}
+
+async fn world_datapack_action(
+    state: GetState,
+    permissions: GetPermissionManager,
+    server: GetServer,
+    logger: GetServerActivityLogger,
+    shared::Payload(data): shared::Payload<DatapackPayload>,
+) -> ApiResponseResult {
+    permissions.has_server_permission(P_SETTINGS)?;
+    let ctx = ctx(&state, server).await?;
+    crate::worlds::datapack_action(&ctx, &data.id, data.action.clone()).await.map_err(|e| bad(format!("{e:#}")))?;
+    logger.log("server:mcmanager.datapack", json!({ "datapack": data.id, "action": format!("{:?}", data.action).to_lowercase() })).await;
+    json(json!({}))
+}
+
 async fn quick_settings(state: GetState, permissions: GetPermissionManager, server: GetServer) -> ApiResponseResult {
     permissions.has_server_permission(P_SETTINGS)?;
     let ctx = ctx(&state, server).await?;
@@ -1028,6 +1086,9 @@ pub fn router(state: &State) -> OpenApiRouter<State> {
         .route("/map/pregenerate", get(pregen_status).post(pregen_start))
         .route("/chat", get(chat_history).post(chat_send))
         .route("/chat/private", post(chat_private))
+        .route("/worlds", get(worlds_list))
+        .route("/worlds/rules", get(world_rules).patch(set_world_rules))
+        .route("/worlds/datapacks", get(world_datapacks).post(world_datapack_action))
         .route("/item-templates", get(item_templates))
         .route("/item-templates/{slot}", put(set_item_template))
         .route("/items/parse", post(parse_item))

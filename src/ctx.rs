@@ -337,7 +337,7 @@ impl Ctx {
 
 /// Vanilla commands the extension sends.
 const VANILLA: &[&str] = &[
-    "ban", "ban-ip", "clear", "defaultgamemode", "deop", "difficulty", "effect", "execute", "gamemode", "gamerule", "give", "item",
+    "ban", "ban-ip", "clear", "datapack", "defaultgamemode", "deop", "difficulty", "effect", "execute", "gamemode", "gamerule", "give", "item",
     "kick", "kill", "list", "op", "pardon", "pardon-ip", "save-all", "say", "setworldspawn", "spawnpoint", "summon", "teleport", "tell",
     "tellraw", "time", "title", "tp", "weather", "whitelist", "worldborder", "xp", "experience",
 ];

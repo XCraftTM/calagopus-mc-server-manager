@@ -15,6 +15,7 @@ import { useExtTranslations } from '../translations.ts';
 export const SIDEBAR_ROUTES = [
   { path: '/minecraft/players', permission: [PERMS.read, PERMS.chat] },
   { path: '/minecraft/map', permission: [PERMS.map] },
+  { path: '/minecraft/worlds', permission: [PERMS.settings] },
   { path: '/minecraft/content', permission: [PERMS.content] },
   { path: '/minecraft/settings', permission: [PERMS.settings, PERMS.read, PERMS.map, PERMS.plugin] },
 ] as const;
@@ -69,6 +70,7 @@ export default function SidebarCategory({ to, children }: { to: string; children
     useServerCan([...SIDEBAR_ROUTES[1].permission], true),
     useServerCan([...SIDEBAR_ROUTES[2].permission], true),
     useServerCan([...SIDEBAR_ROUTES[3].permission], true),
+    useServerCan([...SIDEBAR_ROUTES[4].permission], true),
   ];
 
   if (!isMinecraftServer(server)) return null;

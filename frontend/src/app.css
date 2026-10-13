@@ -1501,3 +1501,132 @@
   gap: 6px;
   min-width: 0;
 }
+
+/* world manager */
+.mcm-worlds-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+@media (min-width: 1024px) {
+  .mcm-worlds-layout {
+    grid-template-columns: 280px minmax(0, 1fr);
+  }
+  .mcm-world-list {
+    position: sticky;
+    top: 16px;
+  }
+}
+.mcm-world-group + .mcm-world-group {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--mantine-color-default-border);
+}
+.mcm-world-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.mcm-world-group-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 4px 6px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.mcm-world-group-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mcm-world-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 6px 8px 6px 24px;
+  border-radius: var(--mantine-radius-sm);
+  text-align: left;
+  cursor: pointer;
+}
+.mcm-world-row:hover {
+  background: var(--mantine-color-default-hover);
+}
+.mcm-world-row-active,
+.mcm-world-row-active:hover {
+  background: var(--mantine-primary-color-light);
+}
+.mcm-world-shared {
+  padding: 2px 8px 4px 24px;
+}
+.mcm-env-dot {
+  flex-shrink: 0;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+}
+.mcm-env-overworld {
+  background: #5cb85c;
+}
+.mcm-env-nether {
+  background: #c0392b;
+}
+.mcm-env-end {
+  background: #9b59b6;
+}
+.mcm-env-custom {
+  background: #7f8c8d;
+}
+.mcm-rule-category {
+  padding: 8px 14px;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--mantine-color-dimmed);
+  border-bottom: 1px solid var(--mantine-color-default-border);
+}
+.mcm-rule {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 10px 14px;
+}
+.mcm-rule + .mcm-rule {
+  border-top: 1px solid var(--mantine-color-default-border);
+}
+.mcm-rule-dirty {
+  box-shadow: inset 3px 0 0 var(--mantine-color-yellow-6);
+}
+.mcm-rule-key {
+  opacity: 0.7;
+}
+.mcm-rule-modified {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--mantine-primary-color-filled);
+}
+.mcm-rule-control {
+  flex-shrink: 0;
+}
+.mcm-save-bar {
+  position: sticky;
+  bottom: 12px;
+  z-index: 5;
+  padding: 10px 14px;
+  border: 1px solid var(--mantine-color-default-border);
+  border-radius: var(--mantine-radius-md);
+  background: var(--mantine-color-body);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+}
+.mcm-save-bar:not(.mcm-save-bar-visible) {
+  position: static;
+  box-shadow: none;
+}
