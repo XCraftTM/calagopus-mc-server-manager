@@ -740,4 +740,7 @@ export interface ContentSearchParams {
   open_source?: boolean;
   show_unsupported?: boolean;
   hide_installed?: boolean;
+  in_description?: boolean;
+  tested?: boolean;
+  premium?: boolean;
 }

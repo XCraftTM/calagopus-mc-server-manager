@@ -14,6 +14,10 @@ All notable changes to this project are documented here. The format follows
   to show the contents of archives; jars and zips are read through a signed Wings download now. With it, projects
   are marked as installed in every store by their plugin name too (SpigotMC, or a file identified on another
   store), with their file and version.
+- SpigotMC filters: category (grouped by resource type), search in name or description, tested on the server's
+  version, show premium, and sorting by rating.
+- The filter panel looks the same for every store: switches first, then dropdowns (Modrinth's categories and
+  loaders are multi-select dropdowns instead of long checkbox lists).
 
 ### Added
 

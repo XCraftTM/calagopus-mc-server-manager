@@ -714,6 +714,15 @@ pub struct SearchQuery {
     pub show_unsupported: bool,
     #[serde(default)]
     pub hide_installed: bool,
+    /// SpigotMC: search the description instead of the name
+    #[serde(default)]
+    pub in_description: bool,
+    /// SpigotMC: only resources tested on the server's version
+    #[serde(default)]
+    pub tested: bool,
+    /// SpigotMC: include premium resources (they can't be installed from the panel)
+    #[serde(default)]
+    pub premium: bool,
 }
 
 fn default_limit() -> u64 {
@@ -821,7 +830,23 @@ pub async fn search(ctx: &Ctx, q: &SearchQuery) -> anyhow::Result<SearchPage> {
             )
             .await?
         }
-        Store::Spigot => spigot::search(http, state, &q.query, &q.sort, offset, limit).await?,
+        Store::Spigot => {
+            spigot::search(
+                http,
+                state,
+                &spigot::SearchParams {
+                    query: &q.query,
+                    in_description: q.in_description,
+                    category: q.categories.parse().ok(),
+                    tested: q.tested.then(|| spigot::tested_version(&mc)).filter(|v| !v.is_empty()),
+                    premium: q.premium,
+                    sort: &q.sort,
+                    offset,
+                    limit,
+                },
+            )
+            .await?
+        }
     };
 
     for hit in page.hits.iter_mut() {

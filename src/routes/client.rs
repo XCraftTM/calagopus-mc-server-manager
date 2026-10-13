@@ -716,7 +716,14 @@ async fn content_filters(state: GetState, permissions: GetPermissionManager, ser
                 None => json!({ "categories": [] }),
             }
         }
-        content::Store::Spigot => json!({ "categories": [] }),
+        content::Store::Spigot => json!({
+            "categories": content::spigot::CATEGORIES
+                .iter()
+                .flat_map(|(id, name, children)| {
+                    std::iter::once(json!({ "id": id, "name": name, "header": name })).chain(children.iter().map(move |(cid, cname)| json!({ "id": cid, "name": cname, "header": name })))
+                })
+                .collect::<Vec<_>>(),
+        }),
     };
     json(result)
 }

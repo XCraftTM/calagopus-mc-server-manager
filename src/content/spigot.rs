@@ -30,7 +30,7 @@ fn hit(r: &serde_json::Value) -> Option<Hit> {
         downloads: r["downloads"].as_u64().unwrap_or(0),
         follows: r["likes"].as_u64(),
         updated: r["updateDate"].as_i64().and_then(|t| chrono::DateTime::from_timestamp(t, 0)).map(|d| d.to_rfc3339()),
-        categories: Vec::new(),
+        categories: r["category"]["id"].as_u64().and_then(category_name).map(|c| vec![c.to_string()]).unwrap_or_default(),
         loaders: vec!["spigot".into()],
         game_versions: r["testedVersions"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default(),
         client_side: None,
@@ -41,49 +41,148 @@ fn hit(r: &serde_json::Value) -> Option<Hit> {
     })
 }
 
-const FIELDS: &str = "id,name,tag,icon,downloads,likes,updateDate,testedVersions,premium,external,file,version";
+const FIELDS: &str = "id,name,tag,icon,downloads,likes,updateDate,testedVersions,premium,external,file,version,category,rating";
 
-pub async fn search(client: &reqwest::Client, state: &shared::State, query: &str, sort: &str, offset: u64, limit: u64) -> anyhow::Result<SearchPage> {
-    let size = limit.clamp(1, 50);
+/// A resource type: id, name and its categories (id, name).
+pub type CategoryGroup = (u64, &'static str, &'static [(u64, &'static str)]);
+
+/// SpigotMC's resource types and their categories (Spiget lists them without the tree).
+pub const CATEGORIES: &[CategoryGroup] = &[
+    (
+        4,
+        "Spigot",
+        &[
+            (14, "Chat"),
+            (15, "Tools and Utilities"),
+            (16, "Misc"),
+            (17, "Fun"),
+            (18, "World Management"),
+            (22, "Mechanics"),
+            (23, "Economy"),
+            (24, "Game Mode"),
+            (25, "Skript"),
+            (26, "Libraries / APIs"),
+            (28, "No Rating"),
+        ],
+    ),
+    (2, "Bungee - Spigot", &[(5, "Transportation"), (6, "Chat"), (7, "Tools and Utilities"), (8, "Misc")]),
+    (3, "Bungee - Proxy", &[(9, "Libraries / APIs"), (10, "Transportation"), (11, "Chat"), (12, "Tools and Utilities"), (13, "Misc")]),
+    (19, "Standalone", &[]),
+    (21, "Universal", &[]),
+    (29, "Data Pack", &[]),
+    (27, "Web", &[]),
+    (20, "Premium", &[]),
+];
+
+fn category_name(id: u64) -> Option<&'static str> {
+    CATEGORIES.iter().find_map(|(pid, pname, children)| {
+        if *pid == id {
+            Some(*pname)
+        } else {
+            children.iter().find(|(cid, _)| *cid == id).map(|(_, n)| *n)
+        }
+    })
+}
+
+pub struct SearchParams<'a> {
+    pub query: &'a str,
+    /// search the description (`tag`) instead of the name
+    pub in_description: bool,
+    pub category: Option<u64>,
+    /// only resources tested on this version (`1.21`, `26.1`)
+    pub tested: Option<String>,
+    pub premium: bool,
+    pub sort: &'a str,
+    pub offset: u64,
+    pub limit: u64,
+}
+
+/// `26.1.2` → `26.1`, `1.21.11` → `1.21` (how SpigotMC names tested versions).
+pub fn tested_version(mc: &str) -> String {
+    mc.split('.').take(2).collect::<Vec<_>>().join(".")
+}
+
+/// Spiget offers one filter per request (search, tested version, category, free); the request uses
+/// the most specific one and the rest are applied to the page it returns.
+pub async fn search(client: &reqwest::Client, state: &shared::State, p: &SearchParams<'_>) -> anyhow::Result<SearchPage> {
+    let size = p.limit.clamp(1, 50);
     // Spiget pages by number: offsets are always multiples of the page size here
-    let page = offset / size + 1;
-    let sort = match sort {
+    let page = p.offset / size + 1;
+    let sort = match p.sort {
         "updated" => "-updateDate",
         "newest" => "-releaseDate",
         "follows" => "-likes",
+        "rating" => "-rating.average",
         _ => "-downloads",
     };
-    let url = if query.trim().is_empty() {
-        format!("{API}/resources/free?size={size}&page={page}&sort={sort}&fields={FIELDS}")
+    let query = p.query.trim();
+    let paging = format!("size={size}&page={page}&sort={sort}&fields={FIELDS}");
+    // (url, what the request already filters)
+    let (url, by_category, by_tested) = if !query.is_empty() {
+        let field = if p.in_description { "tag" } else { "name" };
+        (format!("{API}/search/resources/{}?field={field}&{paging}", urlencoding::encode(query)), false, false)
+    } else if let Some(v) = &p.tested {
+        (format!("{API}/resources/for/{}?method=any&{paging}", urlencoding::encode(v)), false, true)
+    } else if let Some(c) = p.category {
+        (format!("{API}/categories/{c}/resources?{paging}"), true, false)
+    } else if p.premium {
+        (format!("{API}/resources?{paging}"), false, false)
     } else {
-        format!(
-            "{API}/search/resources/{}?field=name&size={size}&page={page}&sort={sort}&fields={FIELDS}",
-            urlencoding::encode(query.trim())
-        )
+        (format!("{API}/resources/free?{paging}"), false, false)
     };
-    let key = format!("dev.xcrafttm.mcmanager::spigot::search2::{url}");
+    let key = format!("dev.xcrafttm.mcmanager::spigot::search3::{url}");
     let raw: Raw = cached(state, &key, 300, false, || async {
         match http::get_json_with_header::<serde_json::Value>(client, &url, "x-total").await {
-            Ok((v, total)) => Ok(Raw(serde_json::json!({ "hits": v, "total": total.and_then(|t| t.parse::<u64>().ok()) }))),
+            Ok((v, total)) => {
+                // /resources/for wraps the list
+                let hits = if v.is_array() { v } else { v["match"].clone() };
+                Ok(Raw(serde_json::json!({ "hits": hits, "total": total.and_then(|t| t.parse::<u64>().ok()) })))
+            }
             // Spiget answers a search without results with 404
             Err(e) if e.to_string().contains("404") => Ok(Raw(serde_json::json!({ "hits": [], "total": 0 }))),
             Err(e) => Err(e),
         }
     })
     .await?;
-    let hits: Vec<Hit> = raw.0["hits"].as_array().map(|a| a.iter().filter_map(hit).collect()).unwrap_or_default();
+    let mut raw_hits = raw.0["hits"].as_array().cloned().unwrap_or_default();
+    // /resources/for only returns ids and names: load the details (cached for an hour)
+    if by_tested {
+        use futures_util::StreamExt;
+        let mut futures = Vec::new();
+        for r in &raw_hits {
+            let id = r["id"].as_u64().unwrap_or(0).to_string();
+            futures.push(async move { details(client, state, &id).await.ok() });
+        }
+        let detailed: Vec<Option<serde_json::Value>> = futures_util::stream::iter(futures).buffered(5).collect().await;
+        raw_hits = detailed.into_iter().flatten().collect();
+    }
+    let fetched = raw_hits.len() as u64;
+    let hits: Vec<Hit> = raw_hits
+        .iter()
+        .filter(|r| p.premium || !r["premium"].as_bool().unwrap_or(false))
+        .filter(|r| by_category || p.category.is_none_or(|c| r["category"]["id"].as_u64() == Some(c)))
+        .filter(|r| {
+            by_tested
+                || p.tested.as_deref().is_none_or(|v| {
+                    r["testedVersions"].as_array().is_some_and(|t| t.iter().any(|x| x.as_str() == Some(v)))
+                })
+        })
+        .filter_map(hit)
+        .collect();
     // X-Total from Spiget; without it, assume more while pages are full
-    let total = raw.0["total"]
-        .as_u64()
-        .unwrap_or(offset + hits.len() as u64 + if hits.len() as u64 == size { size } else { 0 });
+    let total = raw.0["total"].as_u64().unwrap_or(p.offset + fetched + if fetched == size { size } else { 0 });
     Ok(SearchPage { hits, total })
 }
 
-pub async fn project(client: &reqwest::Client, state: &shared::State, id: &str) -> anyhow::Result<Hit> {
+async fn details(client: &reqwest::Client, state: &shared::State, id: &str) -> anyhow::Result<serde_json::Value> {
     let url = format!("{API}/resources/{}?fields={FIELDS}", urlencoding::encode(id));
-    let key = format!("dev.xcrafttm.mcmanager::spigot::project::{id}");
+    let key = format!("dev.xcrafttm.mcmanager::spigot::project2::{id}");
     let raw: Raw = cached(state, &key, 3600, false, || async { Ok(Raw(http::get_json(client, &url, &[]).await?)) }).await?;
-    hit(&raw.0).ok_or_else(|| anyhow::anyhow!("unexpected Spiget response"))
+    Ok(raw.0)
+}
+
+pub async fn project(client: &reqwest::Client, state: &shared::State, id: &str) -> anyhow::Result<Hit> {
+    hit(&details(client, state, id).await?).ok_or_else(|| anyhow::anyhow!("unexpected Spiget response"))
 }
 
 /// Spiget only serves the latest file, so there is one installable version.

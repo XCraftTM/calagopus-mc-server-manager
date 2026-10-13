@@ -18,6 +18,7 @@ import Card from '@/elements/data-display/Card.tsx';
 import Alert from '@/elements/feedback/Alert.tsx';
 import Spinner from '@/elements/feedback/Spinner.tsx';
 import Checkbox from '@/elements/input/Checkbox.tsx';
+import MultiSelect from '@/elements/input/MultiSelect.tsx';
 import Select from '@/elements/input/Select.tsx';
 import TextInput from '@/elements/input/TextInput.tsx';
 import Group from '@/elements/layout/Group.tsx';
@@ -51,7 +52,7 @@ const LOADERS = new Set([
   'minecraft',
 ]);
 
-const SORTS = ['relevance', 'downloads', 'follows', 'newest', 'updated'] as const;
+const SORTS = ['relevance', 'downloads', 'follows', 'newest', 'updated', 'rating'] as const;
 const PAGE = 20;
 
 function useDebounced<T>(value: T, ms: number) {
@@ -163,6 +164,10 @@ interface Filters {
   openSource: boolean;
   hideInstalled: boolean;
   showUnsupported: boolean;
+  /** SpigotMC */
+  inDescription: boolean;
+  tested: boolean;
+  premium: boolean;
 }
 
 const NO_FILTERS: Filters = {
@@ -173,6 +178,9 @@ const NO_FILTERS: Filters = {
   openSource: false,
   hideInstalled: false,
   showUnsupported: false,
+  inDescription: false,
+  tested: false,
+  premium: false,
 };
 
 /** Filter panel; what it offers depends on the store (Modrinth has the most). */
@@ -194,7 +202,7 @@ function FilterPanel({
     queryKey: qk(server, 'content', 'filters', store, kind),
     queryFn: () => contentApi.filters(server, store, kind),
     staleTime: 3600_000,
-    enabled: store !== 'spigot',
+    enabled: true,
   });
   const set = (patch: Partial<Filters>) => onChange({ ...filters, ...patch });
   const toggle = (list: string[], v: string) => (list.includes(v) ? list.filter((x) => x !== v) : [...list, v]);
@@ -222,6 +230,22 @@ function FilterPanel({
             onChange={(e) => set({ showUnsupported: e.currentTarget.checked })}
           />
         )}
+        {store === 'spigot' && target.minecraft_version && (
+          <Checkbox
+            label={t('content.filters.tested', {
+              version: target.minecraft_version.split('.').slice(0, 2).join('.'),
+            })}
+            checked={filters.tested}
+            onChange={(e) => set({ tested: e.currentTarget.checked })}
+          />
+        )}
+        {store === 'spigot' && (
+          <Checkbox
+            label={t('content.filters.premium', {})}
+            checked={filters.premium}
+            onChange={(e) => set({ premium: e.currentTarget.checked })}
+          />
+        )}
         {store === 'modrinth' && (
           <Checkbox
             label={t('content.filters.openSource', {})}
@@ -247,52 +271,17 @@ function FilterPanel({
         </Stack>
       )}
 
-      {store === 'modrinth' && !filters.showUnsupported && (
-        <>
-          <Select
-            label={t('content.filters.gameVersion', {})}
-            searchable
-            value={filters.version ?? target.minecraft_version ?? null}
-            onChange={(v) => set({ version: v })}
-            data={(data?.game_versions ?? []).slice(0, 300)}
-          />
-          {kind !== 'datapack' && (
-            <Stack gap={6}>
-              <Text size='sm' fw={600}>
-                {t('content.filters.loaders', {})}
-              </Text>
-              {(data?.loaders ?? kt.loaders)
-                .filter((l) => (kind === 'plugin' ? true : !['datapack'].includes(l)))
-                .map((l) => (
-                  <Checkbox
-                    key={l}
-                    label={label(l)}
-                    checked={loaders.includes(l)}
-                    onChange={() => {
-                      const next = toggle(loaders, l);
-                      set({ loaders: next.length ? next : null });
-                    }}
-                  />
-                ))}
-            </Stack>
-          )}
-        </>
-      )}
-
+      {/* the same dropdowns for every store; Modrinth can combine several categories and loaders */}
       {store === 'modrinth' && categories.length > 0 && (
-        <Stack gap={6}>
-          <Text size='sm' fw={600}>
-            {t('content.filters.categories', {})}
-          </Text>
-          {categories.map((c) => (
-            <Checkbox
-              key={c.name}
-              label={label(c.name)}
-              checked={filters.categories.includes(c.name)}
-              onChange={() => set({ categories: toggle(filters.categories, c.name) })}
-            />
-          ))}
-        </Stack>
+        <MultiSelect
+          label={t('content.filters.categories', {})}
+          placeholder={filters.categories.length ? undefined : t('content.filters.anyCategory', {})}
+          searchable
+          clearable
+          value={filters.categories}
+          onChange={(v) => set({ categories: v })}
+          data={categories.map((c) => ({ value: c.name, label: label(c.name) }))}
+        />
       )}
 
       {(store === 'hangar' || store === 'curseforge') && categories.length > 0 && (
@@ -304,6 +293,70 @@ function FilterPanel({
           onChange={(v) => set({ categories: v ? [v] : [] })}
           data={categories.map((c) => ({ value: c.id !== undefined ? String(c.id) : c.name, label: label(c.name) }))}
         />
+      )}
+
+      {store === 'spigot' && categories.length > 0 && (
+        <Select
+          label={t('content.filters.category', {})}
+          clearable
+          searchable
+          placeholder={t('content.filters.anyCategory', {})}
+          value={filters.categories[0] ?? null}
+          onChange={(v) => set({ categories: v ? [v] : [] })}
+          data={[...new Set(categories.map((c) => c.header ?? ''))].map((group) => ({
+            group,
+            items: categories
+              .filter((c) => (c.header ?? '') === group)
+              .map((c) => ({
+                value: String(c.id),
+                label: c.name === group ? t('content.filters.general', {}) : c.name,
+              })),
+          }))}
+        />
+      )}
+
+      {store === 'modrinth' && !filters.showUnsupported && (
+        <>
+          <Select
+            label={t('content.filters.gameVersion', {})}
+            searchable
+            value={filters.version ?? target.minecraft_version ?? null}
+            onChange={(v) => set({ version: v })}
+            data={(data?.game_versions ?? []).slice(0, 300)}
+          />
+          {kind !== 'datapack' && (
+            <MultiSelect
+              label={t('content.filters.loaders', {})}
+              placeholder={undefined}
+              searchable
+              value={loaders}
+              onChange={(v) => set({ loaders: v.length ? v : null })}
+              data={(data?.loaders ?? kt.loaders).map((l) => ({ value: l, label: label(l) }))}
+            />
+          )}
+        </>
+      )}
+
+      {store === 'spigot' && (
+        <>
+          <Stack gap={6}>
+            <Text size='sm' fw={600}>
+              {t('content.filters.searchIn', {})}
+            </Text>
+            <SegmentedControl
+              size='xs'
+              value={filters.inDescription ? 'tag' : 'name'}
+              onChange={(v) => set({ inDescription: v === 'tag' })}
+              data={[
+                { value: 'name', label: t('content.filters.name', {}) },
+                { value: 'tag', label: t('content.filters.description', {}) },
+              ]}
+            />
+          </Stack>
+          <Text size='xs' c='dimmed'>
+            {t('content.filters.spigotHint', {})}
+          </Text>
+        </>
       )}
     </Stack>
   );
@@ -332,6 +385,9 @@ function searchParams(
     open_source: f.openSource,
     show_unsupported: f.showUnsupported,
     hide_installed: f.hideInstalled,
+    in_description: f.inDescription,
+    tested: f.tested,
+    premium: f.premium,
   };
 }
 
@@ -454,6 +510,10 @@ export default function Browse({ target, onSettings }: { target: ContentTarget; 
     setFilters(NO_FILTERS);
   }, [store, kind]);
   useEffect(() => setPage(0), [store, kind, query, sort, filters]);
+  // rating is a SpigotMC sort
+  useEffect(() => {
+    if (store !== 'spigot' && sort === 'rating') setSort('relevance');
+  }, [store, sort]);
 
   const single = store !== 'all' && (store !== 'curseforge' || target.curseforge);
   const search = useMemo(
@@ -487,7 +547,10 @@ export default function Browse({ target, onSettings }: { target: ContentTarget; 
           className='w-[180px]'
           value={sort}
           onChange={(v) => v && setSort(v)}
-          data={SORTS.map((s) => ({ value: s, label: t(`content.sorts.${s}`, {}) }))}
+          data={SORTS.filter((s) => s !== 'rating' || store === 'spigot').map((s) => ({
+            value: s,
+            label: t(`content.sorts.${s}`, {}),
+          }))}
         />
       </Group>
       <SegmentedControl
