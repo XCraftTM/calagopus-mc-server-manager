@@ -1,15 +1,15 @@
 import { faPlug } from '@fortawesome/free-solid-svg-icons';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
-import { Text } from '@mantine/core';
-import { useQueryClient } from '@tanstack/react-query';
-import { useState } from 'react';
+import { CloseButton } from '@mantine/core';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { httpErrorToHuman } from '@/api/axios.ts';
 import Button from '@/elements/buttons/Button.tsx';
-import Alert from '@/elements/feedback/Alert.tsx';
-import Stack from '@/elements/layout/Stack.tsx';
+import Tooltip from '@/elements/overlays/Tooltip.tsx';
 import { useToast } from '@/providers/ToastProvider.tsx';
 import { api, qk } from '../lib/api.ts';
 import { useCan, useOverview, useServerUuid } from '../lib/hooks.ts';
+import type { Overview } from '../lib/types.ts';
 import { useExtTranslations } from '../translations.ts';
 
 /** Closed in this page load (also when cookies are blocked). */
@@ -30,6 +30,59 @@ function dismissed(): string[] {
 }
 
 const dismissKey = (server: string, variant: string) => `${server.slice(0, 8)}:${variant}`;
+
+/** A different plugin version, or the same version number from a different build. */
+function isOutdated(data: Overview) {
+  const p = data.info.plugin;
+  return (
+    !!p &&
+    (p.plugin_version !== data.plugin_bundled_version ||
+      (!!p.jar_sha256 && !!data.plugin_bundled_sha256 && p.jar_sha256 !== data.plugin_bundled_sha256))
+  );
+}
+
+/**
+ * While the plugin is missing, not running or outdated, asks every few seconds whether it answers
+ * now (installed and restarted, updated, server back up) and reloads the page's data when it does.
+ */
+function usePluginWatch(server: string, data: Overview | undefined) {
+  const client = useQueryClient();
+  const info = data?.info;
+  const outdated = !!data && isOutdated(data);
+  const waiting = !!info && info.plugin_platform !== 'none' && (!info.plugin || outdated);
+  const { data: status } = useQuery({
+    queryKey: qk(server, 'plugin-status'),
+    queryFn: () => api.pluginStatus(server),
+    enabled: waiting,
+    refetchInterval: outdated ? 10_000 : 5_000,
+    refetchIntervalInBackground: false,
+    staleTime: 0,
+  });
+  const refreshing = useRef(false);
+  useEffect(() => {
+    if (!status || !info || refreshing.current) return;
+    const changed =
+      !!status.plugin !== !!info.plugin ||
+      status.plugin_installed !== info.plugin_installed ||
+      status.plugin?.plugin_version !== info.plugin?.plugin_version ||
+      status.plugin?.jar_sha256 !== info.plugin?.jar_sha256;
+    if (!changed) return;
+    refreshing.current = true;
+    api
+      .overview(server, true)
+      .then((o) => {
+        client.setQueryData(qk(server, 'overview'), o);
+        // everything that has live data now
+        client.invalidateQueries({ queryKey: qk(server, 'players') });
+        client.invalidateQueries({ queryKey: qk(server, 'player') });
+        client.invalidateQueries({ queryKey: qk(server, 'world') });
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        refreshing.current = false;
+      });
+  }, [status]);
+}
 
 /** Explains what live data adds and offers to install the helper plugin; can be closed until the browser closes. */
 export default function PluginBanner({ compact = false }: { compact?: boolean }) {
@@ -53,35 +106,33 @@ export default function PluginBanner({ compact = false }: { compact?: boolean })
     const key = dismissKey(server, variant);
     return hidden.has(key) || dismissed().includes(key);
   };
+  usePluginWatch(server, data);
 
   if (!data) return null;
   const info = data.info;
   if (info.plugin) {
-    // a different version, or the same version number from a different build
-    const outdated =
-      info.plugin.plugin_version !== data.plugin_bundled_version ||
-      (!!info.plugin.jar_sha256 &&
-        !!data.plugin_bundled_sha256 &&
-        info.plugin.jar_sha256 !== data.plugin_bundled_sha256);
+    const outdated = isOutdated(data);
     const variant = `update-${data.plugin_bundled_version}-${(data.plugin_bundled_sha256 ?? '').slice(0, 12)}`;
     if (outdated && can.plugin && info.plugin_platform !== 'none' && !closed(variant)) {
       return (
-        <Alert
+        <PluginBar
           color='blue'
-          icon={<FontAwesomeIcon icon={faPlug} />}
           title={t('plugin.updateTitle', {})}
-          withCloseButton
-          onClose={() => dismiss(variant)}
-        >
-          <Stack gap='xs' align='flex-start'>
-            <Text size='sm'>
-              {t('plugin.updateText', { installed: info.plugin.plugin_version, bundled: data.plugin_bundled_version })}
-            </Text>
-            <Button size='xs' loading={installing} onClick={() => install()}>
+          text={t('plugin.updateShort', {
+            installed: info.plugin.plugin_version,
+            bundled: data.plugin_bundled_version,
+          })}
+          details={t('plugin.updateText', {
+            installed: info.plugin.plugin_version,
+            bundled: data.plugin_bundled_version,
+          })}
+          action={
+            <Button size='compact-sm' loading={installing} onClick={() => install()}>
               {t('plugin.update', {})}
             </Button>
-          </Stack>
-        </Alert>
+          }
+          onClose={() => dismiss(variant)}
+        />
       );
     }
     return null;
@@ -105,32 +156,68 @@ export default function PluginBanner({ compact = false }: { compact?: boolean })
   const variant = !supported ? 'unsupported' : info.plugin_installed ? 'not-running' : 'install';
   if (closed(variant)) return null;
   return (
-    <Alert
+    <PluginBar
       color={supported ? 'yellow' : 'gray'}
-      icon={<FontAwesomeIcon icon={faPlug} />}
       title={supported ? t('plugin.bannerTitle', {}) : t('plugin.unsupportedTitle', {})}
-      withCloseButton
-      onClose={() => dismiss(variant)}
-    >
-      <Stack gap='xs' align='flex-start'>
-        <Text size='sm'>
-          {supported
-            ? info.plugin_installed
-              ? t('plugin.installedNotRunning', {})
-              : t('plugin.bannerText', {})
-            : t('plugin.unsupportedText', { software: info.software ?? '?' })}
-        </Text>
-        {supported && !info.plugin_installed && can.plugin && (
+      text={
+        supported
+          ? info.plugin_installed
+            ? t('plugin.installedNotRunningShort', {})
+            : t('plugin.bannerShort', {})
+          : t('plugin.unsupportedShort', { software: info.software ?? '?' })
+      }
+      details={
+        supported
+          ? info.plugin_installed
+            ? t('plugin.installedNotRunning', {})
+            : t('plugin.bannerText', {})
+          : t('plugin.unsupportedText', { software: info.software ?? '?' })
+      }
+      action={
+        supported && !info.plugin_installed && can.plugin ? (
           <Button
-            size='xs'
+            size='compact-sm'
             leftSection={<FontAwesomeIcon icon={faPlug} />}
             loading={installing}
             onClick={() => install()}
           >
             {t('plugin.install', {})}
           </Button>
-        )}
-      </Stack>
-    </Alert>
+        ) : null
+      }
+      onClose={() => dismiss(variant)}
+    />
+  );
+}
+
+/** One slim line on wide screens (title, short text, button, close); wraps on phones. */
+function PluginBar({
+  color,
+  title,
+  text,
+  details,
+  action,
+  onClose,
+}: {
+  color: 'blue' | 'yellow' | 'gray';
+  title: string;
+  text: string;
+  /** the full explanation, as a tooltip */
+  details: string;
+  action: ReactNode;
+  onClose: () => void;
+}) {
+  const { t } = useExtTranslations();
+  return (
+    <div className={`mcm-plugin-bar mcm-plugin-bar-${color}`} role='status'>
+      <FontAwesomeIcon icon={faPlug} className='mcm-plugin-bar-icon' />
+      <Tooltip label={details} multiline w={420} openDelay={300}>
+        <div className='mcm-plugin-bar-text'>
+          <b>{title}</b> <span>{text}</span>
+        </div>
+      </Tooltip>
+      {action && <div className='mcm-plugin-bar-action'>{action}</div>}
+      <CloseButton size='sm' className='mcm-plugin-bar-close' onClick={onClose} aria-label={t('common.close', {})} />
+    </div>
   );
 }

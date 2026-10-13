@@ -75,17 +75,14 @@ export default function InstalledList({ onChanged }: { onChanged: () => void }) 
     }
   };
 
-  const update = (i: InstalledContent, confirm = true) =>
-    installer.install(
-      {
-        store: i.update!.store,
-        project_id: i.update!.store === 'hangar' ? (i.project?.slug ?? i.update!.project_id) : i.update!.project_id,
-        version_id: i.update!.id,
-        replace: i.file,
-        title: displayName(i),
-      },
-      { confirm },
-    );
+  const update = (i: InstalledContent) =>
+    installer.install({
+      store: i.update!.store,
+      project_id: i.update!.store === 'hangar' ? (i.project?.slug ?? i.update!.project_id) : i.update!.project_id,
+      version_id: i.update!.id,
+      replace: i.file,
+      title: displayName(i),
+    });
 
   return (
     <Stack>
@@ -105,7 +102,7 @@ export default function InstalledList({ onChanged }: { onChanged: () => void }) 
             onClick={async () => {
               setUpdatingAll(true);
               try {
-                for (const i of updates) await update(i, false);
+                for (const i of updates) await update(i);
               } finally {
                 setUpdatingAll(false);
               }

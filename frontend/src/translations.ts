@@ -41,6 +41,8 @@ const translations = defineTranslations({
       bannerTitle: 'Get live data with the helper plugin',
       bannerText:
         'Without the plugin, player data comes from the saved files and online players can only be changed through console commands. The free helper plugin adds live inventories, health, positions, TPS, join history, freeze and mute. It talks to the panel through a local socket, so nothing is exposed to the internet.',
+      bannerShort: 'Live inventories, health, positions, TPS, freeze and mute.',
+      installedNotRunningShort: 'Installed, loads with the next server restart.',
       installedNotRunning: 'The helper plugin is installed but not reachable. Restart the server to load it.',
       install: 'Install helper plugin',
       installed: 'Plugin installed. Restart the server to load it.',
@@ -49,6 +51,8 @@ const translations = defineTranslations({
         'The helper plugin runs on Spigot, Paper (and forks) and Velocity. This server runs {software}, so the manager works with saved data and console commands.',
       updateTitle: 'Plugin update available',
       updateText: 'The server runs plugin version {installed}, this panel ships {bundled}.',
+      updateShort: '{installed} → {bundled}',
+      unsupportedShort: '{software} works with saved data and console commands.',
       update: 'Update plugin',
     },
     overview: {
@@ -513,6 +517,7 @@ const translations = defineTranslations({
         confirmUpdate: 'Update',
       },
       installedToast: 'Installed {list}.',
+      manualToast: 'Also needed, install it yourself: {list}',
       updatedToast: 'Updated {name}.',
       restartTitle: 'Restart to apply',
       restartText: 'Plugins, mods and datapacks are loaded when the server starts.',

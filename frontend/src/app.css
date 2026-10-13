@@ -1072,3 +1072,67 @@
   justify-content: center;
   flex: none;
 }
+
+/* helper plugin banner: one slim line on wide screens */
+.mcm-plugin-bar {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 8px 6px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--bar-border);
+  background: var(--bar-bg);
+  font-size: var(--mantine-font-size-sm);
+  line-height: 1.35;
+}
+.mcm-plugin-bar-yellow {
+  --bar-bg: var(--mantine-color-yellow-light);
+  --bar-border: color-mix(in srgb, var(--mantine-color-yellow-filled) 35%, transparent);
+  --bar-accent: var(--mantine-color-yellow-light-color);
+}
+.mcm-plugin-bar-blue {
+  --bar-bg: var(--mantine-color-blue-light);
+  --bar-border: color-mix(in srgb, var(--mantine-color-blue-filled) 35%, transparent);
+  --bar-accent: var(--mantine-color-blue-light-color);
+}
+.mcm-plugin-bar-gray {
+  --bar-bg: var(--mantine-color-gray-light);
+  --bar-border: var(--mantine-color-default-border);
+  --bar-accent: var(--mantine-color-dimmed);
+}
+.mcm-plugin-bar-icon {
+  color: var(--bar-accent);
+}
+.mcm-plugin-bar-text {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.mcm-plugin-bar-text b {
+  color: var(--bar-accent);
+  font-weight: 600;
+}
+.mcm-plugin-bar-text span {
+  color: var(--mantine-color-dimmed);
+}
+@media (max-width: 640px) {
+  .mcm-plugin-bar {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    gap: 4px 8px;
+    padding: 6px 6px 8px 10px;
+    font-size: var(--mantine-font-size-xs);
+  }
+  .mcm-plugin-bar-text {
+    white-space: normal;
+  }
+  .mcm-plugin-bar-action {
+    grid-column: 2;
+    grid-row: 2;
+  }
+  .mcm-plugin-bar-close {
+    grid-column: 3;
+    grid-row: 1;
+  }
+}

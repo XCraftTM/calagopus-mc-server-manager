@@ -24,6 +24,10 @@ All notable changes to this project are documented here. The format follows
   spawn and border are written to the world files of a stopped server, for every world format.
 - Player overview: a remembered switch to show armor and held items on the 3D model.
 - The helper plugin banner can be closed; it stays closed until the browser is closed (a newer plugin shows again).
+  It is a single slim line on desktop (the full explanation on hover) and a compact two-line bar on phones, and it
+  notices by itself when the plugin starts answering (installed and restarted, updated, server back up).
+- Install and Update act right away: the recommended version (or the one picked in the version list) with its
+  required dependencies, no second confirmation.
 - Detection of Fabric, Quilt, Forge and NeoForge servers from their files, and the Minecraft version from
   `versions/` as a last resort.
 

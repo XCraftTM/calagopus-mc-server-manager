@@ -70,6 +70,12 @@ const nameParam = (name?: string | null) => (name ? { params: { name } } : undef
 export const api = {
   overview: async (server: string, refresh = false) =>
     (await axiosInstance.get<Overview>(`${base(server)}/overview`, { params: refresh ? { refresh: true } : {} })).data,
+  pluginStatus: async (server: string) =>
+    (
+      await axiosInstance.get<{ plugin: Overview['info']['plugin']; plugin_installed: boolean }>(
+        `${base(server)}/plugin/status`,
+      )
+    ).data,
   installPlugin: async (server: string) =>
     (await axiosInstance.post<{ file: string }>(`${base(server)}/plugin/install`)).data,
   players: async (server: string) => (await axiosInstance.get<PlayerList>(`${base(server)}/players`)).data,

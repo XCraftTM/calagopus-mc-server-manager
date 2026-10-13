@@ -26,7 +26,10 @@ export interface InstallTarget {
 }
 
 interface InstallerApi {
-  /** Shows what will be installed (with dependencies) and installs after confirming. */
+  /**
+   * Installs the version (the recommended one unless given) with its required dependencies right
+   * away; `confirm: true` first shows every file that will be written.
+   */
   install: (target: InstallTarget, options?: { confirm?: boolean }) => Promise<boolean>;
   /** Project id (or replaced file) being worked on. */
   busy: Set<string>;
@@ -39,7 +42,7 @@ export const useInstaller = () => {
   return i;
 };
 
-/** Install / update flow with a confirmation listing every file (dependencies, replaced files). */
+/** Install / update flow; optionally with a confirmation listing every file (dependencies, replaced files). */
 export function InstallerProvider({ children, onChanged }: { children: ReactNode; onChanged: () => void }) {
   const { t } = useExtTranslations();
   const server = useServerUuid();
@@ -76,6 +79,9 @@ export function InstallerProvider({ children, onChanged }: { children: ReactNode
         : t('content.installedToast', { list: plan.items.map((i) => i.title).join(', ') }),
       'success',
     );
+    // required dependencies the panel can't download (premium, hosted elsewhere)
+    if (plan.manual.length)
+      addToast(t('content.manualToast', { list: plan.manual.map((m) => m.title).join(', ') }), 'warning');
     refresh();
     onChanged();
   };
@@ -84,6 +90,10 @@ export function InstallerProvider({ children, onChanged }: { children: ReactNode
     const key = target.replace ?? target.project_id;
     mark(key, true);
     try {
+      if (!options?.confirm) {
+        await run(target);
+        return true;
+      }
       const plan = await contentApi.install(server, {
         store: target.store,
         kind,
@@ -92,11 +102,6 @@ export function InstallerProvider({ children, onChanged }: { children: ReactNode
         replace: target.replace ?? null,
         dry_run: true,
       });
-      const simple = plan.items.length === 1 && plan.manual.length === 0;
-      if (simple && options?.confirm === false) {
-        await run(target);
-        return true;
-      }
       return await new Promise<boolean>((resolve) => setPending({ target, plan, resolve }));
     } catch (e) {
       addToast(httpErrorToHuman(e), 'error');

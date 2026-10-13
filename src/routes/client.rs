@@ -73,6 +73,24 @@ async fn overview(state: GetState, permissions: GetPermissionManager, server: Ge
     }))
 }
 
+/// Just the helper plugin's state (a fresh connection), for pages waiting for it to come up.
+async fn plugin_status(state: GetState, permissions: GetPermissionManager, server: GetServer) -> ApiResponseResult {
+    let any = [P_READ, P_MAP, P_PLUGIN, P_SETTINGS, P_CHAT, P_CONTENT].iter().any(|p| permissions.has_server_permission(p).is_ok());
+    if !any {
+        permissions.has_server_permission(P_READ)?;
+    }
+    let ctx = ctx(&state, server).await?;
+    // a cached connection may belong to a plugin that has been replaced or stopped
+    crate::bridge::forget(ctx.uuid());
+    let plugin = ctx.hello().await.ok();
+    let installed = crate::mc::fs::ServerFs::list(&ctx.fs, "plugins")
+        .await
+        .ok()
+        .flatten()
+        .is_some_and(|p| p.iter().any(|e| e.name.starts_with("CalagopusMcManager") && e.name.ends_with(".jar")));
+    json(json!({ "plugin": plugin, "plugin_installed": installed }))
+}
+
 async fn install_plugin(state: GetState, permissions: GetPermissionManager, server: GetServer, logger: GetServerActivityLogger) -> ApiResponseResult {
     permissions.has_server_permission(P_PLUGIN)?;
     let ctx = ctx(&state, server).await?;
@@ -766,6 +784,7 @@ pub fn router(state: &State) -> OpenApiRouter<State> {
     OpenApiRouter::new()
         .route("/overview", get(overview))
         .route("/plugin/install", post(install_plugin))
+        .route("/plugin/status", get(plugin_status))
         .route("/players", get(list_players))
         .route("/players/{player}", get(get_player).patch(patch_player))
         .route("/players/{player}/inventory", post(inventory))
