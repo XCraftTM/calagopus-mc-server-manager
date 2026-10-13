@@ -2,7 +2,7 @@ import type { ReactNode } from 'react';
 import type { Equipment, ItemView } from '../lib/types.ts';
 import ItemSlot, { type SlotProps } from './ItemSlot.tsx';
 
-type Handlers = Pick<SlotProps, 'onMove' | 'onEdit' | 'onDelete' | 'onDuplicate' | 'onOpen'>;
+type Handlers = Pick<SlotProps, 'onMove' | 'onEdit' | 'onDelete' | 'onDuplicate' | 'onOpen' | 'onPaste'>;
 
 function bySlot(items: ItemView[]) {
   const map = new Map<number, ItemView>();

@@ -15,6 +15,7 @@ import type {
   InstalledContent,
   InstallPlan,
   InventoryOp,
+  ItemView,
   MapIndex,
   Note,
   Overview,
@@ -135,6 +136,16 @@ export const api = {
     (await axiosInstance.get<ChatHistory>(`${base(server)}/chat`, { params: { since } })).data,
   sendChat: async (server: string, message: string, component?: TextComponentObject) =>
     axiosInstance.post(`${base(server)}/chat`, { message, component }),
+  itemTemplates: async (server: string) =>
+    (
+      await axiosInstance.get<{ templates: { slot: number; item: ItemView }[]; slots: number }>(
+        `${base(server)}/item-templates`,
+      )
+    ).data,
+  setItemTemplate: async (server: string, slot: number, raw: string | null) =>
+    axiosInstance.put(`${base(server)}/item-templates/${slot}`, { raw }),
+  parseItem: async (server: string, raw: string) =>
+    (await axiosInstance.post<{ item: ItemView }>(`${base(server)}/items/parse`, { raw })).data.item,
   sendPrivate: async (server: string, uuid: string, name: string, message: string, component?: TextComponentObject) =>
     axiosInstance.post(`${base(server)}/chat/private`, { uuid, name, message, component }),
   quickSettings: async (server: string) =>

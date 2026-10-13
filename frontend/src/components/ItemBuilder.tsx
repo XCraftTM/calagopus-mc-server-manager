@@ -1,11 +1,9 @@
 import { faPlus, faTrash } from '@fortawesome/free-solid-svg-icons';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import { ColorInput, Text } from '@mantine/core';
-import { useQuery } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import ActionIcon from '@/elements/buttons/ActionIcon.tsx';
 import Button from '@/elements/buttons/Button.tsx';
-import Autocomplete from '@/elements/input/Autocomplete.tsx';
 import Select from '@/elements/input/Select.tsx';
 import Switch from '@/elements/input/Switch.tsx';
 import TextArea from '@/elements/input/TextArea.tsx';
@@ -16,8 +14,6 @@ import Stack from '@/elements/layout/Stack.tsx';
 import Tabs from '@/elements/layout/Tabs.tsx';
 import { Modal } from '@/elements/modals/Modal.tsx';
 import { useKeyboardShortcut } from '@/plugins/quick-actions/useKeyboardShortcuts.ts';
-import { useServerStore } from '@/stores/server.ts';
-import { api, qk } from '../lib/api.ts';
 import { isSimpleComponent, parseFormatted, toLegacyCodes } from '../lib/format.ts';
 import { defaultMaxDamage, idPath, itemName, useGameLang } from '../lib/gameData.ts';
 import type { EffectInstance, Enchant, ItemSpec, ItemView } from '../lib/types.ts';
@@ -25,6 +21,7 @@ import { useExtTranslations } from '../translations.ts';
 import FormattedInput, { useMiniMessage } from './FormattedInput.tsx';
 import FormFooter from './FormFooter.tsx';
 import ItemIcon from './ItemIcon.tsx';
+import ItemPicker from './ItemPicker.tsx';
 import { tooltipLines } from './ItemTooltip.tsx';
 import McText from './McText.tsx';
 import NumberInput from './NumberField.tsx';
@@ -114,7 +111,6 @@ interface Props {
 
 export default function ItemBuilder({ opened, initial, onClose, onSave }: Props) {
   const { t } = useExtTranslations();
-  const server = useServerStore((s) => s.server.uuid);
   const lang = useGameLang();
   const [spec, setSpec] = useState<ItemSpec>({ id: 'minecraft:stone', count: 1 });
   // `&` codes / MiniMessage; null when the existing text is more than styled text (kept as is)
@@ -124,36 +120,18 @@ export default function ItemBuilder({ opened, initial, onClose, onSave }: Props)
   const [raw, setRaw] = useState('');
   const [mode, setMode] = useState<string>('basic');
   const [saving, setSaving] = useState(false);
-  const [query, setQuery] = useState('');
+  const [picking, setPicking] = useState(false);
 
   useEffect(() => {
     if (!opened) return;
     const s: ItemSpec = initial ? specFromView(initial) : { id: 'minecraft:stone', count: 1 };
     setSpec(s);
-    setQuery(s.id);
     setNameText(!initial?.name ? '' : isSimpleComponent(initial.name) ? toLegacyCodes(initial.name) : null);
     const lore = initial?.lore ?? [];
     setLoreText(lore.every(isSimpleComponent) ? lore.map((l) => toLegacyCodes(l)).join('\n') : null);
     setRaw(initial?.raw ?? '');
     setMode('basic');
   }, [opened, initial]);
-
-  const { data: ids } = useQuery({
-    queryKey: qk(server, 'item-ids'),
-    queryFn: () => api.itemIds(server),
-    staleTime: Infinity,
-    enabled: opened,
-  });
-
-  const idOptions = useMemo(() => {
-    if (!ids) return [];
-    const q = query.toLowerCase().replace(/^minecraft:/, '');
-    return ids
-      .map((id) => ({ id, label: itemName(lang, id) }))
-      .filter((o) => !q || o.id.includes(q) || o.label.toLowerCase().includes(q))
-      .slice(0, 60)
-      .map((o) => ({ value: o.id, label: `${o.label} (${idPath(o.id)})` }));
-  }, [ids, query, lang]);
 
   const enchantOptions = useMemo(() => langListAll(lang, 'enchantment'), [lang]);
   const effectOptions = useMemo(() => langList(lang, 'effect.minecraft.'), [lang]);
@@ -221,343 +199,349 @@ export default function ItemBuilder({ opened, initial, onClose, onSave }: Props)
   useKeyboardShortcut('s', () => void saveRef.current(), { id: 'general.save', enabled: opened && !saving });
 
   return (
-    <Modal
-      opened={opened}
-      onClose={onClose}
-      title={initial ? t('builder.editTitle', {}) : t('builder.createTitle', {})}
-      size='xl'
-    >
-      <div className='mcm-builder'>
-        <div className='mcm-builder-preview'>
-          <ItemIcon item={preview} size={64} />
-          <div className='mcm-tooltip mcm-tooltip-static'>
-            <McText segments={tooltip} scale={2} firstLineGap={2} />
+    <>
+      <Modal
+        opened={opened}
+        onClose={onClose}
+        title={initial ? t('builder.editTitle', {}) : t('builder.createTitle', {})}
+        size='xl'
+      >
+        <div className='mcm-builder'>
+          <div className='mcm-builder-preview'>
+            <ItemIcon item={preview} size={64} />
+            <div className='mcm-tooltip mcm-tooltip-static'>
+              <McText segments={tooltip} scale={2} firstLineGap={2} />
+            </div>
           </div>
-        </div>
 
-        <Tabs value={mode} onChange={(v) => setMode(v ?? 'basic')}>
-          <Tabs.List>
-            <Tabs.Tab value='basic'>{t('builder.tabs.basic', {})}</Tabs.Tab>
-            <Tabs.Tab value='enchantments'>{t('builder.tabs.enchantments', {})}</Tabs.Tab>
-            <Tabs.Tab value='properties'>{t('builder.tabs.properties', {})}</Tabs.Tab>
-            <Tabs.Tab value='components'>{t('builder.tabs.components', {})}</Tabs.Tab>
-            <Tabs.Tab value='raw'>{t('builder.tabs.raw', {})}</Tabs.Tab>
-          </Tabs.List>
+          <Tabs value={mode} onChange={(v) => setMode(v ?? 'basic')}>
+            <Tabs.List>
+              <Tabs.Tab value='basic'>{t('builder.tabs.basic', {})}</Tabs.Tab>
+              <Tabs.Tab value='enchantments'>{t('builder.tabs.enchantments', {})}</Tabs.Tab>
+              <Tabs.Tab value='properties'>{t('builder.tabs.properties', {})}</Tabs.Tab>
+              <Tabs.Tab value='components'>{t('builder.tabs.components', {})}</Tabs.Tab>
+              <Tabs.Tab value='raw'>{t('builder.tabs.raw', {})}</Tabs.Tab>
+            </Tabs.List>
 
-          <Tabs.Panel value='basic' pt='md'>
-            <Stack>
-              <Group grow align='flex-end'>
-                <Autocomplete
-                  label={t('builder.item', {})}
-                  value={query}
-                  onChange={(v) => {
-                    setQuery(v);
-                    if (ids?.includes(v)) setSpec({ ...spec, id: v });
-                  }}
-                  onOptionSubmit={(v) => setSpec({ ...spec, id: v })}
-                  data={idOptions}
-                  limit={60}
-                  renderOption={({ option }) => (
-                    <Group gap='xs' wrap='nowrap'>
-                      <ItemIcon item={viewFromSpec({ id: option.value, count: 1 })} size={24} />
-                      <span>{`${itemName(lang, option.value)} (${idPath(option.value)})`}</span>
-                    </Group>
-                  )}
-                />
-                <NumberInput
-                  label={t('builder.count', {})}
-                  min={1}
-                  max={99}
-                  value={spec.count}
-                  onChange={(v) => setSpec({ ...spec, count: Number(v) || 1 })}
-                />
-              </Group>
-              {nameText !== null ? (
-                <FormattedInput
-                  label={t('builder.name', {})}
-                  placeholder={itemName(lang, spec.id)}
-                  value={nameText}
-                  onChange={setNameText}
-                  maxLength={256}
-                />
-              ) : (
-                <Text size='sm' c='dimmed'>
-                  {`${t('builder.name', {})}: ${t('builder.complexText', {})}`}
-                </Text>
-              )}
-              {loreText !== null ? (
-                <FormattedInput
-                  label={t('builder.lore', {})}
-                  description={t('builder.loreHelp', {})}
-                  placeholder={t('builder.loreLine', {})}
-                  value={loreText}
-                  onChange={setLoreText}
-                  multiline
-                  previewColor='dark_purple'
-                  maxLength={4000}
-                />
-              ) : (
-                <Text size='sm' c='dimmed'>
-                  {`${t('builder.lore', {})}: ${t('builder.complexText', {})}`}
-                </Text>
-              )}
-            </Stack>
-          </Tabs.Panel>
-
-          <Tabs.Panel value='enchantments' pt='md'>
-            <Stack gap='xs'>
-              {enchants.map((e, i) => (
-                <Group key={i} gap='xs' wrap='nowrap'>
-                  <Select
-                    className='flex-1'
-                    searchable
-                    data={enchantOptions}
-                    value={e.id}
-                    onChange={(v) => v && setEnchants(enchants.map((x, j) => (j === i ? { ...x, id: v } : x)))}
-                  />
+            <Tabs.Panel value='basic' pt='md'>
+              <Stack>
+                <Group grow align='flex-end'>
+                  <div>
+                    <Text size='sm' fw={500} mb={4}>
+                      {t('builder.item', {})}
+                    </Text>
+                    <button type='button' className='mcm-item-field' onClick={() => setPicking(true)}>
+                      <ItemIcon item={viewFromSpec({ id: spec.id, count: 1 })} size={24} />
+                      <span className='min-w-0'>
+                        <span className='mcm-item-field-name'>{itemName(lang, spec.id)}</span>
+                        <span className='mcm-item-field-id'>{spec.id}</span>
+                      </span>
+                    </button>
+                  </div>
                   <NumberInput
-                    className='w-28'
+                    label={t('builder.count', {})}
                     min={1}
-                    max={255}
-                    value={e.level}
-                    onChange={(v) =>
-                      setEnchants(enchants.map((x, j) => (j === i ? { ...x, level: Number(v) || 1 } : x)))
-                    }
+                    max={99}
+                    value={spec.count}
+                    onChange={(v) => setSpec({ ...spec, count: Number(v) || 1 })}
                   />
-                  <ActionIcon
-                    color='red'
-                    variant='subtle'
-                    onClick={() => setEnchants(enchants.filter((_, j) => j !== i))}
-                  >
-                    <FontAwesomeIcon icon={faTrash} />
-                  </ActionIcon>
                 </Group>
-              ))}
-              <Button
-                variant='light'
-                className='w-fit!'
-                leftSection={<FontAwesomeIcon icon={faPlus} />}
-                onClick={() =>
-                  setEnchants([...enchants, { id: enchantOptions[0]?.value ?? 'minecraft:sharpness', level: 1 }])
-                }
-              >
-                {t('builder.addEnchantment', {})}
-              </Button>
-              <SegmentedControl
-                className='w-fit'
-                data={[
-                  { value: 'default', label: t('builder.glintDefault', {}) },
-                  { value: 'on', label: t('builder.glintOn', {}) },
-                  { value: 'off', label: t('builder.glintOff', {}) },
-                ]}
-                value={spec.glint === true ? 'on' : spec.glint === false ? 'off' : 'default'}
-                onChange={(v) => setSpec({ ...spec, glint: v === 'on' ? true : v === 'off' ? false : null })}
-              />
-            </Stack>
-          </Tabs.Panel>
+                {nameText !== null ? (
+                  <FormattedInput
+                    label={t('builder.name', {})}
+                    placeholder={itemName(lang, spec.id)}
+                    value={nameText}
+                    onChange={setNameText}
+                    maxLength={256}
+                  />
+                ) : (
+                  <Text size='sm' c='dimmed'>
+                    {`${t('builder.name', {})}: ${t('builder.complexText', {})}`}
+                  </Text>
+                )}
+                {loreText !== null ? (
+                  <FormattedInput
+                    label={t('builder.lore', {})}
+                    description={t('builder.loreHelp', {})}
+                    placeholder={t('builder.loreLine', {})}
+                    value={loreText}
+                    onChange={setLoreText}
+                    multiline
+                    previewColor='dark_purple'
+                    maxLength={4000}
+                  />
+                ) : (
+                  <Text size='sm' c='dimmed'>
+                    {`${t('builder.lore', {})}: ${t('builder.complexText', {})}`}
+                  </Text>
+                )}
+              </Stack>
+            </Tabs.Panel>
 
-          <Tabs.Panel value='properties' pt='md'>
-            <Stack>
-              <Group grow align='flex-end'>
-                <NumberInput
-                  label={maxDamage ? t('builder.damageOf', { max: String(maxDamage) }) : t('builder.damage', {})}
-                  min={0}
-                  max={maxDamage ?? 100000}
-                  value={spec.damage ?? 0}
-                  onChange={(v) => setSpec({ ...spec, damage: Number(v) || null })}
-                />
-                <Switch
-                  label={t('builder.unbreakable', {})}
-                  checked={!!spec.unbreakable}
-                  onChange={(e) => setSpec({ ...spec, unbreakable: e.currentTarget.checked })}
-                />
-              </Group>
-              {isDyeable && (
-                <ColorInput
-                  label={t('builder.dye', {})}
-                  value={
-                    spec.dyed_color !== null && spec.dyed_color !== undefined
-                      ? `#${spec.dyed_color.toString(16).padStart(6, '0')}`
-                      : ''
+            <Tabs.Panel value='enchantments' pt='md'>
+              <Stack gap='xs'>
+                {enchants.map((e, i) => (
+                  <Group key={i} gap='xs' wrap='nowrap'>
+                    <Select
+                      className='flex-1'
+                      searchable
+                      data={enchantOptions}
+                      value={e.id}
+                      onChange={(v) => v && setEnchants(enchants.map((x, j) => (j === i ? { ...x, id: v } : x)))}
+                    />
+                    <NumberInput
+                      className='w-28'
+                      min={1}
+                      max={255}
+                      value={e.level}
+                      onChange={(v) =>
+                        setEnchants(enchants.map((x, j) => (j === i ? { ...x, level: Number(v) || 1 } : x)))
+                      }
+                    />
+                    <ActionIcon
+                      color='red'
+                      variant='subtle'
+                      onClick={() => setEnchants(enchants.filter((_, j) => j !== i))}
+                    >
+                      <FontAwesomeIcon icon={faTrash} />
+                    </ActionIcon>
+                  </Group>
+                ))}
+                <Button
+                  variant='light'
+                  className='w-fit!'
+                  leftSection={<FontAwesomeIcon icon={faPlus} />}
+                  onClick={() =>
+                    setEnchants([...enchants, { id: enchantOptions[0]?.value ?? 'minecraft:sharpness', level: 1 }])
                   }
-                  onChange={(c) => setSpec({ ...spec, dyed_color: c ? parseInt(c.slice(1), 16) : null })}
+                >
+                  {t('builder.addEnchantment', {})}
+                </Button>
+                <SegmentedControl
+                  className='w-fit'
+                  data={[
+                    { value: 'default', label: t('builder.glintDefault', {}) },
+                    { value: 'on', label: t('builder.glintOn', {}) },
+                    { value: 'off', label: t('builder.glintOff', {}) },
+                  ]}
+                  value={spec.glint === true ? 'on' : spec.glint === false ? 'off' : 'default'}
+                  onChange={(v) => setSpec({ ...spec, glint: v === 'on' ? true : v === 'off' ? false : null })}
                 />
-              )}
-              {isPotion && (
-                <Stack gap='xs'>
+              </Stack>
+            </Tabs.Panel>
+
+            <Tabs.Panel value='properties' pt='md'>
+              <Stack>
+                <Group grow align='flex-end'>
+                  <NumberInput
+                    label={maxDamage ? t('builder.damageOf', { max: String(maxDamage) }) : t('builder.damage', {})}
+                    min={0}
+                    max={maxDamage ?? 100000}
+                    value={spec.damage ?? 0}
+                    onChange={(v) => setSpec({ ...spec, damage: Number(v) || null })}
+                  />
+                  <Switch
+                    label={t('builder.unbreakable', {})}
+                    checked={!!spec.unbreakable}
+                    onChange={(e) => setSpec({ ...spec, unbreakable: e.currentTarget.checked })}
+                  />
+                </Group>
+                {isDyeable && (
+                  <ColorInput
+                    label={t('builder.dye', {})}
+                    value={
+                      spec.dyed_color !== null && spec.dyed_color !== undefined
+                        ? `#${spec.dyed_color.toString(16).padStart(6, '0')}`
+                        : ''
+                    }
+                    onChange={(c) => setSpec({ ...spec, dyed_color: c ? parseInt(c.slice(1), 16) : null })}
+                  />
+                )}
+                {isPotion && (
+                  <Stack gap='xs'>
+                    <Group grow>
+                      <Select
+                        label={t('builder.potion', {})}
+                        searchable
+                        clearable
+                        data={potionOptions}
+                        value={spec.potion?.potion ?? null}
+                        onChange={(v) => setPotion({ potion: v })}
+                      />
+                      <ColorInput
+                        label={t('builder.potionColor', {})}
+                        value={
+                          spec.potion?.custom_color !== null && spec.potion?.custom_color !== undefined
+                            ? `#${spec.potion.custom_color.toString(16).padStart(6, '0')}`
+                            : ''
+                        }
+                        onChange={(c) => setPotion({ custom_color: c ? parseInt(c.slice(1), 16) : null })}
+                      />
+                    </Group>
+                    {effects.map((e, i) => (
+                      <Group key={i} gap='xs' wrap='nowrap'>
+                        <Select
+                          className='flex-1'
+                          searchable
+                          data={effectOptions}
+                          value={e.id}
+                          onChange={(v) =>
+                            v && setPotion({ effects: effects.map((x, j) => (j === i ? { ...x, id: v } : x)) })
+                          }
+                        />
+                        <NumberInput
+                          className='w-24'
+                          label={t('builder.level', {})}
+                          min={1}
+                          max={256}
+                          value={e.amplifier + 1}
+                          onChange={(v) =>
+                            setPotion({
+                              effects: effects.map((x, j) => (j === i ? { ...x, amplifier: (Number(v) || 1) - 1 } : x)),
+                            })
+                          }
+                        />
+                        <NumberInput
+                          className='w-28'
+                          label={t('builder.seconds', {})}
+                          min={1}
+                          value={Math.round(e.duration / 20)}
+                          onChange={(v) =>
+                            setPotion({
+                              effects: effects.map((x, j) => (j === i ? { ...x, duration: (Number(v) || 1) * 20 } : x)),
+                            })
+                          }
+                        />
+                        <ActionIcon
+                          color='red'
+                          variant='subtle'
+                          onClick={() => setPotion({ effects: effects.filter((_, j) => j !== i) })}
+                        >
+                          <FontAwesomeIcon icon={faTrash} />
+                        </ActionIcon>
+                      </Group>
+                    ))}
+                    <Button
+                      variant='light'
+                      className='w-fit!'
+                      leftSection={<FontAwesomeIcon icon={faPlus} />}
+                      onClick={() =>
+                        setPotion({
+                          effects: [
+                            ...effects,
+                            {
+                              id: 'minecraft:speed',
+                              amplifier: 0,
+                              duration: 3600,
+                              show_particles: true,
+                              show_icon: true,
+                            },
+                          ],
+                        })
+                      }
+                    >
+                      {t('builder.addEffect', {})}
+                    </Button>
+                  </Stack>
+                )}
+                {isArmor && (
                   <Group grow>
                     <Select
-                      label={t('builder.potion', {})}
-                      searchable
+                      label={t('builder.trimMaterial', {})}
                       clearable
-                      data={potionOptions}
-                      value={spec.potion?.potion ?? null}
-                      onChange={(v) => setPotion({ potion: v })}
-                    />
-                    <ColorInput
-                      label={t('builder.potionColor', {})}
-                      value={
-                        spec.potion?.custom_color !== null && spec.potion?.custom_color !== undefined
-                          ? `#${spec.potion.custom_color.toString(16).padStart(6, '0')}`
-                          : ''
+                      data={trimMaterials}
+                      value={spec.trim?.material ?? null}
+                      onChange={(v) =>
+                        setSpec({
+                          ...spec,
+                          trim: v
+                            ? {
+                                material: v,
+                                pattern: spec.trim?.pattern ?? trimPatterns[0]?.value ?? 'minecraft:sentry',
+                              }
+                            : null,
+                        })
                       }
-                      onChange={(c) => setPotion({ custom_color: c ? parseInt(c.slice(1), 16) : null })}
+                    />
+                    <Select
+                      label={t('builder.trimPattern', {})}
+                      data={trimPatterns}
+                      disabled={!spec.trim}
+                      value={spec.trim?.pattern ?? null}
+                      onChange={(v) => v && spec.trim && setSpec({ ...spec, trim: { ...spec.trim, pattern: v } })}
                     />
                   </Group>
-                  {effects.map((e, i) => (
-                    <Group key={i} gap='xs' wrap='nowrap'>
-                      <Select
-                        className='flex-1'
-                        searchable
-                        data={effectOptions}
-                        value={e.id}
-                        onChange={(v) =>
-                          v && setPotion({ effects: effects.map((x, j) => (j === i ? { ...x, id: v } : x)) })
-                        }
-                      />
-                      <NumberInput
-                        className='w-24'
-                        label={t('builder.level', {})}
-                        min={1}
-                        max={256}
-                        value={e.amplifier + 1}
-                        onChange={(v) =>
-                          setPotion({
-                            effects: effects.map((x, j) => (j === i ? { ...x, amplifier: (Number(v) || 1) - 1 } : x)),
-                          })
-                        }
-                      />
-                      <NumberInput
-                        className='w-28'
-                        label={t('builder.seconds', {})}
-                        min={1}
-                        value={Math.round(e.duration / 20)}
-                        onChange={(v) =>
-                          setPotion({
-                            effects: effects.map((x, j) => (j === i ? { ...x, duration: (Number(v) || 1) * 20 } : x)),
-                          })
-                        }
-                      />
-                      <ActionIcon
-                        color='red'
-                        variant='subtle'
-                        onClick={() => setPotion({ effects: effects.filter((_, j) => j !== i) })}
-                      >
-                        <FontAwesomeIcon icon={faTrash} />
-                      </ActionIcon>
-                    </Group>
-                  ))}
-                  <Button
-                    variant='light'
-                    className='w-fit!'
-                    leftSection={<FontAwesomeIcon icon={faPlus} />}
-                    onClick={() =>
-                      setPotion({
-                        effects: [
-                          ...effects,
-                          {
-                            id: 'minecraft:speed',
-                            amplifier: 0,
-                            duration: 3600,
-                            show_particles: true,
-                            show_icon: true,
-                          },
-                        ],
-                      })
-                    }
-                  >
-                    {t('builder.addEffect', {})}
-                  </Button>
-                </Stack>
-              )}
-              {isArmor && (
-                <Group grow>
-                  <Select
-                    label={t('builder.trimMaterial', {})}
-                    clearable
-                    data={trimMaterials}
-                    value={spec.trim?.material ?? null}
-                    onChange={(v) =>
-                      setSpec({
-                        ...spec,
-                        trim: v
-                          ? { material: v, pattern: spec.trim?.pattern ?? trimPatterns[0]?.value ?? 'minecraft:sentry' }
-                          : null,
-                      })
-                    }
-                  />
-                  <Select
-                    label={t('builder.trimPattern', {})}
-                    data={trimPatterns}
-                    disabled={!spec.trim}
-                    value={spec.trim?.pattern ?? null}
-                    onChange={(v) => v && spec.trim && setSpec({ ...spec, trim: { ...spec.trim, pattern: v } })}
-                  />
-                </Group>
-              )}
-            </Stack>
-          </Tabs.Panel>
+                )}
+              </Stack>
+            </Tabs.Panel>
 
-          <Tabs.Panel value='components' pt='md'>
-            <Stack gap='xs'>
-              <Text size='sm' c='dimmed'>
-                {t('builder.componentsHelp', {})}
-              </Text>
-              {Object.entries(spec.extra ?? {}).map(([k, v]) => (
-                <Group key={k} gap='xs' wrap='nowrap' align='flex-start'>
-                  <TextInput className='w-64' value={k} readOnly />
-                  <TextArea
-                    className='flex-1'
-                    autosize
-                    minRows={1}
-                    maxRows={6}
-                    value={v}
-                    styles={{ input: { fontFamily: 'monospace' } }}
-                    onChange={(e) => setSpec({ ...spec, extra: { ...spec.extra, [k]: e.currentTarget.value } })}
-                  />
-                  <ActionIcon
-                    color='red'
-                    variant='subtle'
-                    onClick={() => {
-                      const next = { ...spec.extra };
-                      delete next[k];
-                      setSpec({ ...spec, extra: next });
-                    }}
-                  >
-                    <FontAwesomeIcon icon={faTrash} />
-                  </ActionIcon>
-                </Group>
-              ))}
-              <NewComponent onAdd={(k, v) => setSpec({ ...spec, extra: { ...(spec.extra ?? {}), [k]: v } })} />
-            </Stack>
-          </Tabs.Panel>
+            <Tabs.Panel value='components' pt='md'>
+              <Stack gap='xs'>
+                <Text size='sm' c='dimmed'>
+                  {t('builder.componentsHelp', {})}
+                </Text>
+                {Object.entries(spec.extra ?? {}).map(([k, v]) => (
+                  <Group key={k} gap='xs' wrap='nowrap' align='flex-start'>
+                    <TextInput className='w-64' value={k} readOnly />
+                    <TextArea
+                      className='flex-1'
+                      autosize
+                      minRows={1}
+                      maxRows={6}
+                      value={v}
+                      styles={{ input: { fontFamily: 'monospace' } }}
+                      onChange={(e) => setSpec({ ...spec, extra: { ...spec.extra, [k]: e.currentTarget.value } })}
+                    />
+                    <ActionIcon
+                      color='red'
+                      variant='subtle'
+                      onClick={() => {
+                        const next = { ...spec.extra };
+                        delete next[k];
+                        setSpec({ ...spec, extra: next });
+                      }}
+                    >
+                      <FontAwesomeIcon icon={faTrash} />
+                    </ActionIcon>
+                  </Group>
+                ))}
+                <NewComponent onAdd={(k, v) => setSpec({ ...spec, extra: { ...(spec.extra ?? {}), [k]: v } })} />
+              </Stack>
+            </Tabs.Panel>
 
-          <Tabs.Panel value='raw' pt='md'>
-            <Stack gap='xs'>
-              <Text size='sm' c='dimmed'>
-                {t('builder.rawHelp', {})}
-              </Text>
-              <TextArea
-                autosize
-                minRows={6}
-                maxRows={20}
-                value={raw}
-                onChange={(e) => setRaw(e.currentTarget.value)}
-                styles={{ input: { fontFamily: 'monospace', fontSize: 12 } }}
-              />
-            </Stack>
-          </Tabs.Panel>
-        </Tabs>
-      </div>
-      <FormFooter>
-        <Button loading={saving} onClick={save} disabled={!finalSpec.id}>
-          {t('common.save', {})}
-        </Button>
-        <Button variant='default' onClick={onClose}>
-          {t('common.cancel', {})}
-        </Button>
-      </FormFooter>
-    </Modal>
+            <Tabs.Panel value='raw' pt='md'>
+              <Stack gap='xs'>
+                <Text size='sm' c='dimmed'>
+                  {t('builder.rawHelp', {})}
+                </Text>
+                <TextArea
+                  autosize
+                  minRows={6}
+                  maxRows={20}
+                  value={raw}
+                  onChange={(e) => setRaw(e.currentTarget.value)}
+                  styles={{ input: { fontFamily: 'monospace', fontSize: 12 } }}
+                />
+              </Stack>
+            </Tabs.Panel>
+          </Tabs>
+        </div>
+        <FormFooter>
+          <Button loading={saving} onClick={save} disabled={!finalSpec.id}>
+            {t('common.save', {})}
+          </Button>
+          <Button variant='default' onClick={onClose}>
+            {t('common.cancel', {})}
+          </Button>
+        </FormFooter>
+      </Modal>
+      <ItemPicker
+        opened={picking}
+        value={spec.id}
+        onClose={() => setPicking(false)}
+        onPick={(id) => setSpec({ ...spec, id })}
+      />
+    </>
   );
 }
 

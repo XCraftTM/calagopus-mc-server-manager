@@ -1,10 +1,11 @@
-import { faBoxOpen, faCopy, faPen, faPlus, faTrash } from '@fortawesome/free-solid-svg-icons';
+import { faBoxOpen, faClipboard, faCopy, faPaste, faPen, faPlus, faTrash } from '@fortawesome/free-solid-svg-icons';
 import classNames from 'classnames';
 import { memo, useState } from 'react';
 import ContextMenu, { type ContextMenuItem } from '@/elements/overlays/ContextMenu.tsx';
 import { useServerStore } from '@/stores/server.ts';
 import { assetUrl } from '../lib/api.ts';
 import { defaultMaxDamage } from '../lib/gameData.ts';
+import { copyItem, readItem } from '../lib/itemClipboard.ts';
 import type { ItemView } from '../lib/types.ts';
 import { useExtTranslations } from '../translations.ts';
 import ItemIcon from './ItemIcon.tsx';
@@ -32,6 +33,8 @@ export interface SlotProps {
   onDelete?: (slot: string) => void;
   onDuplicate?: (slot: string, item: ItemView) => void;
   onOpen?: (slot: string, item: ItemView) => void;
+  /** puts the item (SNBT) from the clipboard into the slot */
+  onPaste?: (slot: string, raw: string) => void;
 }
 
 function durabilityColor(fraction: number) {
@@ -51,6 +54,7 @@ function ItemSlot({
   onDelete,
   onDuplicate,
   onOpen,
+  onPaste,
 }: SlotProps) {
   const { t } = useExtTranslations();
   const server = useServerStore((s) => s.server.uuid);
@@ -87,6 +91,31 @@ function ItemSlot({
       icon: faCopy,
       label: t('inventory.duplicate', {}),
       onClick: () => onDuplicate(slot, item),
+      color: 'gray',
+    });
+  }
+  const copy = () => {
+    if (item?.raw) void copyItem(item.raw);
+  };
+  const paste = async () => {
+    const raw = await readItem();
+    if (raw && onPaste) onPaste(slot, raw);
+  };
+  if (item?.raw) {
+    items.push({
+      type: 'action',
+      icon: faClipboard,
+      label: t('inventory.copy', {}),
+      onClick: copy,
+      color: 'gray',
+    });
+  }
+  if (editable && onPaste) {
+    items.push({
+      type: 'action',
+      icon: faPaste,
+      label: t('inventory.paste', {}),
+      onClick: () => void paste(),
       color: 'gray',
     });
   }
@@ -147,6 +176,8 @@ function ItemSlot({
           onKeyDown={(e) => {
             if (e.key === 'Enter' && editable && onEdit) onEdit(slot, item);
             if ((e.key === 'Delete' || e.key === 'Backspace') && editable && item && onDelete) onDelete(slot);
+            if ((e.ctrlKey || e.metaKey) && e.key === 'c' && item) copy();
+            if ((e.ctrlKey || e.metaKey) && e.key === 'v' && editable && onPaste) void paste();
           }}
           onContextMenu={(e) => {
             if (items.length === 0) return;

@@ -1,4 +1,5 @@
-import { assetUrl } from './api.ts';
+import { axiosInstance } from '@/api/axios.ts';
+import { assetUrl, base, getAssetVersion } from './api.ts';
 
 const images = new Map<string, Promise<HTMLImageElement | null>>();
 
@@ -17,7 +18,64 @@ export function loadImage(url: string): Promise<HTMLImageElement | null> {
   return p;
 }
 
-export const loadAsset = (server: string, path: string) => loadImage(assetUrl(server, path));
+/**
+ * Textures of the asset stack, fetched in batches: grids of item icons need hundreds at once and
+ * one request each runs into the panel's rate limit.
+ */
+const BATCH = 200;
+const assets = new Map<string, Promise<HTMLImageElement | null>>();
+const waiting = new Map<string, Map<string, (img: HTMLImageElement | null) => void>>();
+let flushTimer = 0;
+
+function decode(base64: string, path: string) {
+  const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+  const type = path.endsWith('.png') ? 'image/png' : 'application/octet-stream';
+  return loadImage(URL.createObjectURL(new Blob([bytes], { type })));
+}
+
+async function fetchBatch(server: string, entries: [string, (img: HTMLImageElement | null) => void][]) {
+  try {
+    const { data } = await axiosInstance.post<{ files: Record<string, string | null> }>(
+      `${base(server)}/assets/files`,
+      { paths: entries.map(([p]) => p) },
+    );
+    for (const [path, done] of entries) {
+      const file = data.files[path];
+      if (file === undefined) loadImage(assetUrl(server, path)).then(done);
+      else done(file ? await decode(file, path) : null);
+    }
+  } catch {
+    // one at a time like before
+    for (const [path, done] of entries) loadImage(assetUrl(server, path)).then(done);
+  }
+}
+
+function flush() {
+  flushTimer = 0;
+  for (const [server, pending] of waiting) {
+    const entries = [...pending.entries()];
+    for (let i = 0; i < entries.length; i += BATCH) void fetchBatch(server, entries.slice(i, i + BATCH));
+  }
+  waiting.clear();
+}
+
+export function loadAsset(server: string, path: string): Promise<HTMLImageElement | null> {
+  const key = `${server}|${getAssetVersion()}|${path}`;
+  let p = assets.get(key);
+  if (!p) {
+    p = new Promise((resolve) => {
+      let pending = waiting.get(server);
+      if (!pending) {
+        pending = new Map();
+        waiting.set(server, pending);
+      }
+      pending.set(path, resolve);
+      if (!flushTimer) flushTimer = window.setTimeout(flush, 16);
+    });
+    assets.set(key, p);
+  }
+  return p;
+}
 
 /**
  * Animated textures are vertical strips; the first square frame is used. Returns the source rect

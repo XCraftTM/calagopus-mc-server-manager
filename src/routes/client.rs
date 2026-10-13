@@ -5,13 +5,14 @@ use crate::{
     mc::{item, models, player::{InventoryOp, PlayerPatch}},
     chat, content, media, notes, players,
     players::PlayerAction,
-    plugin_jar, quick_settings, world_settings,
+    plugin_jar, quick_settings, templates, world_settings,
 };
 use utoipa_axum::router::OpenApiRouter;
 use axum::{
     extract::{Path, Query},
-    routing::{delete, get, post},
+    routing::{delete, get, post, put},
 };
+use crate::nbt::CompoundExt;
 use serde::Deserialize;
 use serde_json::json;
 use shared::{
@@ -364,6 +365,46 @@ async fn asset(state: GetState, permissions: GetPermissionManager, server: GetSe
 }
 
 #[derive(Deserialize)]
+struct AssetsPayload {
+    paths: Vec<String>,
+}
+
+/// Many textures in one request (base64, `null` when missing): item grids need hundreds, and one
+/// request per texture runs into the panel's rate limit.
+async fn assets_batch(state: GetState, permissions: GetPermissionManager, server: GetServer, user: GetUser, shared::Payload(data): shared::Payload<AssetsPayload>) -> ApiResponseResult {
+    if [P_READ, P_MAP].iter().all(|p| permissions.has_server_permission(p).is_err()) {
+        permissions.has_server_permission(P_READ)?;
+    }
+    if data.paths.len() > 256 {
+        return ApiResponse::error("at most 256 assets per request").ok();
+    }
+    let paths: Vec<String> = data.paths.into_iter().filter(|p| crate::mc::assets::is_servable(p)).collect();
+    let ctx = ctx(&state, server).await?;
+    let stack = ctx.assets_for(user.uuid).await.map_err(|e| bad(format!("{e:#}")))?;
+    let files = tokio::task::spawn_blocking(move || {
+        use base64::Engine;
+        let mut out = serde_json::Map::new();
+        let mut total = 0usize;
+        for p in paths {
+            // keep responses bounded; the browser asks again for what is left out
+            let v = match stack.read(&p) {
+                Some(b) if total + b.len() <= 16 * 1024 * 1024 => {
+                    total += b.len();
+                    serde_json::Value::String(base64::engine::general_purpose::STANDARD.encode(b))
+                }
+                Some(_) => continue,
+                None => serde_json::Value::Null,
+            };
+            out.insert(p, v);
+        }
+        out
+    })
+    .await
+    .map_err(bad)?;
+    json(json!({ "files": files }))
+}
+
+#[derive(Deserialize)]
 struct ModelRequest {
     id: String,
     trim: Option<String>,
@@ -441,6 +482,72 @@ async fn list_notes(state: GetState, permissions: GetPermissionManager, server: 
 #[derive(Deserialize)]
 struct NotePayload {
     content: String,
+}
+
+async fn item_templates(state: GetState, permissions: GetPermissionManager, user: GetUser) -> ApiResponseResult {
+    permissions.has_server_permission(P_READ)?;
+    let rows = templates::list(&state, user.uuid).await.map_err(bad)?;
+    let items: Vec<serde_json::Value> = rows
+        .into_iter()
+        .filter_map(|(slot, snbt)| {
+            let c = crate::nbt::snbt::parse_compound(&snbt).ok()?;
+            Some(json!({ "slot": slot, "item": crate::mc::item::view(&c, Some(slot as i32)) }))
+        })
+        .collect();
+    json(json!({ "templates": items, "slots": templates::SLOTS }))
+}
+
+#[derive(Deserialize)]
+struct TemplatePayload {
+    /// SNBT of the item; null clears the slot
+    raw: Option<String>,
+}
+
+async fn set_item_template(
+    state: GetState,
+    permissions: GetPermissionManager,
+    user: GetUser,
+    Path((_, slot)): Path<(String, i16)>,
+    shared::Payload(data): shared::Payload<TemplatePayload>,
+) -> ApiResponseResult {
+    permissions.has_server_permission(P_READ)?;
+    if !(0..templates::SLOTS).contains(&slot) {
+        return ApiResponse::error("invalid template slot").ok();
+    }
+    let raw = match data.raw.as_deref().map(str::trim) {
+        Some(raw) if !raw.is_empty() => {
+            if raw.len() > templates::MAX_SNBT {
+                return ApiResponse::error("item is too large").ok();
+            }
+            let c = crate::nbt::snbt::parse_compound(raw).map_err(|e| bad(format!("item: {e}")))?;
+            if c.get_str("id").is_none() {
+                return ApiResponse::error("item: missing id").ok();
+            }
+            // normalized, so the stored text always parses back the same
+            Some(crate::nbt::snbt::compound_to_snbt(&c))
+        }
+        _ => None,
+    };
+    templates::set(&state, user.uuid, slot, raw.as_deref()).await.map_err(bad)?;
+    json(json!({}))
+}
+
+/// The view of an item given as SNBT (pasting from the clipboard).
+#[derive(Deserialize)]
+struct ParsePayload {
+    raw: String,
+}
+
+async fn parse_item(permissions: GetPermissionManager, shared::Payload(data): shared::Payload<ParsePayload>) -> ApiResponseResult {
+    permissions.has_server_permission(P_READ)?;
+    if data.raw.len() > templates::MAX_SNBT {
+        return ApiResponse::error("item is too large").ok();
+    }
+    let c = crate::nbt::snbt::parse_compound(data.raw.trim()).map_err(|e| bad(format!("item: {e}")))?;
+    if c.get_str("id").is_none() {
+        return ApiResponse::error("item: missing id").ok();
+    }
+    json(json!({ "item": crate::mc::item::view(&c, None) }))
 }
 
 async fn add_note(
@@ -905,6 +1012,7 @@ pub fn router(state: &State) -> OpenApiRouter<State> {
         .route("/map", get(map_index))
         .route("/map/tile", get(map_tile))
         .route("/assets/file", get(asset))
+        .route("/assets/files", post(assets_batch))
         .route("/assets/models", post(item_models))
         .route("/assets/items", get(item_ids))
         .route("/assets/lang", get(lang))
@@ -913,6 +1021,9 @@ pub fn router(state: &State) -> OpenApiRouter<State> {
         .route("/map/pregenerate", get(pregen_status).post(pregen_start))
         .route("/chat", get(chat_history).post(chat_send))
         .route("/chat/private", post(chat_private))
+        .route("/item-templates", get(item_templates))
+        .route("/item-templates/{slot}", put(set_item_template))
+        .route("/items/parse", post(parse_item))
         .route("/quick-settings", get(quick_settings).put(update_quick_settings))
         .route("/quick-settings/world", get(world_state).post(world_action))
         .route("/quick-settings/icon", get(server_icon).put(set_server_icon).delete(delete_server_icon))

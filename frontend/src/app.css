@@ -1362,3 +1362,110 @@
   overflow-x: auto;
   scrollbar-width: none;
 }
+
+/* inventory: Give / Clear and the template slots left of the open inventory */
+.mcm-inv-layout {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+.mcm-inv-tools {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-top: 44px;
+}
+.mcm-inv-buttons {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.mcm-inv-templates {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+.mcm-inv-templates-title {
+  align-self: flex-start;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.mcm-template-slots {
+  zoom: 1.25;
+}
+.mcm-inv-main {
+  min-width: 0;
+}
+/* narrow: tools in a row above the inventory, templates as one row */
+@media (max-width: 700px) {
+  .mcm-inv-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .mcm-inv-tools {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    padding-top: 0;
+  }
+  .mcm-inv-buttons {
+    flex-direction: row;
+  }
+  .mcm-template-slots {
+    flex-direction: row;
+  }
+}
+
+/* item picker: every item as a slot, the game's tooltip on hover */
+.mcm-picker-grid {
+  display: flex;
+  flex-wrap: wrap;
+  align-content: flex-start;
+  max-height: min(60vh, 560px);
+  overflow-y: auto;
+  padding: 6px;
+  background: #c6c6c6;
+  border: 2px solid;
+  border-color: #fff #555 #555 #fff;
+  zoom: 1.25;
+}
+.mcm-picker-cell {
+  cursor: pointer;
+  padding: 0;
+}
+.mcm-picker-cell:hover {
+  background: #a8a8a8;
+}
+.mcm-item-field {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  height: 36px;
+  padding: 0 10px;
+  border: 1px solid var(--mantine-color-default-border);
+  border-radius: var(--mantine-radius-sm);
+  background: var(--mantine-color-default);
+  text-align: left;
+  cursor: pointer;
+}
+.mcm-item-field:hover {
+  border-color: var(--mantine-primary-color-filled);
+}
+.mcm-item-field > span {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.15;
+}
+.mcm-item-field-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 14px;
+}
+.mcm-item-field-id {
+  font-size: 11px;
+  color: var(--mantine-color-dimmed);
+  font-family: var(--mantine-font-family-monospace);
+}

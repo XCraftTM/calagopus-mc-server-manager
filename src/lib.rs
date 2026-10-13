@@ -28,6 +28,7 @@ mod proxy_settings;
 mod quick_settings;
 mod routes;
 mod settings;
+mod templates;
 mod texture_packs;
 mod wings;
 mod world_settings;
