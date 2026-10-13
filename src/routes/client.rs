@@ -68,10 +68,17 @@ async fn overview(state: GetState, permissions: GetPermissionManager, server: Ge
     }
     let info = ctx.info(q.refresh).await.map_err(bad)?;
     let bundled = plugin_jar::bundled_for(&info);
+    let running = info.plugin.as_ref().and_then(|p| p.jar_sha256.clone());
+    // only needed while the running helper differs from the bundled one
+    let file = match (&bundled, &running) {
+        (Some((_, _, sha)), Some(r)) if r != sha => plugin_jar::installed_sha256(&ctx, &info).await,
+        _ => None,
+    };
     json(json!({
         "plugin_bundled_version": plugin_jar::VERSION,
         "plugin_bundled_sha256": bundled.as_ref().map(|(_, _, sha)| sha.clone()),
         "plugin_available": bundled.is_some(),
+        "plugin_file_sha256": file,
         "info": info,
     }))
 }

@@ -118,6 +118,23 @@ export default function PluginBanner({ compact = false }: { compact?: boolean })
   if (info.plugin) {
     const outdated = isOutdated(data);
     const variant = `update-${data.plugin_bundled_version}-${(data.plugin_bundled_sha256 ?? '').slice(0, 12)}`;
+    // the new jar is in place; the server still runs the old one until it restarts
+    const installed = !!data.plugin_bundled_sha256 && data.plugin_file_sha256 === data.plugin_bundled_sha256;
+    if (outdated && installed && info.plugin_platform !== 'none' && !closed(`${variant}-restart`)) {
+      return (
+        <PluginBar
+          color='yellow'
+          title={mod ? t('plugin.mod.updateInstalledTitle', {}) : t('plugin.updateInstalledTitle', {})}
+          text={t('plugin.updateInstalledShort', { bundled: data.plugin_bundled_version })}
+          details={t('plugin.updateInstalledText', {
+            installed: info.plugin.plugin_version,
+            bundled: data.plugin_bundled_version,
+          })}
+          action={null}
+          onClose={() => dismiss(`${variant}-restart`)}
+        />
+      );
+    }
     if (outdated && can.plugin && data.plugin_available && info.plugin_platform !== 'none' && !closed(variant)) {
       return (
         <PluginBar

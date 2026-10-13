@@ -3,7 +3,7 @@ import { getModel, idPath } from '../lib/gameData.ts';
 import { hasHat, loadAsset, loadImage, makeCanvas, tintCanvas } from '../lib/textures.ts';
 import type { BlockElement, ItemView, ResolvedModel } from '../lib/types.ts';
 import { entityBox, renderBlock } from './block.ts';
-import { bedElements, chestElements, dragonHeadElements, potElements, shieldElements } from './special.ts';
+import { bedElements, chestElements, dragonHeadElements, potElements, shieldElements, turnBed } from './special.ts';
 
 export const EFFECT_COLORS: Record<string, number> = {
   speed: 0x33ebff,
@@ -208,7 +208,7 @@ function specialElements(
     case 'bed': {
       if (!tex) return null;
       // same placement as the 26.3+ bed block models, so the same view
-      return { elements: bedElements(tex), gui: BED_GUI };
+      return { elements: turnBed(bedElements(tex)), gui: BED_GUI };
     }
     case 'chest': {
       if (!tex) return null;
@@ -398,8 +398,10 @@ async function render(server: string, item: IconInput, slot: number): Promise<st
 
   if (model.kind === 'block') {
     const textures = await texturesFor(server, model.elements);
+    // 26.3+ beds are block models (head + foot), shown turned like the game's icon
+    const elements = item.id.endsWith('_bed') ? turnBed(model.elements) : model.elements;
     return renderBlock(
-      { elements: model.elements, gui: model.gui ?? BLOCK_GUI, textures, tint: tintFor(model, item) },
+      { elements, gui: model.gui ?? BLOCK_GUI, textures, tint: tintFor(model, item) },
       size,
       ICON_UNITS,
     ).toDataURL();

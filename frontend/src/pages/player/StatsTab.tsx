@@ -38,6 +38,88 @@ const TIME_STATS = [
   'sneak_time',
 ];
 
+/** An item for each general statistic, like a stats screen would draw one. */
+const CUSTOM_ICONS: Record<string, string> = {
+  animals_bred: 'wheat',
+  aviate_one_cm: 'elytra',
+  bell_ring: 'bell',
+  boat_one_cm: 'oak_boat',
+  clean_armor: 'leather_chestplate',
+  clean_banner: 'white_banner',
+  clean_shulker_box: 'shulker_box',
+  climb_one_cm: 'ladder',
+  crouch_one_cm: 'leather_boots',
+  damage_absorbed: 'golden_apple',
+  damage_blocked_by_shield: 'shield',
+  damage_dealt: 'iron_sword',
+  damage_dealt_absorbed: 'iron_sword',
+  damage_dealt_resisted: 'iron_sword',
+  damage_resisted: 'iron_chestplate',
+  damage_taken: 'red_dye',
+  deaths: 'skeleton_skull',
+  drop: 'dropper',
+  eat_cake_slice: 'cake',
+  enchant_item: 'enchanting_table',
+  fall_one_cm: 'feather',
+  fill_cauldron: 'cauldron',
+  fish_caught: 'fishing_rod',
+  fly_one_cm: 'phantom_membrane',
+  happy_ghast_one_cm: 'white_harness',
+  horse_one_cm: 'saddle',
+  inspect_dispenser: 'dispenser',
+  inspect_dropper: 'dropper',
+  inspect_hopper: 'hopper',
+  interact_with_anvil: 'anvil',
+  interact_with_beacon: 'beacon',
+  interact_with_blast_furnace: 'blast_furnace',
+  interact_with_brewingstand: 'brewing_stand',
+  interact_with_campfire: 'campfire',
+  interact_with_cartography_table: 'cartography_table',
+  interact_with_crafting_table: 'crafting_table',
+  interact_with_furnace: 'furnace',
+  interact_with_grindstone: 'grindstone',
+  interact_with_lectern: 'lectern',
+  interact_with_loom: 'loom',
+  interact_with_smithing_table: 'smithing_table',
+  interact_with_smoker: 'smoker',
+  interact_with_stonecutter: 'stonecutter',
+  jump: 'slime_ball',
+  leave_game: 'oak_door',
+  minecart_one_cm: 'minecart',
+  mob_kills: 'zombie_head',
+  nautilus_one_cm: 'nautilus_shell',
+  open_barrel: 'barrel',
+  open_chest: 'chest',
+  open_enderchest: 'ender_chest',
+  open_shulker_box: 'shulker_box',
+  pig_one_cm: 'carrot_on_a_stick',
+  play_noteblock: 'note_block',
+  play_one_minute: 'clock',
+  play_record: 'music_disc_13',
+  play_time: 'clock',
+  player_kills: 'diamond_sword',
+  pot_flower: 'flower_pot',
+  raid_trigger: 'ominous_bottle',
+  raid_win: 'totem_of_undying',
+  sleep_in_bed: 'red_bed',
+  sneak_time: 'leather_leggings',
+  sprint_one_cm: 'sugar',
+  strider_one_cm: 'warped_fungus_on_a_stick',
+  swim_one_cm: 'water_bucket',
+  talked_to_villager: 'emerald',
+  target_hit: 'target',
+  time_since_death: 'totem_of_undying',
+  time_since_rest: 'white_bed',
+  total_world_time: 'grass_block',
+  traded_with_villager: 'emerald',
+  trigger_trapped_chest: 'trapped_chest',
+  tune_noteblock: 'note_block',
+  use_cauldron: 'cauldron',
+  walk_on_water_one_cm: 'lily_pad',
+  walk_one_cm: 'leather_boots',
+  walk_under_water_one_cm: 'turtle_helmet',
+};
+
 export function formatStat(key: string, value: number) {
   const k = idPath(key);
   if (TIME_STATS.includes(k)) return formatDuration((value / 20) * 1000);
@@ -147,7 +229,7 @@ export default function StatsTab({ uuid }: { uuid: string }) {
             {rows.map((r) => (
               <Table.Tr key={r.key}>
                 <Table.Td width={44}>
-                  {category !== 'custom' && (
+                  {category !== 'custom' ? (
                     <ItemIcon
                       item={viewFromSpec({
                         id: category === 'killed' || category === 'killed_by' ? `${r.key}_spawn_egg` : r.key,
@@ -155,6 +237,13 @@ export default function StatsTab({ uuid }: { uuid: string }) {
                       })}
                       size={24}
                     />
+                  ) : (
+                    CUSTOM_ICONS[idPath(r.key)] && (
+                      <ItemIcon
+                        item={viewFromSpec({ id: `minecraft:${CUSTOM_ICONS[idPath(r.key)]}`, count: 1 })}
+                        size={24}
+                      />
+                    )
                   )}
                 </Table.Td>
                 <Table.Td>

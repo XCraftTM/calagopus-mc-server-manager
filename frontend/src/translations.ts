@@ -54,7 +54,12 @@ const translations = defineTranslations({
       updateShort: '{installed} → {bundled}',
       unsupportedShort: '{software} works with saved data and console commands.',
       update: 'Update plugin',
+      updateInstalledTitle: 'Plugin updated',
+      updateInstalledShort: 'Restart the server to load {bundled}.',
+      updateInstalledText:
+        'The new version {bundled} is installed. The server keeps running {installed} until it restarts.',
       mod: {
+        updateInstalledTitle: 'Mod updated',
         bannerTitle: 'Get live data with the helper mod',
         bannerText:
           'Without the mod, player data comes from the saved files and online players can only be changed through console commands. The free server-side helper mod adds live inventories, health, positions, instant chat and custom enchantments. Players do not need it. It talks to the panel through a local socket, so nothing is exposed to the internet.',

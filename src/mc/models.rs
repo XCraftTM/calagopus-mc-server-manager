@@ -377,10 +377,64 @@ fn from_picked(assets: &AssetStack, p: Picked, id: &str) -> ResolvedModel {
     }
 }
 
+/// Blocks without an item of their own (statistics list them as mined): the item they come from.
+fn block_item(path: &str) -> Option<String> {
+    let direct = match path {
+        "carrots" => "carrot",
+        "potatoes" => "potato",
+        "beetroots" => "beetroot",
+        "cocoa" => "cocoa_beans",
+        "sweet_berry_bush" => "sweet_berries",
+        "melon_stem" | "attached_melon_stem" => "melon_seeds",
+        "pumpkin_stem" | "attached_pumpkin_stem" => "pumpkin_seeds",
+        "torchflower_crop" => "torchflower_seeds",
+        "pitcher_crop" => "pitcher_pod",
+        "redstone_wire" => "redstone",
+        "tripwire" => "string",
+        "cave_vines" | "cave_vines_plant" => "glow_berries",
+        "bamboo_sapling" => "bamboo",
+        "kelp_plant" => "kelp",
+        "big_dripleaf_stem" => "big_dripleaf",
+        "twisting_vines_plant" => "twisting_vines",
+        "weeping_vines_plant" => "weeping_vines",
+        "frosted_ice" => "ice",
+        "water" | "bubble_column" => "water_bucket",
+        "lava" => "lava_bucket",
+        "powder_snow" => "powder_snow_bucket",
+        "fire" | "soul_fire" => "flint_and_steel",
+        "piston_head" | "moving_piston" => "piston",
+        "water_cauldron" | "lava_cauldron" | "powder_snow_cauldron" => "cauldron",
+        "wall_torch" => "torch",
+        "soul_wall_torch" => "soul_torch",
+        "copper_wall_torch" => "copper_torch",
+        "redstone_wall_torch" => "redstone_torch",
+        "tall_seagrass" => "seagrass",
+        "end_portal" | "end_gateway" => "ender_eye",
+        "nether_portal" => "obsidian",
+        _ => "",
+    };
+    if !direct.is_empty() {
+        return Some(direct.into());
+    }
+    if let Some(plant) = path.strip_prefix("potted_") {
+        return Some(if plant.is_empty() { "flower_pot".into() } else { plant.into() });
+    }
+    // oak_wall_sign → oak_sign, creeper_wall_head → creeper_head, brain_coral_wall_fan → brain_coral_fan, …
+    path.contains("_wall_").then(|| path.replacen("_wall_", "_", 1))
+}
+
 pub fn resolve(assets: &AssetStack, id: &str, ctx: &Context) -> ResolvedModel {
     let id = ns_id(id);
     let (ns, path) = id.split_once(':').unwrap_or(("minecraft", &id));
     let item_def = assets.read_json(&format!("assets/{ns}/items/{path}.json"));
+    if item_def.is_none()
+        && ns == "minecraft"
+        && assets.read(&colors::model_path(&format!("minecraft:item/{path}"))).is_none()
+        && let Some(item) = block_item(path)
+        && assets.read(&format!("assets/minecraft/items/{item}.json")).is_some()
+    {
+        return resolve(assets, &format!("minecraft:{item}"), ctx);
+    }
 
     let mut resolved = if let Some(def) = item_def {
         match def.get("model").and_then(|m| pick(m, ctx, 0)) {
@@ -469,4 +523,16 @@ pub fn item_ids(assets: &AssetStack) -> Vec<String> {
         ids.extend(found);
     }
     ids
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn block_items() {
+        assert_eq!(super::block_item("carrots").as_deref(), Some("carrot"));
+        assert_eq!(super::block_item("oak_wall_sign").as_deref(), Some("oak_sign"));
+        assert_eq!(super::block_item("creeper_wall_head").as_deref(), Some("creeper_head"));
+        assert_eq!(super::block_item("potted_dandelion").as_deref(), Some("dandelion"));
+        assert_eq!(super::block_item("stone"), None);
+    }
 }

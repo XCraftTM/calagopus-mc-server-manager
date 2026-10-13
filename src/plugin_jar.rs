@@ -105,3 +105,14 @@ pub async fn install(ctx: &Ctx, info: &ServerInfo) -> anyhow::Result<String> {
     ctx.fs.write(&path, bytes.to_vec()).await?;
     Ok(path)
 }
+
+/// SHA-256 of the helper jar on disk (plugins/ or mods/), to tell "update installed, restart"
+/// apart from "update available" while the server still runs the old one.
+pub async fn installed_sha256(ctx: &Ctx, info: &ServerInfo) -> Option<String> {
+    let folder = if info.plugin_platform.is_mod() { "mods" } else { "plugins" };
+    let fs: &dyn ServerFs = &ctx.fs;
+    let entries = fs.list(folder).await.ok().flatten()?;
+    let jar = entries.into_iter().find(|e| !e.directory && e.name.starts_with("CalagopusMcManager") && e.name.ends_with(".jar"))?;
+    let path = format!("{folder}/{}", jar.name);
+    fs.fingerprints(std::slice::from_ref(&path), "sha256").await.ok()?.remove(&path)
+}

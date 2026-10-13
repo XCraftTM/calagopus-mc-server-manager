@@ -390,6 +390,8 @@ export interface Overview {
   /** null when there is no helper build for this server (a modded server on a Minecraft version without one) */
   plugin_bundled_sha256: string | null;
   plugin_available: boolean;
+  /** the helper jar on disk, when the running one differs from the bundled one */
+  plugin_file_sha256?: string | null;
 }
 
 export interface Stats {
