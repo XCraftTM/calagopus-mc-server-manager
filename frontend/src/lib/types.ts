@@ -202,6 +202,8 @@ export interface PlayerSummary {
   ping: number | null;
   server: string | null;
   skin: string | null;
+  /** LuckPerms rank (primary group and the prefix chat uses) */
+  rank?: { group: string; prefix?: string | null; display?: string | null } | null;
 }
 
 export interface PingResult {
@@ -529,6 +531,7 @@ export interface TexturePackList {
 export interface ExtensionSettings {
   mojang_lookups: boolean;
   mcjars_lookups: boolean;
+  luckperms: boolean;
   game_assets: boolean;
   resource_packs: boolean;
   max_resource_pack_mb: number;

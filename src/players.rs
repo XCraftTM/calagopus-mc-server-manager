@@ -58,6 +58,18 @@ pub struct PlayerSummary {
     /// Backend server name (Velocity).
     pub server: Option<String>,
     pub skin: Option<String>,
+    /// LuckPerms rank, when enabled and the helper can read it.
+    pub rank: Option<Rank>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, utoipa::ToSchema)]
+pub struct Rank {
+    /// Primary group (LuckPerms' highest by weight with the default settings).
+    pub group: String,
+    /// The prefix chat uses, with its `&`/`§` codes, hex colours or MiniMessage tags.
+    pub prefix: Option<String>,
+    /// The group's display name, when it has one.
+    pub display: Option<String>,
 }
 
 #[derive(Serialize, Clone, Debug, utoipa::ToSchema)]
@@ -214,6 +226,7 @@ fn summary_from_live(p: &Value) -> Option<PlayerSummary> {
         ping: p["ping"].as_i64(),
         server: p["server"].as_str().map(str::to_string),
         skin: p["skin"].as_str().filter(|s| is_texture_url(s)).map(str::to_string),
+        rank: None,
     })
 }
 
@@ -324,6 +337,12 @@ pub async fn list(ctx: &Ctx) -> anyhow::Result<PlayerList> {
             .then(b.last_seen.unwrap_or(0).cmp(&a.last_seen.unwrap_or(0)))
             .then(a.name.cmp(&b.name))
     });
+    if ctx.settings.luckperms && live.is_some() {
+        let ranks = ranks(ctx, &players.iter().map(|p| p.uuid).collect::<Vec<_>>()).await;
+        for p in players.iter_mut() {
+            p.rank = ranks.get(&p.uuid).cloned();
+        }
+    }
     let online_count = players.iter().filter(|p| p.online).count() as i64;
     Ok(PlayerList {
         online_count: ping.as_ref().map(|p| p.online).unwrap_or(online_count),
@@ -1209,6 +1228,64 @@ pub async fn history(ctx: &Ctx, uuid: uuid::Uuid, limit: usize) -> anyhow::Resul
     let mut out: Vec<Value> = text.lines().rev().filter_map(|l| serde_json::from_str(l).ok()).take(limit).collect();
     out.reverse();
     Ok(out)
+}
+
+/// Ranks per server: refreshed every minute, and players not asked about yet are looked up as
+/// they appear. Offline players are loaded from LuckPerms' storage, so this stays cached.
+struct RankCache {
+    at: std::time::Instant,
+    available: bool,
+    asked: std::collections::HashSet<uuid::Uuid>,
+    ranks: HashMap<uuid::Uuid, Rank>,
+}
+
+static RANKS: std::sync::LazyLock<parking_lot::Mutex<HashMap<uuid::Uuid, RankCache>>> = std::sync::LazyLock::new(Default::default);
+const RANK_TTL: std::time::Duration = std::time::Duration::from_secs(60);
+
+async fn ranks(ctx: &Ctx, uuids: &[uuid::Uuid]) -> HashMap<uuid::Uuid, Rank> {
+    let wanted: Vec<uuid::Uuid> = {
+        let cache = RANKS.lock();
+        match cache.get(&ctx.uuid()) {
+            Some(c) if c.at.elapsed() < RANK_TTL => {
+                if !c.available {
+                    return HashMap::new();
+                }
+                uuids.iter().filter(|u| !c.asked.contains(u)).copied().collect()
+            }
+            _ => uuids.to_vec(),
+        }
+    };
+    if wanted.is_empty() {
+        return RANKS.lock().get(&ctx.uuid()).map(|c| c.ranks.clone()).unwrap_or_default();
+    }
+    let reply = ctx.bridge("luckperms.lookup", json!({ "uuids": wanted.iter().map(|u| u.to_string()).collect::<Vec<_>>() })).await;
+    let mut cache = RANKS.lock();
+    let fresh = cache.get(&ctx.uuid()).is_some_and(|c| c.at.elapsed() < RANK_TTL);
+    let entry = cache.entry(ctx.uuid()).or_insert_with(|| RankCache {
+        at: std::time::Instant::now(),
+        available: false,
+        asked: Default::default(),
+        ranks: HashMap::new(),
+    });
+    if !fresh {
+        *entry = RankCache { at: std::time::Instant::now(), available: false, asked: Default::default(), ranks: HashMap::new() };
+    }
+    match reply {
+        Ok(v) if v["available"].as_bool() == Some(true) => {
+            entry.available = true;
+            entry.asked.extend(wanted);
+            if let Some(users) = v["users"].as_object() {
+                for (k, u) in users {
+                    if let (Ok(id), Ok(rank)) = (uuid::Uuid::parse_str(k), serde_json::from_value::<Rank>(u.clone())) {
+                        entry.ranks.insert(id, rank);
+                    }
+                }
+            }
+        }
+        // no LuckPerms, or a helper without the lookup: ask again after the TTL
+        _ => entry.available = false,
+    }
+    entry.ranks.clone()
 }
 
 #[cfg(test)]

@@ -123,6 +123,8 @@ public final class ModHandler {
             case "chat.history" -> chat.since(req.has("since") ? req.get("since").getAsLong() : 0);
             case "chat.send" -> sync(() -> chatSend(req));
             case "chat.private" -> sync(() -> chatPrivate(req));
+            // off the server thread: offline users load from LuckPerms' storage
+            case "luckperms.lookup" -> dev.xcrafttm.mcmanager.common.LuckPermsLookup.lookup(req.getAsJsonArray("uuids"), getClass().getClassLoader());
             case "world.surface" -> sync(() -> surface(req));
             case "registry.enchantments" -> sync(this::enchantments);
             // live inventories and the full player view come from the player file (saved first)

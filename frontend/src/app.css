@@ -1469,3 +1469,35 @@
   color: var(--mantine-color-dimmed);
   font-family: var(--mantine-font-family-monospace);
 }
+
+/* LuckPerms rank tag next to player names */
+.mcm-rank {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  max-width: 160px;
+  overflow: hidden;
+  white-space: pre;
+  text-overflow: ellipsis;
+  padding: 0 6px;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.35);
+  font-weight: 600;
+  line-height: 1.5;
+}
+.mcm-rank-sm {
+  font-size: 12px;
+}
+.mcm-rank-xs {
+  font-size: 11px;
+}
+.mcm-rank-plain {
+  color: var(--mantine-color-dimmed);
+}
+
+.mcm-name-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}

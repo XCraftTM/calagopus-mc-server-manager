@@ -27,6 +27,8 @@ pub struct ExtensionSettingsData {
     pub texture_packs: bool,
     pub max_texture_pack_mb: u32,
     pub max_user_texture_packs: u32,
+    /// Show LuckPerms ranks (primary group and prefix) through the helper plugin.
+    pub luckperms: bool,
 }
 
 impl Default for ExtensionSettingsData {
@@ -44,6 +46,7 @@ impl Default for ExtensionSettingsData {
             texture_packs: true,
             max_texture_pack_mb: 200,
             max_user_texture_packs: 3,
+            luckperms: true,
         }
     }
 }
@@ -96,7 +99,8 @@ impl SettingsSerializeExt for ExtensionSettingsData {
             .write_raw_setting("bridge_timeout_seconds", self.bridge_timeout_seconds.to_compact_string())
             .write_raw_setting("texture_packs", self.texture_packs.to_compact_string())
             .write_raw_setting("max_texture_pack_mb", self.max_texture_pack_mb.to_compact_string())
-            .write_raw_setting("max_user_texture_packs", self.max_user_texture_packs.to_compact_string()))
+            .write_raw_setting("max_user_texture_packs", self.max_user_texture_packs.to_compact_string())
+            .write_raw_setting("luckperms", self.luckperms.to_compact_string()))
     }
 }
 
@@ -124,6 +128,7 @@ impl SettingsDeserializeExt for ExtensionSettingsDataDeserializer {
             texture_packs: parse!("texture_packs", defaults.texture_packs),
             max_texture_pack_mb: parse!("max_texture_pack_mb", defaults.max_texture_pack_mb),
             max_user_texture_packs: parse!("max_user_texture_packs", defaults.max_user_texture_packs),
+            luckperms: parse!("luckperms", defaults.luckperms),
         };
         if !data.validate().is_empty() {
             let d = ExtensionSettingsData::default();

@@ -24,9 +24,10 @@ import Group from '@/elements/layout/Group.tsx';
 import Stack from '@/elements/layout/Stack.tsx';
 import Tabs from '@/elements/layout/Tabs.tsx';
 import Tooltip from '@/elements/overlays/Tooltip.tsx';
+import RankTag from '../../components/RankTag.tsx';
 import { PlayerHead } from '../../components/Skin.tsx';
 import { qk } from '../../lib/api.ts';
-import { relativeTime, useCan, usePlayer, useServerUuid } from '../../lib/hooks.ts';
+import { relativeTime, useCan, usePlayer, usePlayers, useServerUuid } from '../../lib/hooks.ts';
 import { useExtTranslations } from '../../translations.ts';
 import AdvancementsTab from './AdvancementsTab.tsx';
 import HistoryTab from './HistoryTab.tsx';
@@ -52,6 +53,8 @@ export default function PlayerDetail({ player }: { player: string }) {
     ? (params.get('tab') as Tab)
     : 'overview';
   const { data, isLoading, error, isFetching } = usePlayer(player);
+  // ranks come with the player list
+  const { data: players } = usePlayers();
 
   const setTab = (v: string | null) =>
     setParams(
@@ -98,6 +101,7 @@ export default function PlayerDetail({ player }: { player: string }) {
               <PlayerHead uuid={player} name={name} texture={data.summary.skin} size={72} />
               <Stack gap={6} className='min-w-0'>
                 <Group gap='xs'>
+                  <RankTag rank={data.summary.rank ?? players?.players.find((p) => p.uuid === player)?.rank} />
                   <Title order={2}>{name ?? player}</Title>
                   {data.online_state === 'online' ? (
                     <Badge color='green'>{t('players.online', {})}</Badge>

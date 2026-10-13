@@ -52,6 +52,7 @@ final class BukkitHandler implements BridgeServer.Handler {
             case "chat.history" -> plugin.chat.since(req.has("since") ? req.get("since").getAsLong() : 0);
             case "chat.send" -> chatSend(req);
             case "chat.private" -> chatPrivate(req);
+            case "luckperms.lookup" -> dev.xcrafttm.mcmanager.common.LuckPermsLookup.lookup(req.getAsJsonArray("uuids"), getClass().getClassLoader());
             case "world.surface" -> surface(req);
             case "world.pregenerate" -> pregenerate(req);
             case "world.pregenerate.status" -> pregenStatus();

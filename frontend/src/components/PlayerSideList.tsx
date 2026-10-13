@@ -6,6 +6,7 @@ import { useNavigate, useSearchParams } from 'react-router';
 import { relativeTime, useServerUuid } from '../lib/hooks.ts';
 import type { PlayerSummary } from '../lib/types.ts';
 import { useExtTranslations } from '../translations.ts';
+import RankTag from './RankTag.tsx';
 import { PlayerHead } from './Skin.tsx';
 
 /** Compact player list docked on the left on wide screens (switches player, keeps the tab). */
@@ -64,9 +65,12 @@ export default function PlayerSideList({
                 <span className={`mcm-online-dot ${p.online ? 'mcm-online' : ''}`} />
               </span>
               <span className='min-w-0'>
-                <Text size='sm' fw={500} truncate>
-                  {p.name ?? p.uuid.slice(0, 8)}
-                </Text>
+                <span className='mcm-name-row'>
+                  <RankTag rank={p.rank} size='xs' />
+                  <Text size='sm' fw={500} truncate>
+                    {p.name ?? p.uuid.slice(0, 8)}
+                  </Text>
+                </span>
                 <Text size='xs' c='dimmed' truncate>
                   {p.online
                     ? t('players.online', {})

@@ -189,6 +189,8 @@ public final class McManagerVelocity {
                 return chatSend(req);
             case "chat.private":
                 return chatPrivate(req);
+            case "luckperms.lookup":
+                return dev.xcrafttm.mcmanager.common.LuckPermsLookup.lookup(req.getAsJsonArray("uuids"), getClass().getClassLoader());
             case "player.action":
                 return action(req);
             default:

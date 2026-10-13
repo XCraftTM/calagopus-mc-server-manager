@@ -41,6 +41,7 @@ import { useToast } from '@/providers/ToastProvider.tsx';
 import ChatDock, { type ChatPeer } from '../components/ChatView.tsx';
 import PlayerSideList from '../components/PlayerSideList.tsx';
 import PluginBanner from '../components/PluginBanner.tsx';
+import RankTag from '../components/RankTag.tsx';
 import { PlayerHead } from '../components/Skin.tsx';
 import { api, qk } from '../lib/api.ts';
 import { useLangFns } from '../lib/gameData.ts';
@@ -104,6 +105,7 @@ function PlayerCard({ p, onMenu }: { p: PlayerSummary; onMenu?: (x: number, y: n
         </div>
         <Stack gap={4} className='min-w-0 flex-1'>
           <Group gap={6} wrap='nowrap'>
+            <RankTag rank={p.rank} />
             <Text fw={600} truncate>
               {p.name ?? p.uuid.slice(0, 8)}
             </Text>

@@ -813,6 +813,9 @@ const translations = defineTranslations({
       mcjarsHelp: 'Sends the SHA-256 of the server jar to mcjars.app to find the software, version and build.',
       mojang: 'Mojang profile lookups',
       mojangHelp: 'Fetches skins from the Mojang API (by UUID, or by name for offline-mode servers).',
+      luckperms: 'LuckPerms ranks',
+      luckpermsHelp:
+        "Shows each player's rank (the prefix of their highest LuckPerms group) next to their name. Needs LuckPerms and the helper plugin or mod.",
       assets: 'Game assets',
       gameAssets: 'Download game assets',
       gameAssetsHelp:

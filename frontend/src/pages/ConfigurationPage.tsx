@@ -121,6 +121,12 @@ export default function ConfigurationPage() {
             checked={settings.mojang_lookups}
             onChange={(e) => set('mojang_lookups', e.currentTarget.checked)}
           />
+          <Switch
+            label={t('config.luckperms', {})}
+            description={t('config.luckpermsHelp', {})}
+            checked={settings.luckperms}
+            onChange={(e) => set('luckperms', e.currentTarget.checked)}
+          />
         </Stack>
       </TitleCard>
       <TitleCard title={t('config.assets', {})}>
