@@ -7,6 +7,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed (after the first 0.3.0 build)
 
+- The item builder's enchantment, potion effect and armor trim lists were empty (the game's language keys were
+  filtered by a miscounted prefix).
 - SpigotMC search showed only two or three pages: Spiget's real total (`X-Total`) is used now.
 - "Hide installed" made pages overlap (duplicates, broken paging) on every store; it now hides installed projects
   from the requested page.

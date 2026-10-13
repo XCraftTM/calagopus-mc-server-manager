@@ -83,10 +83,13 @@ export function viewFromSpec(s: ItemSpec): ItemView {
 
 function langList(lang: Record<string, string> | null, prefix: string) {
   if (!lang) return [];
-  return Object.keys(lang)
-    .filter((k) => k.startsWith(prefix) && k.split('.').length === prefix.split('.').length + 1)
-    .map((k) => ({ value: `minecraft:${k.slice(prefix.length)}`, label: lang[k] }))
-    .sort((a, b) => a.label.localeCompare(b.label));
+  return (
+    Object.keys(lang)
+      // `enchantment.minecraft.sharpness`, not `enchantment.minecraft.sharpness.desc`
+      .filter((k) => k.startsWith(prefix) && !k.slice(prefix.length).includes('.'))
+      .map((k) => ({ value: `minecraft:${k.slice(prefix.length)}`, label: lang[k] }))
+      .sort((a, b) => a.label.localeCompare(b.label))
+  );
 }
 
 interface Props {
