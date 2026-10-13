@@ -3,6 +3,32 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.4.0] - 2026-10-13
+
+### Added
+
+- Players list: "Whitelist player" adds anyone by name, also players who never joined (their uuid comes from Mojang,
+  or the offline-mode scheme). Right-click a player (or the ⋮ button) for quick actions: message, title, whitelist,
+  operator, kick, ban, and the rest in submenus.
+- Show title: subtitle, and optional fade in / stay / fade out times.
+- Number fields step up and down with the mouse wheel while they have focus.
+- Velocity: Quick Settings edits velocity.toml (MOTD with MiniMessage preview, max players, online mode, forwarding,
+  ping passthrough, timeouts, query, …) and the backend servers with their connection order; a running proxy reloads
+  at once. Removed servers also leave the forced hosts, so Velocity accepts the file. The helper plugin brings chat to
+  proxies (history and talking from the panel).
+
+### Changed
+
+- Player page: the HUD bars sit under the 3D model; Vitals stay on the right with Player and Moderation below,
+  grouped into communication, health, movement, access, restrictions and punishments.
+- Proxies don't show what they can't do (World Map; Chat without the plugin; game rules), and show the proxy's
+  version instead of a Minecraft version.
+
+### Fixed
+
+- Players who were only whitelisted showed a "last played" time (the user cache lists them too), and the time
+  estimated from the user cache could lie an hour in the future around daylight saving changes.
+
 ## [0.3.0] - 2026-10-13
 
 ### Fixed (after the first 0.3.0 build)

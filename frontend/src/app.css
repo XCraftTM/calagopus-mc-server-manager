@@ -1157,3 +1157,33 @@
 .mcm-installed-button {
   min-width: 8.5rem;
 }
+
+.mcm-player-card {
+  position: relative;
+}
+.mcm-player-card-menu {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+}
+
+.mcm-appearance-hud {
+  width: 100%;
+  display: flex;
+  justify-content: center;
+  container-type: inline-size;
+}
+/* the game-sized HUD (about 410 px wide) scaled to the card */
+.mcm-appearance-hud .mcm-hud {
+  zoom: 0.72;
+}
+@container (min-width: 360px) {
+  .mcm-appearance-hud .mcm-hud {
+    zoom: 0.85;
+  }
+}
+@container (min-width: 420px) {
+  .mcm-appearance-hud .mcm-hud {
+    zoom: 1;
+  }
+}

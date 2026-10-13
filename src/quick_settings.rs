@@ -107,6 +107,8 @@ pub struct QuickSettings {
     pub running: bool,
     pub properties: Vec<Property>,
     pub game_rules: Vec<GameRule>,
+    /// Velocity: backend servers and connection order (`properties` are velocity.toml keys then).
+    pub proxy: Option<crate::proxy_settings::ProxySettings>,
 }
 
 #[derive(Deserialize, Clone, Debug, Default, utoipa::ToSchema)]
@@ -115,6 +117,9 @@ pub struct QuickPatch {
     pub properties: IndexMap<String, String>,
     #[serde(default)]
     pub game_rules: IndexMap<String, String>,
+    /// Velocity only.
+    #[serde(default, flatten)]
+    pub proxy: crate::proxy_settings::ProxyPatch,
 }
 
 #[derive(Serialize, Clone, Debug, Default, utoipa::ToSchema)]
@@ -195,7 +200,15 @@ fn default_value(def: &RuleDef) -> String {
     }
 }
 
+async fn is_velocity(ctx: &Ctx) -> bool {
+    ctx.info(false).await.is_ok_and(|i| i.is_proxy && i.software.as_deref().is_some_and(|s| s.starts_with("VELOCITY")))
+}
+
 pub async fn read(ctx: &Ctx) -> anyhow::Result<QuickSettings> {
+    if is_velocity(ctx).await {
+        let (properties, proxy) = crate::proxy_settings::read(ctx).await?;
+        return Ok(QuickSettings { running: running(ctx).await, properties, game_rules: Vec::new(), proxy: Some(proxy) });
+    }
     let fs: &dyn ServerFs = &ctx.fs;
     let text = crate::mc::fs::read_string(fs, "server.properties", MAX_PROPERTIES).await?.unwrap_or_default();
     let props = world::parse_properties(&text);
@@ -218,10 +231,10 @@ pub async fn read(ctx: &Ctx) -> anyhow::Result<QuickSettings> {
             Some(GameRule { key: name.to_string(), kind: def.kind, value })
         })
         .collect();
-    Ok(QuickSettings { running: running(ctx).await, properties, game_rules })
+    Ok(QuickSettings { running: running(ctx).await, properties, game_rules, proxy: None })
 }
 
-fn validate(kind: Kind, value: &str) -> anyhow::Result<String> {
+pub fn validate(kind: Kind, value: &str) -> anyhow::Result<String> {
     Ok(match kind {
         Kind::Bool => match value {
             "true" | "false" => value.to_string(),
@@ -318,6 +331,9 @@ fn live_command(key: &str, value: &str) -> Option<String> {
 pub async fn write(ctx: &Ctx, patch: &QuickPatch) -> anyhow::Result<QuickResult> {
     let fs: &dyn ServerFs = &ctx.fs;
     let is_running = running(ctx).await;
+    if is_velocity(ctx).await {
+        return crate::proxy_settings::write(ctx, &patch.properties, &patch.proxy, is_running).await;
+    }
     let mut result = QuickResult::default();
     let mut commands = Vec::new();
 

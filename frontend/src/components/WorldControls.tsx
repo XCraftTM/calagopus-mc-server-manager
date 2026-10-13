@@ -21,7 +21,6 @@ import Badge from '@/elements/data-display/Badge.tsx';
 import TitleCard from '@/elements/data-display/TitleCard.tsx';
 import Alert from '@/elements/feedback/Alert.tsx';
 import Spinner from '@/elements/feedback/Spinner.tsx';
-import NumberInput from '@/elements/input/NumberInput.tsx';
 import Divider from '@/elements/layout/Divider.tsx';
 import Group from '@/elements/layout/Group.tsx';
 import Stack from '@/elements/layout/Stack.tsx';
@@ -30,6 +29,7 @@ import { api, qk } from '../lib/api.ts';
 import { useServerUuid } from '../lib/hooks.ts';
 import type { WorldAction, WorldBorder } from '../lib/types.ts';
 import { useExtTranslations } from '../translations.ts';
+import NumberInput from './NumberField.tsx';
 
 /** In-game clock: tick 0 is 06:00. */
 function clock(ticks: number) {

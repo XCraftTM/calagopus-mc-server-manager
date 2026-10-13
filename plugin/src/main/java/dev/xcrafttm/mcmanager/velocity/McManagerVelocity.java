@@ -15,6 +15,8 @@ import com.velocitypowered.api.proxy.Player;
 import com.velocitypowered.api.proxy.ProxyServer;
 import com.velocitypowered.api.proxy.server.RegisteredServer;
 import dev.xcrafttm.mcmanager.common.BridgeServer;
+import dev.xcrafttm.mcmanager.common.ChatLog;
+import com.velocitypowered.api.event.player.PlayerChatEvent;
 import dev.xcrafttm.mcmanager.common.History;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.serializer.gson.GsonComponentSerializer;
@@ -36,6 +38,7 @@ public final class McManagerVelocity {
     private final Map<UUID, Long> joinedAt = new ConcurrentHashMap<>();
     private BridgeServer bridge;
     private History history;
+    private final ChatLog chat = new ChatLog();
 
     @Inject
     public McManagerVelocity(ProxyServer proxy, @DataDirectory Path dataDirectory) {
@@ -174,11 +177,41 @@ public final class McManagerVelocity {
             }
             case "player.save":
                 return new JsonObject();
+            case "chat.history":
+                return chat.since(req.has("since") ? req.get("since").getAsLong() : 0);
+            case "chat.send":
+                return chatSend(req);
             case "player.action":
                 return action(req);
             default:
                 throw new IllegalArgumentException("not supported on a Velocity proxy: " + type);
         }
+    }
+
+    /** What players say on any backend server passes through the proxy. */
+    @Subscribe
+    public void onChat(PlayerChatEvent e) {
+        if (!e.getResult().isAllowed()) return;
+        chat.add("player", e.getPlayer().getUniqueId(), e.getPlayer().getUsername(), e.getMessage());
+    }
+
+    private JsonElement chatSend(JsonObject req) {
+        String name = req.get("name").getAsString();
+        String message = req.get("message").getAsString();
+        if (message.isBlank() || message.length() > 256 || name.length() > 64) throw new IllegalArgumentException("invalid message");
+        Component body = req.has("component") && req.get("component").isJsonObject()
+                ? GsonComponentSerializer.gson().deserialize(req.get("component").toString())
+                : Component.text(message);
+        if (body.color() == null) body = body.color(net.kyori.adventure.text.format.NamedTextColor.WHITE);
+        Component line = Component.text()
+                .append(Component.text("[Panel] ", net.kyori.adventure.text.format.NamedTextColor.AQUA))
+                .append(Component.text("<" + name + "> ", net.kyori.adventure.text.format.NamedTextColor.WHITE))
+                .append(body)
+                .build();
+        for (Player p : proxy.getAllPlayers()) p.sendMessage(line);
+        logger.info("[Panel] <" + name + "> " + message);
+        chat.add("panel", null, name, message, req.has("component") && req.get("component").isJsonObject() ? req.get("component") : null);
+        return new JsonObject();
     }
 
     private Player player(JsonObject req) {
@@ -196,7 +229,11 @@ public final class McManagerVelocity {
             case "title" -> {
                 Component title = GsonComponentSerializer.gson().deserialize(a.get("title").toString());
                 Component sub = a.has("subtitle") && !a.get("subtitle").isJsonNull() ? GsonComponentSerializer.gson().deserialize(a.get("subtitle").toString()) : Component.empty();
-                p.showTitle(Title.title(title, sub));
+                int in = has(a, "fade_in") ? a.get("fade_in").getAsInt() : 10;
+                int stay = has(a, "stay") ? a.get("stay").getAsInt() : 70;
+                int out = has(a, "fade_out") ? a.get("fade_out").getAsInt() : 20;
+                p.showTitle(Title.title(title, sub, Title.Times.times(
+                        java.time.Duration.ofMillis(in * 50L), java.time.Duration.ofMillis(stay * 50L), java.time.Duration.ofMillis(out * 50L))));
             }
             case "send_to_server" -> {
                 Optional<RegisteredServer> target = proxy.getServer(a.get("server").getAsString());
@@ -206,5 +243,9 @@ public final class McManagerVelocity {
             default -> throw new IllegalArgumentException("not supported on a Velocity proxy: " + action);
         }
         return new JsonObject();
+    }
+
+    private static boolean has(JsonObject o, String key) {
+        return o.has(key) && !o.get(key).isJsonNull();
     }
 }

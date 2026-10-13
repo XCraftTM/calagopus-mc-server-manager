@@ -2,7 +2,6 @@ import { Text } from '@mantine/core';
 import { useState } from 'react';
 import { httpErrorToHuman } from '@/api/axios.ts';
 import Button from '@/elements/buttons/Button.tsx';
-import NumberInput from '@/elements/input/NumberInput.tsx';
 import Select from '@/elements/input/Select.tsx';
 import Group from '@/elements/layout/Group.tsx';
 import Stack from '@/elements/layout/Stack.tsx';
@@ -12,6 +11,7 @@ import { useLangFns } from '../lib/gameData.ts';
 import { useServerUuid } from '../lib/hooks.ts';
 import type { Location } from '../lib/types.ts';
 import { useExtTranslations } from '../translations.ts';
+import NumberInput from './NumberField.tsx';
 
 /** A teleport target; an empty Y means "on top of the highest block there". */
 export interface TeleportTarget {

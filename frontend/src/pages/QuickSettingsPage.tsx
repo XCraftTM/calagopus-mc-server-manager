@@ -1,12 +1,17 @@
 import {
+  faArrowDown,
+  faArrowUp,
   faEarthEurope,
   faFloppyDisk,
   faGaugeHigh,
   faGavel,
   faPlug,
+  faPlus,
   faRotate,
   faServer,
   faSliders,
+  faTrash,
+  faXmark,
 } from '@fortawesome/free-solid-svg-icons';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import { Text, Textarea } from '@mantine/core';
@@ -14,15 +19,16 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { httpErrorToHuman } from '@/api/axios.ts';
 import sendPowerAction from '@/api/server/sendPowerAction.ts';
+import ActionIcon from '@/elements/buttons/ActionIcon.tsx';
 import Button from '@/elements/buttons/Button.tsx';
 import ServerContentContainer from '@/elements/containers/ServerContentContainer.tsx';
 import Badge from '@/elements/data-display/Badge.tsx';
 import TitleCard from '@/elements/data-display/TitleCard.tsx';
 import Alert from '@/elements/feedback/Alert.tsx';
 import Spinner from '@/elements/feedback/Spinner.tsx';
-import NumberInput from '@/elements/input/NumberInput.tsx';
 import Select from '@/elements/input/Select.tsx';
 import Switch from '@/elements/input/Switch.tsx';
+import TextInput from '@/elements/input/TextInput.tsx';
 import Group from '@/elements/layout/Group.tsx';
 import Stack from '@/elements/layout/Stack.tsx';
 import Code from '@/elements/typography/Code.tsx';
@@ -30,12 +36,14 @@ import { useKeyboardShortcut } from '@/plugins/quick-actions/useKeyboardShortcut
 import { useServerCan } from '@/plugins/usePermissions.ts';
 import { useToast } from '@/providers/ToastProvider.tsx';
 import McText from '../components/McText.tsx';
+import NumberInput from '../components/NumberField.tsx';
 import PluginBanner from '../components/PluginBanner.tsx';
 import WorldControls from '../components/WorldControls.tsx';
 import { api, qk } from '../lib/api.ts';
+import { parseFormatted } from '../lib/format.ts';
 import { useLangFns } from '../lib/gameData.ts';
 import { formatDuration, useCan, useOverview, usePlayers, useServerUuid } from '../lib/hooks.ts';
-import type { SettingKind } from '../lib/types.ts';
+import type { BackendServer, SettingKind } from '../lib/types.ts';
 import { useExtTranslations } from '../translations.ts';
 
 function Row({ label, children }: { label: string; children: React.ReactNode }) {
@@ -58,11 +66,14 @@ function SettingInput({
   setting,
   value,
   onChange,
+  proxy,
 }: {
   name: string;
   setting: { key: string; kind: SettingKind };
   value: string;
   onChange: (v: string) => void;
+  /** Velocity: the MOTD is MiniMessage */
+  proxy?: boolean;
 }) {
   const { t } = useExtTranslations();
   const kind = setting.kind;
@@ -105,6 +116,27 @@ function SettingInput({
         />
       );
     case 'text':
+      if (proxy && setting.key === 'motd')
+        return (
+          <Stack gap={4}>
+            <Textarea
+              label={name}
+              description={description}
+              autosize
+              minRows={1}
+              maxRows={3}
+              maxLength={kind.max}
+              value={value}
+              onChange={(e) => onChange(e.currentTarget.value)}
+            />
+            <div className='mcm-motd-preview'>
+              <McText component={parseFormatted(value, { miniMessage: true })} scale={2} />
+            </div>
+            <Text size='xs' c='dimmed'>
+              {t('quick.proxy.motdHint', {})}
+            </Text>
+          </Stack>
+        );
       return (
         <Stack gap={4}>
           <Textarea
@@ -139,6 +171,122 @@ function SettingInput({
   }
 }
 
+/** Velocity's backend servers and the order players are sent to them. */
+function BackendServers({
+  servers,
+  order,
+  onServers,
+  onOrder,
+}: {
+  servers: BackendServer[];
+  order: string[];
+  onServers: (s: BackendServer[]) => void;
+  onOrder: (o: string[]) => void;
+}) {
+  const { t } = useExtTranslations();
+  const move = (i: number, d: number) => {
+    const next = [...order];
+    const [x] = next.splice(i, 1);
+    next.splice(i + d, 0, x);
+    onOrder(next);
+  };
+  const names = servers.map((s) => s.name).filter(Boolean);
+  return (
+    <Stack>
+      <Stack gap='xs'>
+        {servers.map((s, i) => (
+          <Group key={i} gap='xs' wrap='nowrap' align='flex-end'>
+            <TextInput
+              className='flex-1'
+              label={i === 0 ? t('quick.proxy.name', {}) : undefined}
+              value={s.name}
+              maxLength={64}
+              onChange={(e) => {
+                const name = e.currentTarget.value.replace(/[^A-Za-z0-9_-]/g, '');
+                onServers(servers.map((x, j) => (j === i ? { ...x, name } : x)));
+                // keep the connection order pointing at the renamed server
+                if (order.includes(s.name)) onOrder(order.map((o) => (o === s.name ? name : o)));
+              }}
+            />
+            <TextInput
+              className='flex-[2]'
+              label={i === 0 ? t('quick.proxy.address', {}) : undefined}
+              placeholder='127.0.0.1:25566'
+              value={s.address}
+              maxLength={255}
+              onChange={(e) => {
+                const address = e.currentTarget.value.replace(/\s/g, '');
+                onServers(servers.map((x, j) => (j === i ? { ...x, address } : x)));
+              }}
+            />
+            <ActionIcon
+              variant='subtle'
+              color='red'
+              size='lg'
+              aria-label={t('common.remove', {})}
+              onClick={() => {
+                onServers(servers.filter((_, j) => j !== i));
+                onOrder(order.filter((o) => o !== s.name));
+              }}
+            >
+              <FontAwesomeIcon icon={faTrash} />
+            </ActionIcon>
+          </Group>
+        ))}
+        <Button
+          className='w-fit!'
+          variant='default'
+          leftSection={<FontAwesomeIcon icon={faPlus} />}
+          onClick={() => onServers([...servers, { name: '', address: '' }])}
+        >
+          {t('quick.proxy.addServer', {})}
+        </Button>
+      </Stack>
+      <Stack gap='xs'>
+        <Text size='sm' fw={600}>
+          {t('quick.proxy.tryOrder', {})}
+        </Text>
+        <Text size='xs' c='dimmed'>
+          {t('quick.proxy.tryHelp', {})}
+        </Text>
+        {order.map((name, i) => (
+          <Group key={name} gap='xs' wrap='nowrap'>
+            <Badge variant='light' className='min-w-8'>
+              {i + 1}
+            </Badge>
+            <Text size='sm' className='flex-1'>
+              {name}
+            </Text>
+            <ActionIcon variant='subtle' disabled={i === 0} onClick={() => move(i, -1)} aria-label='up'>
+              <FontAwesomeIcon icon={faArrowUp} />
+            </ActionIcon>
+            <ActionIcon variant='subtle' disabled={i === order.length - 1} onClick={() => move(i, 1)} aria-label='down'>
+              <FontAwesomeIcon icon={faArrowDown} />
+            </ActionIcon>
+            <ActionIcon
+              variant='subtle'
+              color='red'
+              onClick={() => onOrder(order.filter((o) => o !== name))}
+              aria-label={t('common.remove', {})}
+            >
+              <FontAwesomeIcon icon={faXmark} />
+            </ActionIcon>
+          </Group>
+        ))}
+        {names.some((n) => !order.includes(n)) && (
+          <Select
+            className='max-w-xs'
+            placeholder={t('quick.proxy.addToOrder', {})}
+            value={null}
+            onChange={(v) => v && onOrder([...order, v])}
+            data={names.filter((n) => !order.includes(n))}
+          />
+        )}
+      </Stack>
+    </Stack>
+  );
+}
+
 /** server.properties keys and game rules people change most, applied live where the game can. */
 function SettingsForm() {
   const { t } = useExtTranslations();
@@ -150,6 +298,8 @@ function SettingsForm() {
   const { data, isLoading, error } = useQuery({ queryKey: key, queryFn: () => api.quickSettings(server) });
   const [props, setProps] = useState<Record<string, string>>({});
   const [rules, setRules] = useState<Record<string, string>>({});
+  const [servers, setServers] = useState<BackendServer[]>([]);
+  const [order, setOrder] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
   const [restart, setRestart] = useState<string[]>([]);
   const saveRef = useRef<() => Promise<void>>(async () => undefined);
@@ -158,6 +308,8 @@ function SettingsForm() {
     if (!data) return;
     setProps(Object.fromEntries(data.properties.map((p) => [p.key, p.value])));
     setRules(Object.fromEntries(data.game_rules.map((r) => [r.key, r.value])));
+    setServers(data.proxy?.servers ?? []);
+    setOrder(data.proxy?.try_order ?? []);
   }, [data]);
 
   const changedProps = Object.fromEntries(
@@ -170,7 +322,11 @@ function SettingsForm() {
       .filter((r) => rules[r.key] !== undefined && rules[r.key] !== r.value)
       .map((r) => [r.key, rules[r.key]]),
   );
-  const dirty = Object.keys(changedProps).length + Object.keys(changedRules).length > 0;
+  const serversChanged =
+    !!data?.proxy &&
+    (JSON.stringify(servers) !== JSON.stringify(data.proxy.servers) ||
+      JSON.stringify(order) !== JSON.stringify(data.proxy.try_order));
+  const dirty = Object.keys(changedProps).length + Object.keys(changedRules).length > 0 || serversChanged;
   // Ctrl+S like the rest of the panel
   useKeyboardShortcut('s', () => void saveRef.current(), { id: 'general.save', enabled: dirty && !saving });
 
@@ -185,7 +341,11 @@ function SettingsForm() {
   const save = async () => {
     setSaving(true);
     try {
-      const r = await api.saveQuickSettings(server, { properties: changedProps, game_rules: changedRules });
+      const r = await api.saveQuickSettings(server, {
+        properties: changedProps,
+        game_rules: changedRules,
+        ...(serversChanged ? { servers, try_order: order } : {}),
+      });
       setRestart(r.restart);
       addToast(
         data.running
@@ -235,7 +395,10 @@ function SettingsForm() {
         </Alert>
       )}
       <div className='grid grid-cols-1 xl:grid-cols-2 gap-4'>
-        <TitleCard title={t('quick.server', {})} icon={<FontAwesomeIcon icon={faSliders} />}>
+        <TitleCard
+          title={data.proxy ? t('quick.proxy.title', {}) : t('quick.server', {})}
+          icon={<FontAwesomeIcon icon={faSliders} />}
+        >
           <div className='grid grid-cols-1 md:grid-cols-2 gap-4'>
             {data.properties.map((p) => (
               <div key={p.key} className={p.kind.type === 'text' ? 'md:col-span-2' : ''}>
@@ -244,30 +407,37 @@ function SettingsForm() {
                   setting={p}
                   value={props[p.key] ?? p.value}
                   onChange={(v) => setProps({ ...props, [p.key]: v })}
+                  proxy={!!data.proxy}
                 />
               </div>
             ))}
           </div>
         </TitleCard>
-        <TitleCard title={t('quick.gameRules', {})} icon={<FontAwesomeIcon icon={faGavel} />}>
-          {data.game_rules.length === 0 ? (
-            <Text size='sm' c='dimmed'>
-              {t('quick.noGameRules', {})}
-            </Text>
-          ) : (
-            <div className='grid grid-cols-1 md:grid-cols-2 gap-4'>
-              {data.game_rules.map((r) => (
-                <SettingInput
-                  key={r.key}
-                  name={label(r.key)}
-                  setting={r}
-                  value={rules[r.key] ?? r.value}
-                  onChange={(v) => setRules({ ...rules, [r.key]: v })}
-                />
-              ))}
-            </div>
-          )}
-        </TitleCard>
+        {data.proxy ? (
+          <TitleCard title={t('quick.proxy.servers', {})} icon={<FontAwesomeIcon icon={faServer} />}>
+            <BackendServers servers={servers} order={order} onServers={setServers} onOrder={setOrder} />
+          </TitleCard>
+        ) : (
+          <TitleCard title={t('quick.gameRules', {})} icon={<FontAwesomeIcon icon={faGavel} />}>
+            {data.game_rules.length === 0 ? (
+              <Text size='sm' c='dimmed'>
+                {t('quick.noGameRules', {})}
+              </Text>
+            ) : (
+              <div className='grid grid-cols-1 md:grid-cols-2 gap-4'>
+                {data.game_rules.map((r) => (
+                  <SettingInput
+                    key={r.key}
+                    name={label(r.key)}
+                    setting={r}
+                    value={rules[r.key] ?? r.value}
+                    onChange={(v) => setRules({ ...rules, [r.key]: v })}
+                  />
+                ))}
+              </div>
+            )}
+          </TitleCard>
+        )}
       </div>
       <Stack gap={6}>
         <Group gap='xs'>
@@ -285,13 +455,19 @@ function SettingsForm() {
             onClick={() => {
               setProps(Object.fromEntries(data.properties.map((p) => [p.key, p.value])));
               setRules(Object.fromEntries(data.game_rules.map((r) => [r.key, r.value])));
+              setServers(data.proxy?.servers ?? []);
+              setOrder(data.proxy?.try_order ?? []);
             }}
           >
             {t('common.reset', {})}
           </Button>
         </Group>
         <Text size='xs' c='dimmed'>
-          {data.running ? t('quick.runningHelp', {}) : t('quick.stoppedHelp', {})}
+          {data.proxy
+            ? t('quick.proxy.help', {})
+            : data.running
+              ? t('quick.runningHelp', {})
+              : t('quick.stoppedHelp', {})}
         </Text>
       </Stack>
     </Stack>
@@ -349,9 +525,15 @@ export default function QuickSettingsPage() {
                 <Row label={t('overview.softwareName', {})}>
                   <Badge>{info.software ?? t('common.unknown', {})}</Badge>
                 </Row>
-                <Row label={t('overview.minecraftVersion', {})}>
-                  {info.minecraft_version ?? t('common.unknown', {})}
-                </Row>
+                {info.is_proxy ? (
+                  <Row label={t('overview.proxyVersion', {})}>
+                    {info.plugin?.software_version ?? info.mcjars?.version ?? t('common.unknown', {})}
+                  </Row>
+                ) : (
+                  <Row label={t('overview.minecraftVersion', {})}>
+                    {info.minecraft_version ?? t('common.unknown', {})}
+                  </Row>
+                )}
                 {info.mcjars && (
                   <>
                     <Row label={t('overview.build', {})}>
@@ -414,7 +596,11 @@ export default function QuickSettingsPage() {
                     </Row>
                   )}
                   {live.mspt !== undefined && <Row label='MSPT'>{live.mspt.toFixed(1)} ms</Row>}
-                  <Row label={t('overview.memory', {})}>{`${bytes(live.memory_used)} / ${bytes(live.memory_max)}`}</Row>
+                  {live.memory_max !== undefined && (
+                    <Row
+                      label={t('overview.memory', {})}
+                    >{`${bytes(live.memory_used)} / ${bytes(live.memory_max)}`}</Row>
+                  )}
                   <Row
                     label={t('overview.players', {})}
                   >{`${players?.online_count ?? 0} / ${live.max_players ?? '?'}`}</Row>

@@ -802,6 +802,13 @@ final class BukkitHandler implements BridgeServer.Handler {
                 }
                 case "message" -> tellraw(online, "tellraw", a.get("message").toString());
                 case "title" -> {
+                    if (has(a, "fade_in") || has(a, "stay") || has(a, "fade_out")) {
+                        int in = has(a, "fade_in") ? a.get("fade_in").getAsInt() : 10;
+                        int stay = has(a, "stay") ? a.get("stay").getAsInt() : 70;
+                        int out = has(a, "fade_out") ? a.get("fade_out").getAsInt() : 20;
+                        String times = "minecraft:title " + online.getName() + " times " + in + " " + stay + " " + out;
+                        Sync.global(plugin, () -> Bukkit.dispatchCommand(Bukkit.getConsoleSender(), times));
+                    }
                     if (has(a, "subtitle")) tellraw(online, "title %s subtitle", a.get("subtitle").toString());
                     tellraw(online, "title %s title", a.get("title").toString());
                 }

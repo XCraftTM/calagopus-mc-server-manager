@@ -306,7 +306,15 @@ export type PlayerAction =
   | { action: 'whitelist_add' }
   | { action: 'whitelist_remove' }
   | { action: 'message'; message: TextComponent }
-  | { action: 'title'; title: TextComponent; subtitle?: TextComponent | null }
+  | {
+      action: 'title';
+      title: TextComponent;
+      subtitle?: TextComponent | null;
+      /** ticks */
+      fade_in?: number;
+      stay?: number;
+      fade_out?: number;
+    }
   | { action: 'kill' }
   | { action: 'heal' }
   | { action: 'feed' }
@@ -561,10 +569,17 @@ export type SettingKind =
   | { type: 'choice'; options: string[] }
   | { type: 'text'; max: number };
 
+export interface BackendServer {
+  name: string;
+  address: string;
+}
+
 export interface QuickSettings {
   running: boolean;
   properties: { key: string; kind: SettingKind; value: string }[];
   game_rules: { key: string; kind: SettingKind; value: string }[];
+  /** Velocity: backend servers and connection order */
+  proxy: { servers: BackendServer[]; try_order: string[] } | null;
 }
 
 export interface QuickResult {

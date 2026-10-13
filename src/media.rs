@@ -58,7 +58,7 @@ async fn profile_skin_url(ctx: &Ctx, uuid: uuid::Uuid) -> Option<String> {
 }
 
 /// Mojang uuid for a name (offline-mode servers show the skin of the matching premium account).
-async fn uuid_for_name(ctx: &Ctx, name: &str) -> Option<uuid::Uuid> {
+pub async fn uuid_for_name(ctx: &Ctx, name: &str) -> Option<uuid::Uuid> {
     if name.is_empty() || name.len() > 16 || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
         return None;
     }

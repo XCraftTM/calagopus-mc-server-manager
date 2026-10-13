@@ -21,18 +21,24 @@ import {
   type IconDefinition,
 } from '@fortawesome/free-solid-svg-icons';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
+import { Text } from '@mantine/core';
+import { useQueryClient } from '@tanstack/react-query';
 import { type ReactNode, useState } from 'react';
+import { httpErrorToHuman } from '@/api/axios.ts';
 import Button from '@/elements/buttons/Button.tsx';
 import TitleCard from '@/elements/data-display/TitleCard.tsx';
-import NumberInput from '@/elements/input/NumberInput.tsx';
 import Select from '@/elements/input/Select.tsx';
+import Switch from '@/elements/input/Switch.tsx';
 import TextInput from '@/elements/input/TextInput.tsx';
 import Stack from '@/elements/layout/Stack.tsx';
 import { Modal } from '@/elements/modals/Modal.tsx';
+import { useToast } from '@/providers/ToastProvider.tsx';
 import FormattedInput, { useMiniMessage } from '../../components/FormattedInput.tsx';
 import FormFooter from '../../components/FormFooter.tsx';
+import NumberInput from '../../components/NumberField.tsx';
+import { api, qk } from '../../lib/api.ts';
 import { parseFormatted } from '../../lib/format.ts';
-import { useCan, usePlayerMutations, usePlayers } from '../../lib/hooks.ts';
+import { useCan, usePlayers, useServerUuid } from '../../lib/hooks.ts';
 import type { PlayerAction, PlayerDetail } from '../../lib/types.ts';
 import { useExtTranslations } from '../../translations.ts';
 
@@ -45,279 +51,474 @@ type Dialog =
   | 'teleport_to_player'
   | 'mute'
   | 'send_to_server'
-  | 'kill'
-  | null;
+  | 'kill';
 
-function Action({
-  icon,
-  danger,
-  disabled,
-  onClick,
-  children,
-}: {
+/** What the actions need to know about a player (from their page or the list). */
+export interface ActionTarget {
+  uuid: string;
+  name: string | null;
+  online: boolean;
+  proxy: boolean;
+  plugin: boolean;
+  banned: boolean;
+  opped: boolean;
+  whitelisted: boolean;
+  /** unknown in the list (undefined): freeze/mute are offered on the player's page only */
+  frozen?: boolean;
+  muted?: boolean;
+}
+
+export type ActionGroup = 'communication' | 'health' | 'movement' | 'access' | 'restrictions' | 'punishments';
+
+export interface ActionDef {
+  id: string;
+  section: 'player' | 'moderation';
+  group: ActionGroup;
   icon: IconDefinition;
+  label: string;
   danger?: boolean;
   disabled?: boolean;
-  onClick: () => void;
-  children: ReactNode;
-}) {
+  /** frequent ones go on the top level of the list's menu */
+  quick?: boolean;
+  run: () => void;
+}
+
+export const GROUPS: { section: 'player' | 'moderation'; group: ActionGroup }[] = [
+  { section: 'player', group: 'communication' },
+  { section: 'player', group: 'health' },
+  { section: 'player', group: 'movement' },
+  { section: 'moderation', group: 'access' },
+  { section: 'moderation', group: 'restrictions' },
+  { section: 'moderation', group: 'punishments' },
+];
+
+export function targetFromDetail(detail: PlayerDetail): ActionTarget {
+  const live = detail.live ?? {};
+  return {
+    uuid: detail.summary.uuid,
+    name: detail.summary.name,
+    online: detail.online_state === 'online',
+    proxy: !!live.proxy,
+    plugin: !!detail.plugin,
+    banned: !!detail.summary.banned,
+    opped: detail.summary.op_level !== null,
+    whitelisted: detail.summary.whitelisted,
+    frozen: !!live.frozen,
+    muted: !!live.muted,
+  };
+}
+
+const ticks = (seconds: number | '') => (seconds === '' ? undefined : Math.round(Number(seconds) * 20));
+
+/**
+ * Player actions with their dialogs, for any player: the player's page shows them as grouped
+ * buttons, the player list as a menu. Render `modal` once where the hook is used.
+ */
+export function usePlayerActions() {
+  const { t } = useExtTranslations();
+  const can = useCan();
+  const server = useServerUuid();
+  const client = useQueryClient();
+  const { addToast } = useToast();
+  const { data: players } = usePlayers();
+  const miniMessage = useMiniMessage();
+  const [target, setTarget] = useState<ActionTarget | null>(null);
+  const [dialog, setDialog] = useState<Dialog | null>(null);
+  const [text, setText] = useState('');
+  const [subtitle, setSubtitle] = useState('');
+  const [timing, setTiming] = useState(false);
+  const [times, setTimes] = useState<{ in: number | ''; stay: number | ''; out: number | '' }>({
+    in: 0.5,
+    stay: 3.5,
+    out: 1,
+  });
+  const [minutes, setMinutes] = useState<number | ''>('');
+  const [choice, setChoice] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const run = async (tg: ActionTarget, action: PlayerAction) => {
+    setBusy(true);
+    try {
+      const r = await api.action(server, tg.uuid, tg.name, action);
+      const key =
+        r.channel === 'plugin'
+          ? 'toast.appliedLive'
+          : r.channel === 'file'
+            ? 'toast.appliedFile'
+            : 'toast.appliedConsole';
+      addToast(t(key as 'toast.appliedLive', {}), 'success');
+      setDialog(null);
+    } catch (e) {
+      addToast(httpErrorToHuman(e), 'error');
+    } finally {
+      setBusy(false);
+      client.invalidateQueries({ queryKey: qk(server, 'player', tg.uuid) });
+      client.invalidateQueries({ queryKey: qk(server, 'players') });
+    }
+  };
+
+  const open = (tg: ActionTarget, d: Dialog) => {
+    setTarget(tg);
+    setText('');
+    setSubtitle('');
+    setMinutes('');
+    setChoice(null);
+    setDialog(d);
+  };
+
+  /** Everything this user may do to the player, in display order. */
+  const actions = (tg: ActionTarget): ActionDef[] => {
+    const out: ActionDef[] = [];
+    const add = (def: Omit<ActionDef, 'id'> & { id?: string }) => out.push({ id: def.label, ...def });
+    const off = !tg.online;
+    if (can.edit) {
+      add({
+        section: 'player',
+        group: 'communication',
+        icon: faCommentDots,
+        label: t('actions.message', {}),
+        disabled: off,
+        quick: true,
+        run: () => open(tg, 'message'),
+      });
+      add({
+        section: 'player',
+        group: 'communication',
+        icon: faHeading,
+        label: t('actions.showTitle', {}),
+        disabled: off,
+        quick: true,
+        run: () => open(tg, 'title'),
+      });
+      if (!tg.proxy) {
+        add({
+          section: 'player',
+          group: 'health',
+          icon: faHeartPulse,
+          label: t('actions.heal', {}),
+          disabled: off,
+          run: () => void run(tg, { action: 'heal' }),
+        });
+        add({
+          section: 'player',
+          group: 'health',
+          icon: faBowlFood,
+          label: t('actions.feed', {}),
+          disabled: off,
+          run: () => void run(tg, { action: 'feed' }),
+        });
+        add({
+          section: 'player',
+          group: 'health',
+          icon: faFlask,
+          label: t('actions.clearEffects', {}),
+          disabled: off,
+          run: () => void run(tg, { action: 'clear_effects' }),
+        });
+        add({
+          section: 'player',
+          group: 'health',
+          icon: faSkull,
+          label: t('actions.kill', {}),
+          danger: true,
+          disabled: off,
+          run: () => open(tg, 'kill'),
+        });
+        add({
+          section: 'player',
+          group: 'movement',
+          icon: faLocationArrow,
+          label: t('actions.teleportToPlayer', {}),
+          disabled: off,
+          run: () => open(tg, 'teleport_to_player'),
+        });
+        add({
+          section: 'player',
+          group: 'movement',
+          icon: faHouse,
+          label: t('actions.teleportToSpawn', {}),
+          disabled: off || !tg.plugin,
+          run: () => void run(tg, { action: 'teleport_to_spawn' }),
+        });
+        add({
+          section: 'player',
+          group: 'movement',
+          icon: faBolt,
+          label: t('actions.strike', {}),
+          disabled: off,
+          run: () => void run(tg, { action: 'strike' }),
+        });
+      } else {
+        add({
+          section: 'player',
+          group: 'movement',
+          icon: faNetworkWired,
+          label: t('actions.sendToServer', {}),
+          disabled: off,
+          run: () => open(tg, 'send_to_server'),
+        });
+      }
+    }
+    if (can.moderate) {
+      if (!tg.proxy) {
+        add({
+          section: 'moderation',
+          group: 'access',
+          icon: faListCheck,
+          label: tg.whitelisted ? t('actions.whitelistRemove', {}) : t('actions.whitelistAdd', {}),
+          quick: true,
+          run: () => void run(tg, { action: tg.whitelisted ? 'whitelist_remove' : 'whitelist_add' }),
+        });
+        add({
+          section: 'moderation',
+          group: 'access',
+          icon: faCrown,
+          label: tg.opped ? t('actions.deop', {}) : t('actions.op', {}),
+          quick: true,
+          run: () => void run(tg, { action: tg.opped ? 'deop' : 'op' }),
+        });
+      }
+      if (tg.plugin && !tg.proxy && tg.frozen !== undefined) {
+        add({
+          section: 'moderation',
+          group: 'restrictions',
+          icon: faSnowflake,
+          label: tg.frozen ? t('actions.unfreeze', {}) : t('actions.freeze', {}),
+          run: () => void run(tg, { action: 'freeze', enabled: !tg.frozen }),
+        });
+        add({
+          section: 'moderation',
+          group: 'restrictions',
+          icon: faVolumeXmark,
+          label: tg.muted ? t('actions.unmute', {}) : t('actions.mute', {}),
+          run: () => (tg.muted ? void run(tg, { action: 'mute', enabled: false }) : open(tg, 'mute')),
+        });
+      }
+      add({
+        section: 'moderation',
+        group: 'punishments',
+        icon: faDoorOpen,
+        label: t('actions.kick', {}),
+        disabled: off,
+        quick: true,
+        run: () => open(tg, 'kick'),
+      });
+      if (!tg.proxy) {
+        add(
+          tg.banned
+            ? {
+                section: 'moderation',
+                group: 'punishments',
+                icon: faUnlock,
+                label: t('actions.unban', {}),
+                quick: true,
+                run: () => void run(tg, { action: 'unban' }),
+              }
+            : {
+                section: 'moderation',
+                group: 'punishments',
+                icon: faBan,
+                label: t('actions.ban', {}),
+                danger: true,
+                quick: true,
+                run: () => open(tg, 'ban'),
+              },
+        );
+        add({
+          section: 'moderation',
+          group: 'punishments',
+          icon: faBan,
+          label: t('actions.banIp', {}),
+          danger: true,
+          disabled: off,
+          run: () => open(tg, 'ban_ip'),
+        });
+      }
+    }
+    return out;
+  };
+
+  const component = (s: string) => parseFormatted(s, { miniMessage });
+  const submit = () => {
+    if (!target || !dialog) return;
+    switch (dialog) {
+      case 'kick':
+        return run(target, { action: 'kick', reason: text || null });
+      case 'ban':
+        return run(target, { action: 'ban', reason: text || null, duration_minutes: minutes === '' ? null : minutes });
+      case 'ban_ip':
+        return run(target, { action: 'ban_ip', reason: text || null });
+      case 'message':
+        return run(target, { action: 'message', message: component(text) });
+      case 'title':
+        return run(target, {
+          action: 'title',
+          title: component(text),
+          subtitle: subtitle ? component(subtitle) : null,
+          ...(timing ? { fade_in: ticks(times.in), stay: ticks(times.stay), fade_out: ticks(times.out) } : {}),
+        });
+      case 'teleport_to_player':
+        return choice && run(target, { action: 'teleport_to_player', target: choice });
+      case 'send_to_server':
+        return choice && run(target, { action: 'send_to_server', server: choice });
+      case 'mute':
+        return run(target, { action: 'mute', enabled: true, minutes: minutes === '' ? null : minutes });
+      case 'kill':
+        return run(target, { action: 'kill' });
+    }
+  };
+
+  const who = target?.name ?? target?.uuid ?? '';
+  const modal = (
+    <Modal
+      opened={dialog !== null}
+      onClose={() => setDialog(null)}
+      title={dialog ? t(`actions.dialog.${dialog}`, { name: who }) : ''}
+    >
+      <Stack>
+        {(dialog === 'kick' || dialog === 'ban' || dialog === 'ban_ip') && (
+          <TextInput
+            label={t('actions.reason', {})}
+            value={text}
+            onChange={(e) => setText(e.currentTarget.value)}
+            maxLength={256}
+            data-autofocus
+          />
+        )}
+        {(dialog === 'ban' || dialog === 'mute') && (
+          <NumberInput
+            label={t('actions.durationMinutes', {})}
+            description={t('actions.durationHelp', {})}
+            min={1}
+            value={minutes}
+            onChange={(v) => setMinutes(v === '' ? '' : Number(v))}
+          />
+        )}
+        {dialog === 'message' && (
+          <FormattedInput label={t('actions.text', {})} value={text} onChange={setText} autoFocus />
+        )}
+        {dialog === 'title' && (
+          <>
+            <FormattedInput label={t('actions.titleText', {})} value={text} onChange={setText} autoFocus />
+            <FormattedInput label={t('actions.subtitle', {})} value={subtitle} onChange={setSubtitle} />
+            <Switch
+              label={t('actions.timing', {})}
+              checked={timing}
+              onChange={(e) => setTiming(e.currentTarget.checked)}
+            />
+            {timing && (
+              <div className='grid grid-cols-3 gap-2'>
+                {(
+                  [
+                    ['in', 'actions.fadeIn'],
+                    ['stay', 'actions.stay'],
+                    ['out', 'actions.fadeOut'],
+                  ] as const
+                ).map(([k, label]) => (
+                  <NumberInput
+                    key={k}
+                    label={t(label, {})}
+                    min={0}
+                    max={3600}
+                    step={0.5}
+                    decimalScale={2}
+                    value={times[k]}
+                    onChange={(v) => setTimes((x) => ({ ...x, [k]: v === '' ? '' : Number(v) }))}
+                  />
+                ))}
+              </div>
+            )}
+          </>
+        )}
+        {dialog === 'teleport_to_player' && (
+          <Select
+            label={t('actions.target', {})}
+            searchable
+            data={(players?.players ?? [])
+              .filter((p) => p.online && p.uuid !== target?.uuid)
+              .map((p) => ({ value: p.uuid, label: p.name ?? p.uuid }))}
+            value={choice}
+            onChange={setChoice}
+          />
+        )}
+        {dialog === 'send_to_server' && (
+          <Select
+            label={t('actions.server', {})}
+            data={(players?.server?.servers ?? []).map((s) => ({ value: s.name, label: `${s.name} (${s.players})` }))}
+            value={choice}
+            onChange={setChoice}
+          />
+        )}
+        {dialog === 'kill' && <span>{t('actions.killConfirm', { name: who })}</span>}
+      </Stack>
+      <FormFooter>
+        <Button
+          color={dialog === 'ban' || dialog === 'ban_ip' || dialog === 'kill' ? 'red' : undefined}
+          loading={busy}
+          disabled={
+            ((dialog === 'message' || dialog === 'title') && !text) ||
+            ((dialog === 'teleport_to_player' || dialog === 'send_to_server') && !choice)
+          }
+          onClick={() => void submit()}
+        >
+          {t('common.confirm', {})}
+        </Button>
+        <Button variant='default' onClick={() => setDialog(null)}>
+          {t('common.cancel', {})}
+        </Button>
+      </FormFooter>
+    </Modal>
+  );
+
+  return { actions, run, open, modal };
+}
+
+function Action({ def }: { def: ActionDef }) {
   return (
     <Button
       variant='light'
-      color={danger ? 'red' : undefined}
-      leftSection={<FontAwesomeIcon icon={icon} />}
-      disabled={disabled}
-      onClick={onClick}
+      color={def.danger ? 'red' : undefined}
+      leftSection={<FontAwesomeIcon icon={def.icon} />}
+      disabled={def.disabled}
+      onClick={def.run}
       justify='flex-start'
     >
-      {children}
+      {def.label}
     </Button>
   );
 }
 
-/** The player's actions as a card of buttons (`player`: messages, heal, teleport, …; `moderation`: kick, ban, …). */
+/** The player's actions as a card of grouped buttons (`player`: talk, health, movement; `moderation`: access, restrictions, punishments). */
 export default function PlayerActions({ detail, section }: { detail: PlayerDetail; section: 'player' | 'moderation' }) {
   const { t } = useExtTranslations();
-  const can = useCan();
-  const uuid = detail.summary.uuid;
-  const name = detail.summary.name;
-  const m = usePlayerMutations(uuid, name);
-  const { data: players } = usePlayers();
-  const [dialog, setDialog] = useState<Dialog>(null);
-  const [text, setText] = useState('');
-  const miniMessage = useMiniMessage();
-  const [minutes, setMinutes] = useState<number | ''>('');
-  const [target, setTarget] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-
-  const online = detail.online_state === 'online';
-  const live = detail.live ?? {};
-  const proxy = !!live.proxy;
-  const plugin = detail.plugin;
-
-  const run = async (action: PlayerAction) => {
-    setBusy(true);
-    try {
-      await m.action(action);
-      setDialog(null);
-      setText('');
-      setMinutes('');
-    } catch {
-      // toast already shown
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const open = (d: Dialog) => {
-    setText('');
-    setMinutes('');
-    setTarget(null);
-    setDialog(d);
-  };
-
-  const component = () => parseFormatted(text, { miniMessage });
-
-  if (section === 'player' ? !can.edit : !can.moderate) return null;
-
+  const host = usePlayerActions();
+  const defs = host.actions(targetFromDetail(detail)).filter((d) => d.section === section);
+  if (defs.length === 0) return null;
+  const groups: ReactNode[] = GROUPS.filter((g) => g.section === section).map(({ group }) => {
+    const items = defs.filter((d) => d.group === group);
+    if (items.length === 0) return null;
+    return (
+      <Stack key={group} gap={6}>
+        <Text size='xs' fw={600} c='dimmed' tt='uppercase'>
+          {t(`actions.groups.${group}`, {})}
+        </Text>
+        <div className='mcm-action-grid'>
+          {items.map((d) => (
+            <Action key={d.id} def={d} />
+          ))}
+        </div>
+      </Stack>
+    );
+  });
   return (
     <>
       <TitleCard
         title={section === 'player' ? t('actions.player', {}) : t('actions.moderation', {})}
         icon={<FontAwesomeIcon icon={section === 'player' ? faHandSparkles : faGavel} />}
       >
-        <div className='mcm-action-grid'>
-          {section === 'player' && can.edit && (
-            <>
-              <Action icon={faCommentDots} disabled={!online} onClick={() => open('message')}>
-                {t('actions.message', {})}
-              </Action>
-              <Action icon={faHeading} disabled={!online} onClick={() => open('title')}>
-                {t('actions.showTitle', {})}
-              </Action>
-              {!proxy && (
-                <>
-                  <Action icon={faHeartPulse} disabled={!online} onClick={() => run({ action: 'heal' })}>
-                    {t('actions.heal', {})}
-                  </Action>
-                  <Action icon={faBowlFood} disabled={!online} onClick={() => run({ action: 'feed' })}>
-                    {t('actions.feed', {})}
-                  </Action>
-                  <Action icon={faFlask} disabled={!online} onClick={() => run({ action: 'clear_effects' })}>
-                    {t('actions.clearEffects', {})}
-                  </Action>
-                  <Action icon={faLocationArrow} disabled={!online} onClick={() => open('teleport_to_player')}>
-                    {t('actions.teleportToPlayer', {})}
-                  </Action>
-                  <Action
-                    icon={faHouse}
-                    disabled={!online || !plugin}
-                    onClick={() => run({ action: 'teleport_to_spawn' })}
-                  >
-                    {t('actions.teleportToSpawn', {})}
-                  </Action>
-                  <Action icon={faBolt} disabled={!online} onClick={() => run({ action: 'strike' })}>
-                    {t('actions.strike', {})}
-                  </Action>
-                  <Action icon={faSkull} danger disabled={!online} onClick={() => open('kill')}>
-                    {t('actions.kill', {})}
-                  </Action>
-                </>
-              )}
-              {proxy && (
-                <Action icon={faNetworkWired} disabled={!online} onClick={() => open('send_to_server')}>
-                  {t('actions.sendToServer', {})}
-                </Action>
-              )}
-            </>
-          )}
-          {section === 'moderation' && can.moderate && (
-            <>
-              <Action icon={faDoorOpen} disabled={!online} onClick={() => open('kick')}>
-                {t('actions.kick', {})}
-              </Action>
-              {!proxy &&
-                (detail.summary.banned ? (
-                  <Action icon={faUnlock} onClick={() => run({ action: 'unban' })}>
-                    {t('actions.unban', {})}
-                  </Action>
-                ) : (
-                  <Action icon={faBan} danger onClick={() => open('ban')}>
-                    {t('actions.ban', {})}
-                  </Action>
-                ))}
-              {!proxy && (
-                <Action icon={faBan} danger disabled={!online} onClick={() => open('ban_ip')}>
-                  {t('actions.banIp', {})}
-                </Action>
-              )}
-              {plugin && !proxy && (
-                <>
-                  <Action icon={faSnowflake} onClick={() => run({ action: 'freeze', enabled: !live.frozen })}>
-                    {live.frozen ? t('actions.unfreeze', {}) : t('actions.freeze', {})}
-                  </Action>
-                  <Action
-                    icon={faVolumeXmark}
-                    onClick={() => (live.muted ? run({ action: 'mute', enabled: false }) : open('mute'))}
-                  >
-                    {live.muted ? t('actions.unmute', {}) : t('actions.mute', {})}
-                  </Action>
-                </>
-              )}
-              {!proxy && (
-                <>
-                  <Action
-                    icon={faCrown}
-                    onClick={() => run({ action: detail.summary.op_level !== null ? 'deop' : 'op' })}
-                  >
-                    {detail.summary.op_level !== null ? t('actions.deop', {}) : t('actions.op', {})}
-                  </Action>
-                  <Action
-                    icon={faListCheck}
-                    onClick={() => run({ action: detail.summary.whitelisted ? 'whitelist_remove' : 'whitelist_add' })}
-                  >
-                    {detail.summary.whitelisted ? t('actions.whitelistRemove', {}) : t('actions.whitelistAdd', {})}
-                  </Action>
-                </>
-              )}
-            </>
-          )}
-        </div>
+        <Stack gap='md'>{groups}</Stack>
       </TitleCard>
-
-      <Modal
-        opened={dialog !== null}
-        onClose={() => setDialog(null)}
-        title={dialog ? t(`actions.dialog.${dialog}`, { name: name ?? uuid }) : ''}
-      >
-        <Stack>
-          {(dialog === 'kick' || dialog === 'ban' || dialog === 'ban_ip') && (
-            <TextInput
-              label={t('actions.reason', {})}
-              value={text}
-              onChange={(e) => setText(e.currentTarget.value)}
-              maxLength={256}
-              data-autofocus
-            />
-          )}
-          {(dialog === 'ban' || dialog === 'mute') && (
-            <NumberInput
-              label={t('actions.durationMinutes', {})}
-              description={t('actions.durationHelp', {})}
-              min={1}
-              value={minutes}
-              onChange={(v) => setMinutes(v === '' ? '' : Number(v))}
-            />
-          )}
-          {(dialog === 'message' || dialog === 'title') && (
-            <FormattedInput label={t('actions.text', {})} value={text} onChange={setText} autoFocus />
-          )}
-          {dialog === 'teleport_to_player' && (
-            <Select
-              label={t('actions.target', {})}
-              searchable
-              data={(players?.players ?? [])
-                .filter((p) => p.online && p.uuid !== uuid)
-                .map((p) => ({ value: p.uuid, label: p.name ?? p.uuid }))}
-              value={target}
-              onChange={setTarget}
-            />
-          )}
-          {dialog === 'send_to_server' && (
-            <Select
-              label={t('actions.server', {})}
-              data={(players?.server?.servers ?? []).map((s) => ({ value: s.name, label: `${s.name} (${s.players})` }))}
-              value={target}
-              onChange={setTarget}
-            />
-          )}
-          {dialog === 'kill' && <span>{t('actions.killConfirm', { name: name ?? uuid })}</span>}
-        </Stack>
-        <FormFooter>
-          <Button
-            color={dialog === 'ban' || dialog === 'ban_ip' || dialog === 'kill' ? 'red' : undefined}
-            loading={busy}
-            disabled={
-              ((dialog === 'message' || dialog === 'title') && !text) ||
-              ((dialog === 'teleport_to_player' || dialog === 'send_to_server') && !target)
-            }
-            onClick={() => {
-              const submit = () => {
-                switch (dialog) {
-                  case 'kick':
-                    return run({ action: 'kick', reason: text || null });
-                  case 'ban':
-                    return run({
-                      action: 'ban',
-                      reason: text || null,
-                      duration_minutes: minutes === '' ? null : minutes,
-                    });
-                  case 'ban_ip':
-                    return run({ action: 'ban_ip', reason: text || null });
-                  case 'message':
-                    return run({ action: 'message', message: component() });
-                  case 'title':
-                    return run({ action: 'title', title: component() });
-                  case 'teleport_to_player':
-                    return target && run({ action: 'teleport_to_player', target });
-                  case 'send_to_server':
-                    return target && run({ action: 'send_to_server', server: target });
-                  case 'mute':
-                    return run({ action: 'mute', enabled: true, minutes: minutes === '' ? null : minutes });
-                  case 'kill':
-                    return run({ action: 'kill' });
-                }
-              };
-              void submit();
-            }}
-          >
-            {t('common.confirm', {})}
-          </Button>
-          <Button variant='default' onClick={() => setDialog(null)}>
-            {t('common.cancel', {})}
-          </Button>
-        </FormFooter>
-      </Modal>
+      {host.modal}
     </>
   );
 }

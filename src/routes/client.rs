@@ -123,6 +123,28 @@ async fn get_player(state: GetState, permissions: GetPermissionManager, server: 
 }
 
 #[derive(Deserialize)]
+struct WhitelistPayload {
+    name: String,
+}
+
+/// Whitelists a player by name (also someone who never joined).
+async fn whitelist_name(
+    state: GetState,
+    permissions: GetPermissionManager,
+    server: GetServer,
+    logger: GetServerActivityLogger,
+    shared::Payload(data): shared::Payload<WhitelistPayload>,
+) -> ApiResponseResult {
+    permissions.has_server_permission(P_MODERATE)?;
+    let ctx = ctx(&state, server).await?;
+    let (uuid, result) = players::whitelist_by_name(&ctx, data.name.trim()).await.map_err(|e| bad(format!("{e:#}")))?;
+    logger
+        .log("server:mcmanager.player-action", json!({ "player": uuid, "name": data.name.trim(), "channel": result.channel, "action": { "action": "whitelist_add" } }))
+        .await;
+    json(json!({ "uuid": uuid, "channel": result.channel }))
+}
+
+#[derive(Deserialize)]
 struct NameQuery {
     name: Option<String>,
 }
@@ -814,6 +836,7 @@ pub fn router(state: &State) -> OpenApiRouter<State> {
         .route("/plugin/install", post(install_plugin))
         .route("/plugin/status", get(plugin_status))
         .route("/players", get(list_players))
+        .route("/players/whitelist", post(whitelist_name))
         .route("/players/{player}", get(get_player).patch(patch_player))
         .route("/players/{player}/inventory", post(inventory))
         .route("/players/{player}/action", post(action))

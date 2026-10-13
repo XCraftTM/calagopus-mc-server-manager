@@ -76,6 +76,8 @@ export const api = {
         `${base(server)}/plugin/status`,
       )
     ).data,
+  whitelistName: async (server: string, name: string) =>
+    (await axiosInstance.post<{ uuid: string; channel: string }>(`${base(server)}/players/whitelist`, { name })).data,
   installPlugin: async (server: string) =>
     (await axiosInstance.post<{ file: string }>(`${base(server)}/plugin/install`)).data,
   players: async (server: string) => (await axiosInstance.get<PlayerList>(`${base(server)}/players`)).data,
@@ -127,7 +129,12 @@ export const api = {
     (await axiosInstance.get<QuickSettings>(`${base(server)}/quick-settings`)).data,
   saveQuickSettings: async (
     server: string,
-    patch: { properties: Record<string, string>; game_rules: Record<string, string> },
+    patch: {
+      properties: Record<string, string>;
+      game_rules: Record<string, string>;
+      servers?: { name: string; address: string }[];
+      try_order?: string[];
+    },
   ) => (await axiosInstance.put<QuickResult>(`${base(server)}/quick-settings`, patch)).data,
   world: async (server: string) => (await axiosInstance.get<WorldState>(`${base(server)}/quick-settings/world`)).data,
   worldAction: async (server: string, action: WorldAction) =>

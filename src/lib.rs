@@ -24,6 +24,7 @@ mod online;
 mod ping;
 mod players;
 mod plugin_jar;
+mod proxy_settings;
 mod quick_settings;
 mod routes;
 mod settings;

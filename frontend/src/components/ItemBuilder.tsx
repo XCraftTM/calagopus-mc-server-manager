@@ -6,7 +6,6 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import ActionIcon from '@/elements/buttons/ActionIcon.tsx';
 import Button from '@/elements/buttons/Button.tsx';
 import Autocomplete from '@/elements/input/Autocomplete.tsx';
-import NumberInput from '@/elements/input/NumberInput.tsx';
 import Select from '@/elements/input/Select.tsx';
 import Switch from '@/elements/input/Switch.tsx';
 import TextArea from '@/elements/input/TextArea.tsx';
@@ -28,6 +27,7 @@ import FormFooter from './FormFooter.tsx';
 import ItemIcon from './ItemIcon.tsx';
 import { tooltipLines } from './ItemTooltip.tsx';
 import McText from './McText.tsx';
+import NumberInput from './NumberField.tsx';
 
 export function specFromView(v: ItemView): ItemSpec {
   return {

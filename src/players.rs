@@ -181,7 +181,8 @@ async fn file_state(fs: &dyn ServerFs, layout: Option<&WorldLayout>) -> FileStat
 fn login_from_expiry(s: &str) -> Option<i64> {
     let expires = chrono::DateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S %z").ok()?;
     let login = expires.checked_sub_months(chrono::Months::new(1))?;
-    Some(login.timestamp_millis())
+    // the month may cross a daylight saving change (the game counts it in local time): never in the future
+    Some(login.timestamp_millis().min(chrono::Utc::now().timestamp_millis()))
 }
 
 fn summary_from_live(p: &Value) -> Option<PlayerSummary> {
@@ -260,7 +261,8 @@ pub async fn list(ctx: &Ctx) -> anyhow::Result<PlayerList> {
             uuid: u,
             name: files.names.get(&u).cloned(),
             last_seen: files.files.get(&u).copied(),
-            last_played: files.logins.get(&u).copied(),
+            // the user cache also lists players who were only whitelisted (never joined)
+            last_played: files.logins.get(&u).copied().filter(|_| files.files.contains_key(&u)),
             data_updated: files.files.get(&u).copied(),
             has_data: files.files.contains_key(&u),
             ..Default::default()
@@ -510,7 +512,7 @@ pub async fn detail(ctx: &Ctx, uuid: uuid::Uuid) -> anyhow::Result<PlayerDetail>
         whitelisted: files.whitelist.contains_key(&uuid),
         banned: files.bans.get(&uuid).cloned(),
         last_seen: files.files.get(&uuid).copied(),
-        last_played: files.logins.get(&uuid).copied(),
+        last_played: files.logins.get(&uuid).copied().filter(|_| files.files.contains_key(&uuid)),
         data_updated: files.files.get(&uuid).copied(),
         has_data: files.files.contains_key(&uuid),
         ..Default::default()
@@ -855,6 +857,10 @@ pub enum PlayerAction {
         title: Value,
         #[schema(value_type = Option<Object>)]
         subtitle: Option<Value>,
+        /// Ticks (the game's defaults: 10, 70, 20).
+        fade_in: Option<u32>,
+        stay: Option<u32>,
+        fade_out: Option<u32>,
     },
     Kill,
     Heal,
@@ -925,6 +931,9 @@ impl PlayerAction {
                 e.push("target: must be a player name or uuid".into())
             }
             PlayerAction::SendToServer { server } if server.is_empty() || server.len() > 64 => e.push("server: invalid".into()),
+            PlayerAction::Title { fade_in, stay, fade_out, .. } if [fade_in, stay, fade_out].iter().any(|t| t.is_some_and(|t| t > 72_000)) => {
+                e.push("title: times are at most an hour".into())
+            }
             _ => {}
         }
         e
@@ -939,6 +948,33 @@ async fn edit_json_list(ctx: &Ctx, file: &str, f: impl FnOnce(&mut Vec<Value>)) 
     let mut list = json_list(&ctx.fs, file).await;
     f(&mut list);
     ctx.fs.write(file, serde_json::to_vec_pretty(&list)?).await
+}
+
+/// The uuid offline-mode servers give a name (`OfflinePlayer:<name>`, version 3).
+pub fn offline_uuid(name: &str) -> uuid::Uuid {
+    use md5::Digest;
+    let mut hash: [u8; 16] = md5::Md5::digest(format!("OfflinePlayer:{name}").as_bytes()).into();
+    hash[6] = (hash[6] & 0x0f) | 0x30;
+    hash[8] = (hash[8] & 0x3f) | 0x80;
+    uuid::Uuid::from_bytes(hash)
+}
+
+/// Whitelists a player by name, also one who never joined: their uuid comes from Mojang (online
+/// mode) or the offline-mode scheme.
+pub async fn whitelist_by_name(ctx: &Ctx, name: &str) -> anyhow::Result<(uuid::Uuid, EditResult)> {
+    if name.is_empty() || name.len() > 16 || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        anyhow::bail!("player names are 1 to 16 letters, digits or underscores");
+    }
+    let name = mc_name(name)?;
+    let info = ctx.info(false).await?;
+    let online_mode = info.properties.get("online-mode").is_none_or(|v| v != "false");
+    let uuid = if online_mode {
+        crate::media::uuid_for_name(ctx, name).await.ok_or_else(|| anyhow::anyhow!("no Minecraft account is called {name}"))?
+    } else {
+        offline_uuid(name)
+    };
+    let result = action(ctx, uuid, Some(name), &PlayerAction::WhitelistAdd).await?;
+    Ok((uuid, result))
 }
 
 pub async fn action(ctx: &Ctx, uuid: uuid::Uuid, name: Option<&str>, action: &PlayerAction) -> anyhow::Result<EditResult> {
@@ -963,8 +999,11 @@ pub async fn action(ctx: &Ctx, uuid: uuid::Uuid, name: Option<&str>, action: &Pl
             PlayerAction::WhitelistAdd => vec![format!("whitelist add {name}")],
             PlayerAction::WhitelistRemove => vec![format!("whitelist remove {name}")],
             PlayerAction::Message { message } => vec![format!("tellraw {name} {}", serde_json::to_string(message)?)],
-            PlayerAction::Title { title, subtitle } => {
+            PlayerAction::Title { title, subtitle, fade_in, stay, fade_out } => {
                 let mut c = Vec::new();
+                if fade_in.is_some() || stay.is_some() || fade_out.is_some() {
+                    c.push(format!("title {name} times {} {} {}", fade_in.unwrap_or(10), stay.unwrap_or(70), fade_out.unwrap_or(20)));
+                }
                 if let Some(s) = subtitle {
                     c.push(format!("title {name} subtitle {}", serde_json::to_string(s)?));
                 }
@@ -1152,5 +1191,11 @@ mod login_tests {
         let ms = super::login_from_expiry("2026-11-12 07:50:09 +0200").unwrap();
         let expected = chrono::DateTime::parse_from_rfc3339("2026-10-12T07:50:09+02:00").unwrap().timestamp_millis();
         assert_eq!(ms, expected);
+    }
+
+    #[test]
+    fn offline_uuids() {
+        // what an offline-mode server gives "Notch"
+        assert_eq!(super::offline_uuid("Notch").to_string(), "b50ad385-829d-3141-a216-7e7d7539ba7f");
     }
 }

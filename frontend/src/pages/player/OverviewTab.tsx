@@ -6,7 +6,6 @@ import { z } from 'zod';
 import ActionIcon from '@/elements/buttons/ActionIcon.tsx';
 import Button from '@/elements/buttons/Button.tsx';
 import TitleCard from '@/elements/data-display/TitleCard.tsx';
-import NumberInput from '@/elements/input/NumberInput.tsx';
 import Select from '@/elements/input/Select.tsx';
 import Switch from '@/elements/input/Switch.tsx';
 import Group from '@/elements/layout/Group.tsx';
@@ -17,6 +16,7 @@ import { useKeyboardShortcut } from '@/plugins/quick-actions/useKeyboardShortcut
 import { useServerStore } from '@/stores/server.ts';
 import { viewFromSpec } from '../../components/ItemBuilder.tsx';
 import ItemIcon from '../../components/ItemIcon.tsx';
+import NumberInput from '../../components/NumberField.tsx';
 import { PlayerModel } from '../../components/Skin.tsx';
 import StatBars from '../../components/StatBars.tsx';
 import { assetUrl } from '../../lib/api.ts';
@@ -264,7 +264,7 @@ export default function OverviewTab({ detail }: { detail: PlayerDetail }) {
   });
 
   return (
-    <div className='grid grid-cols-1 lg:grid-cols-[320px_1fr] gap-4'>
+    <div className='grid grid-cols-1 lg:grid-cols-[340px_1fr] gap-4'>
       <Stack>
         <TitleCard title={t('overview.appearance', {})} icon={<FontAwesomeIcon icon={faUser} />}>
           <Stack align='center' gap='sm'>
@@ -282,13 +282,15 @@ export default function OverviewTab({ detail }: { detail: PlayerDetail }) {
               checked={showEquipment}
               onChange={(e) => setShowEquipment(e.currentTarget.checked)}
             />
+            <div className='mcm-appearance-hud'>
+              <StatBars view={view} editable={editable} onChange={patch} />
+            </div>
             <GameModeSwitcher value={view.gamemode} editable={editable} onChange={(g) => patch({ gamemode: g })} />
             <Text size='sm' fw={600}>
               {t(`gamemode.${view.gamemode}`, {})}
             </Text>
           </Stack>
         </TitleCard>
-        <PlayerActions detail={detail} section='moderation' />
         <TitleCard title={t('overview.facts', {})} icon={<FontAwesomeIcon icon={faInfo} />}>
           <Stack gap={6}>
             {(
@@ -319,11 +321,9 @@ export default function OverviewTab({ detail }: { detail: PlayerDetail }) {
         </TitleCard>
       </Stack>
 
-      <Stack>
-        <PlayerActions detail={detail} section='player' />
+      <Stack className='min-w-0'>
         <TitleCard title={t('overview.vitals', {})} icon={<FontAwesomeIcon icon={faHeartPulse} />}>
           <Stack>
-            <StatBars view={view} editable={editable} onChange={patch} />
             <div className='grid grid-cols-2 md:grid-cols-3 gap-3'>
               <NumberInput
                 label={t('overview.health', {})}
@@ -401,6 +401,11 @@ export default function OverviewTab({ detail }: { detail: PlayerDetail }) {
             )}
           </Stack>
         </TitleCard>
+
+        <div className='grid grid-cols-1 xl:grid-cols-2 gap-4 items-start'>
+          <PlayerActions detail={detail} section='player' />
+          <PlayerActions detail={detail} section='moderation' />
+        </div>
 
         <TitleCard title={t('overview.abilities', {})} icon={<FontAwesomeIcon icon={faSliders} />}>
           <div className='grid grid-cols-1 md:grid-cols-2 gap-4'>
