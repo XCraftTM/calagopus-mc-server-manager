@@ -3,7 +3,8 @@ import { useServerStore } from '@/stores/server.ts';
 import { assetUrl, skinUrl } from '../lib/api.ts';
 import { hasHat, loadImage, makeCanvas } from '../lib/textures.ts';
 import type { Equipment, ItemView } from '../lib/types.ts';
-import { renderBlock, type TextureSource } from '../render/block.ts';
+import type { TextureSource } from '../render/block.ts';
+import { renderModel } from '../render/gl.ts';
 import { isHat, isSlim, playerElements } from '../render/player.ts';
 import { glintTextures, loadWorn, type Worn, wornElements } from '../render/worn.ts';
 
@@ -159,7 +160,7 @@ export function PlayerModel({
     const textures = new Map<string, TextureSource>([[skin.src, skin], ...(worn?.textures ?? [])]);
     glinting.current = !!extra?.glint.length;
     if (worn && extra?.glint.length) for (const [k, v] of glintTextures(worn, extra.glint, clock)) textures.set(k, v);
-    const canvas = renderBlock(
+    const canvas = renderModel(
       {
         elements: [...(legacy && !hasHat(skin) ? body.filter((e) => !isHat(e)) : body), ...(extra?.elements ?? [])],
         gui: { rotation: [pitch, -yaw, 0], translation: [0, 0, 0], scale: [0.43, 0.43, 0.43] },

@@ -149,9 +149,25 @@ function applyMatrix(v: V3, m: number[] | undefined): V3 {
 const det = (m: number[]) =>
   m[0] * (m[5] * m[10] - m[6] * m[9]) - m[1] * (m[4] * m[10] - m[6] * m[8]) + m[2] * (m[4] * m[9] - m[5] * m[8]);
 
-/** Renders a block model as Minecraft draws it in inventories. */
-export function renderBlock(input: BlockRenderInput, size: number, units = 16): HTMLCanvasElement {
-  const { canvas, ctx } = makeCanvas(size, size);
+type ScreenPoint = { x: number; y: number; z: number };
+
+/** One visible face projected to the screen: its corners in texture order and its texture crop. */
+export interface ProjectedFace {
+  /** top-left, top-right, bottom-right, bottom-left of the texture crop; z grows towards the viewer */
+  corners: [ScreenPoint, ScreenPoint, ScreenPoint, ScreenPoint];
+  depth: number;
+  img: TextureSource;
+  /** crop of the texture in its pixels */
+  crop: [number, number, number, number];
+  tint: number | null;
+  shade: number;
+}
+
+/**
+ * Projects a model's visible faces to a `size` × `size` screen, as the game's item display
+ * transform shows it (the viewer looks at -Z with +Y up).
+ */
+export function projectFaces(input: BlockRenderInput, size: number, units = 16): ProjectedFace[] {
   const rot = input.gui?.rotation ?? [30, 225, 0];
   const scale = input.gui?.scale ?? [0.625, 0.625, 0.625];
   const trans = input.gui?.translation ?? [0, 0, 0];
@@ -168,11 +184,9 @@ export function renderBlock(input: BlockRenderInput, size: number, units = 16): 
   };
   // a negative GUI scale mirrors the model
   const mirrored = Math.sign(scale[0] * scale[1] * scale[2]) || 1;
-  const toScreen = (v: V3) => ({ x: size / 2 + v[0] * px, y: size / 2 - v[1] * px, z: v[2] });
+  const toScreen = (v: V3): ScreenPoint => ({ x: size / 2 + v[0] * px, y: size / 2 - v[1] * px, z: v[2] * px });
 
-  type Quad = { pts: { x: number; y: number; z: number }[]; depth: number; draw: () => void };
-  const quads: Quad[] = [];
-
+  const out: ProjectedFace[] = [];
   for (const el of input.elements) {
     for (const [name, face] of Object.entries(el.faces) as [FaceName, BlockFace][]) {
       if (!face || !face.texture) continue;
@@ -184,11 +198,10 @@ export function renderBlock(input: BlockRenderInput, size: number, units = 16): 
       const area = (pts[1].x - pts[0].x) * (pts[2].y - pts[0].y) - (pts[1].y - pts[0].y) * (pts[2].x - pts[0].x);
       if (area * (el.matrix && det(el.matrix) < 0 ? -mirrored : mirrored) <= 1e-6) continue;
 
-      let uv = face.uv ?? defaultUv(name, el.from, el.to);
       const r = ((face.rotation ?? 0) / 90) & 3;
       // rotate which corner the texture's top-left maps to
       let [tl, tr, br, bl] = [0, 1, 2, 3].map((i) => pts[(i + r) % 4]);
-      let [u0, v0, u1, v1] = uv;
+      let [u0, v0, u1, v1] = face.uv ?? defaultUv(name, el.from, el.to);
       if (u0 > u1) {
         // mirrored horizontally
         [u0, u1] = [u1, u0];
@@ -199,53 +212,28 @@ export function renderBlock(input: BlockRenderInput, size: number, units = 16): 
         [v0, v1] = [v1, v0];
         [tl, tr, br, bl] = [bl, br, tr, tl];
       }
-      uv = [u0, v0, u1, v1];
-      const depth = pts.reduce((a, p) => a + p.z, 0) / 4;
-      const tint = face.tintindex !== undefined && face.tintindex >= 0 ? input.tint(face.tintindex) : null;
-      const shade = el.shade === false ? 1 : SHADE[name];
-      const A = tl,
-        B = tr,
-        C = bl;
-      quads.push({
-        pts,
-        depth,
-        draw: () => {
-          const image = img instanceof HTMLImageElement;
-          const fw = image ? img.naturalWidth : img.width;
-          const s = fw / 16;
-          const frameH = Math.min(image ? img.naturalHeight : img.height, fw);
-          const sx = uv[0] * s,
-            sy = Math.min(uv[1] * s, frameH - 1);
-          const sw = Math.max(1, (uv[2] - uv[0]) * s),
-            sh = Math.max(1, Math.min((uv[3] - uv[1]) * s, frameH - sy));
-          const volatile = !image && img.dataset.volatile !== undefined;
-          const key = `${sourceKey(img)}|${sx},${sy},${sw},${sh}|${tint}|${shade}`;
-          let tile = volatile ? undefined : tiles.get(key);
-          if (!tile) {
-            const made = makeCanvas(sw, sh);
-            made.ctx.drawImage(img, sx, sy, sw, sh, 0, 0, made.canvas.width, made.canvas.height);
-            tintCanvas(made.canvas, tint, shade);
-            tile = made.canvas;
-            if (!volatile) {
-              if (tiles.size > 4000) tiles.clear();
-              tiles.set(key, tile);
-            }
-          }
-          ctx.save();
-          // slight overdraw hides seams between faces
-          const ex = 1.0 + 0.6 / Math.max(1, Math.hypot(B.x - A.x, B.y - A.y));
-          const ey = 1.0 + 0.6 / Math.max(1, Math.hypot(C.x - A.x, C.y - A.y));
-          ctx.setTransform((B.x - A.x) * ex, (B.y - A.y) * ex, (C.x - A.x) * ey, (C.y - A.y) * ey, A.x, A.y);
-          ctx.imageSmoothingEnabled = false;
-          ctx.drawImage(tile, 0, 0, tile.width, tile.height, 0, 0, 1, 1);
-          ctx.restore();
-        },
+      const image = img instanceof HTMLImageElement;
+      const fw = image ? img.naturalWidth : img.width;
+      const s = fw / 16;
+      // animated textures are frames stacked vertically; show the first
+      const frameH = Math.min(image ? img.naturalHeight : img.height, fw);
+      const sx = u0 * s,
+        sy = Math.min(v0 * s, frameH - 1);
+      const sw = Math.max(1, (u1 - u0) * s),
+        sh = Math.max(1, Math.min((v1 - v0) * s, frameH - sy));
+      out.push({
+        corners: [tl, tr, br, bl],
+        depth: pts.reduce((a, p) => a + p.z, 0) / 4,
+        img,
+        crop: [sx, sy, sw, sh],
+        tint: face.tintindex !== undefined && face.tintindex >= 0 ? input.tint(face.tintindex) : null,
+        shade: el.shade === false ? 1 : SHADE[name],
       });
     }
   }
-  if (input.fit && quads.length) {
-    // every corner object is shared with the draw closures, so moving them moves the drawing
-    const all = new Set(quads.flatMap((q) => q.pts));
+  if (input.fit && out.length) {
+    // corner objects are shared between faces, so moving each once moves every face
+    const all = new Set(out.flatMap((q) => q.corners));
     const xs = [...all].map((p) => p.x),
       ys = [...all].map((p) => p.y);
     const [x0, x1, y0, y1] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
@@ -253,10 +241,42 @@ export function renderBlock(input: BlockRenderInput, size: number, units = 16): 
     for (const p of all) {
       p.x = size / 2 + (p.x - (x0 + x1) / 2) * k;
       p.y = size / 2 + (p.y - (y0 + y1) / 2) * k;
+      p.z *= k;
     }
   }
-  quads.sort((a, b) => a.depth - b.depth);
-  for (const q of quads) q.draw();
+  return out;
+}
+
+/** Renders a block model as Minecraft draws it in inventories. */
+export function renderBlock(input: BlockRenderInput, size: number, units = 16): HTMLCanvasElement {
+  const { canvas, ctx } = makeCanvas(size, size);
+  // painter's algorithm: back to front
+  const faces = projectFaces(input, size, units).sort((a, b) => a.depth - b.depth);
+  for (const { corners: c, img, crop, tint, shade } of faces) {
+    const [A, B, , C] = c;
+    const [sx, sy, sw, sh] = crop;
+    const volatile = !(img instanceof HTMLImageElement) && img.dataset.volatile !== undefined;
+    const key = `${sourceKey(img)}|${sx},${sy},${sw},${sh}|${tint}|${shade}`;
+    let tile = volatile ? undefined : tiles.get(key);
+    if (!tile) {
+      const made = makeCanvas(sw, sh);
+      made.ctx.drawImage(img, sx, sy, sw, sh, 0, 0, made.canvas.width, made.canvas.height);
+      tintCanvas(made.canvas, tint, shade);
+      tile = made.canvas;
+      if (!volatile) {
+        if (tiles.size > 4000) tiles.clear();
+        tiles.set(key, tile);
+      }
+    }
+    ctx.save();
+    // slight overdraw hides seams between faces
+    const ex = 1.0 + 0.6 / Math.max(1, Math.hypot(B.x - A.x, B.y - A.y));
+    const ey = 1.0 + 0.6 / Math.max(1, Math.hypot(C.x - A.x, C.y - A.y));
+    ctx.setTransform((B.x - A.x) * ex, (B.y - A.y) * ex, (C.x - A.x) * ey, (C.y - A.y) * ey, A.x, A.y);
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(tile, 0, 0, tile.width, tile.height, 0, 0, 1, 1);
+    ctx.restore();
+  }
   return canvas;
 }
 
