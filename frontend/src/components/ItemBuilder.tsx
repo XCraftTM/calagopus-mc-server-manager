@@ -96,7 +96,8 @@ function langListAll(lang: Record<string, string> | null, kind: string) {
   const out: { value: string; label: string }[] = [];
   for (const k of Object.keys(lang)) {
     const m = re.exec(k);
-    if (!m) continue;
+    // `enchantment.level.5` is the numeral "V", not an enchantment of a `level` namespace
+    if (!m || m[1] === 'level') continue;
     out.push({ value: `${m[1]}:${m[2]}`, label: m[1] === 'minecraft' ? lang[k] : `${lang[k]} (${m[1]})` });
   }
   return out.sort((a, b) => a.label.localeCompare(b.label));
