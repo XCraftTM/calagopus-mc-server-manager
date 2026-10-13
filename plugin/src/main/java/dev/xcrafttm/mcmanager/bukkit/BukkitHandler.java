@@ -55,6 +55,11 @@ final class BukkitHandler implements BridgeServer.Handler {
             case "luckperms.lookup" -> dev.xcrafttm.mcmanager.common.LuckPermsLookup.lookup(req.getAsJsonArray("uuids"), getClass().getClassLoader());
             case "world.surface" -> surface(req);
             case "world.gamerules" -> gameRules(req);
+            case "world.list" -> plugin.worlds.list();
+            case "world.create" -> plugin.worlds.create(req);
+            case "world.unload" -> plugin.worlds.unload(req);
+            case "world.delete" -> plugin.worlds.delete(req);
+            case "world.recreate" -> plugin.worlds.recreate(req);
             case "world.pregenerate" -> pregenerate(req);
             case "world.pregenerate.status" -> pregenStatus();
             case "registry.enchantments" -> Sync.global(plugin, this::enchantments);

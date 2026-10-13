@@ -18,6 +18,7 @@ public final class McManagerBukkit extends JavaPlugin {
     History history;
     ModerationState state;
     final ChatLog chat = new ChatLog();
+    WorldManager worlds;
 
     static String minecraftVersion() {
         try {
@@ -43,6 +44,9 @@ public final class McManagerBukkit extends JavaPlugin {
         Path data = getDataFolder().toPath();
         history = new History(data, getLogger());
         state = new ModerationState(data, getLogger());
+        worlds = new WorldManager(this);
+        // worlds made in the panel: Bukkit itself only loads the main world, its nether and end
+        if (!Sync.FOLIA) worlds.loadSaved();
 
         JsonObject hello = new JsonObject();
         hello.addProperty("protocol", BridgeServer.PROTOCOL);
@@ -56,7 +60,7 @@ public final class McManagerBukkit extends JavaPlugin {
         Integer dv = dataVersion();
         if (dv != null) hello.addProperty("data_version", dv);
         JsonArray caps = new JsonArray();
-        for (String c : new String[] {"players", "player", "inventory", "actions", "history", "freeze", "mute", "chat", "private_chat", "load", "surface", "pregenerate"}) caps.add(c);
+        for (String c : new String[] {"players", "player", "inventory", "actions", "history", "freeze", "mute", "chat", "private_chat", "load", "surface", "pregenerate", "worlds"}) caps.add(c);
         hello.add("capabilities", caps);
 
         Path root = Bukkit.getWorldContainer().toPath().toAbsolutePath().normalize();

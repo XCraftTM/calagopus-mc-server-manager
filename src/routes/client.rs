@@ -742,6 +742,78 @@ async fn world_datapack_action(
     json(json!({}))
 }
 
+async fn world_create(
+    state: GetState,
+    permissions: GetPermissionManager,
+    server: GetServer,
+    logger: GetServerActivityLogger,
+    shared::Payload(data): shared::Payload<crate::world_ops::CreateRequest>,
+) -> ApiResponseResult {
+    permissions.has_server_permission(P_SETTINGS)?;
+    let ctx = ctx(&state, server).await?;
+    let r = crate::world_ops::create(&ctx, &data).await.map_err(|e| bad(format!("{e:#}")))?;
+    logger.log("server:mcmanager.world-create", json!({ "name": data.name, "environment": data.environment, "generation": data.generation })).await;
+    json(r)
+}
+
+#[derive(Deserialize)]
+struct WorldPayload {
+    world: String,
+}
+
+async fn world_delete(
+    state: GetState,
+    permissions: GetPermissionManager,
+    server: GetServer,
+    logger: GetServerActivityLogger,
+    shared::Payload(data): shared::Payload<WorldPayload>,
+) -> ApiResponseResult {
+    permissions.has_server_permission(P_SETTINGS)?;
+    let ctx = ctx(&state, server).await?;
+    crate::world_ops::delete(&ctx, &data.world).await.map_err(|e| bad(format!("{e:#}")))?;
+    logger.log("server:mcmanager.world-delete", json!({ "world": data.world })).await;
+    json(json!({}))
+}
+
+async fn world_recreate(
+    state: GetState,
+    permissions: GetPermissionManager,
+    server: GetServer,
+    logger: GetServerActivityLogger,
+    shared::Payload(data): shared::Payload<crate::world_ops::RecreateRequest>,
+) -> ApiResponseResult {
+    permissions.has_server_permission(P_SETTINGS)?;
+    let ctx = ctx(&state, server).await?;
+    let r = crate::world_ops::recreate(&ctx, &data).await.map_err(|e| bad(format!("{e:#}")))?;
+    logger.log("server:mcmanager.world-recreate", json!({ "world": data.world, "generation": data.generation, "mode": r.mode })).await;
+    json(r)
+}
+
+#[derive(Deserialize)]
+struct SeedPayload {
+    world: String,
+    seed: String,
+}
+
+async fn world_seed(
+    state: GetState,
+    permissions: GetPermissionManager,
+    server: GetServer,
+    logger: GetServerActivityLogger,
+    shared::Payload(data): shared::Payload<SeedPayload>,
+) -> ApiResponseResult {
+    permissions.has_server_permission(P_SETTINGS)?;
+    let ctx = ctx(&state, server).await?;
+    let seed = crate::world_ops::set_seed(&ctx, &data.world, &data.seed).await.map_err(|e| bad(format!("{e:#}")))?;
+    logger.log("server:mcmanager.world-seed", json!({ "world": data.world, "seed": seed.to_string() })).await;
+    json(json!({ "seed": seed.to_string() }))
+}
+
+async fn world_job(permissions: GetPermissionManager, server: GetServer) -> ApiResponseResult {
+    permissions.has_server_permission(P_SETTINGS)?;
+    json(json!({ "job": crate::world_ops::job(server.0.uuid) }))
+}
+
 async fn quick_settings(state: GetState, permissions: GetPermissionManager, server: GetServer) -> ApiResponseResult {
     permissions.has_server_permission(P_SETTINGS)?;
     let ctx = ctx(&state, server).await?;
@@ -1089,6 +1161,11 @@ pub fn router(state: &State) -> OpenApiRouter<State> {
         .route("/worlds", get(worlds_list))
         .route("/worlds/rules", get(world_rules).patch(set_world_rules))
         .route("/worlds/datapacks", get(world_datapacks).post(world_datapack_action))
+        .route("/worlds/create", post(world_create))
+        .route("/worlds/delete", post(world_delete))
+        .route("/worlds/recreate", post(world_recreate))
+        .route("/worlds/seed", put(world_seed))
+        .route("/worlds/job", get(world_job))
         .route("/item-templates", get(item_templates))
         .route("/item-templates/{slot}", put(set_item_template))
         .route("/items/parse", post(parse_item))

@@ -1643,3 +1643,28 @@
 .mcm-player-head-card > .mantine-Group-root {
   padding-right: 40px;
 }
+
+/* world generation: flat presets */
+.mcm-preset-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+  gap: 8px;
+}
+.mcm-preset {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px;
+  border: 1px solid var(--mantine-color-default-border);
+  border-radius: var(--mantine-radius-sm);
+  text-align: left;
+  cursor: pointer;
+}
+.mcm-preset:hover {
+  background: var(--mantine-color-default-hover);
+}
+.mcm-preset-active,
+.mcm-preset-active:hover {
+  border-color: var(--mantine-primary-color-filled);
+  background: var(--mantine-primary-color-light);
+}

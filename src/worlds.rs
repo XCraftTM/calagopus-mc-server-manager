@@ -146,11 +146,11 @@ pub enum RuleStore {
 
 /// Where a world's rules are kept.
 #[derive(Clone, Debug)]
-struct RuleSource {
+pub(crate) struct RuleSource {
     /// Folder with the `level.dat`.
-    level: String,
+    pub(crate) level: String,
     /// Per-dimension saved data (Paper 26.x); the level's own file otherwise.
-    saved: Option<String>,
+    pub(crate) saved: Option<String>,
 }
 
 #[derive(Serialize, Clone, Debug, utoipa::ToSchema)]
@@ -161,8 +161,20 @@ pub struct WorldEntry {
     pub environment: &'static str,
     /// The folder holding its region files.
     pub folder: String,
+    /// The folder with its `level.dat` (its own on older Bukkit servers, the main level otherwise).
+    pub world_folder: String,
+    /// The main world's overworld (Bukkit can't unload it; recreating it restarts the server).
+    pub main_world: bool,
+    /// As a string: seeds use all 64 bits, more than JavaScript numbers hold.
+    pub seed: Option<String>,
+    /// Live (helper plugin, running Bukkit server).
+    pub players: Option<i64>,
+    /// The Bukkit world name (live).
+    pub name: Option<String>,
+    /// Made in the panel (loaded by the helper on every start).
+    pub managed: bool,
     #[serde(skip)]
-    source: RuleSource,
+    pub(crate) source: RuleSource,
 }
 
 #[derive(Serialize, Clone, Debug, utoipa::ToSchema)]
@@ -226,7 +238,18 @@ fn group_worlds(layout: &WorldLayout, per_world: bool) -> Vec<WorldGroup> {
         } else {
             RuleSource { level: d.world_folder.clone(), saved: None }
         };
-        let entry = WorldEntry { id: d.id.clone(), environment: environment(&d.id, per_world), folder: d.path.clone(), source };
+        let entry = WorldEntry {
+            id: d.id.clone(),
+            environment: environment(&d.id, per_world),
+            folder: d.path.clone(),
+            world_folder: d.world_folder.clone(),
+            main_world: main && d.id == "minecraft:overworld",
+            seed: None,
+            players: None,
+            name: None,
+            managed: false,
+            source,
+        };
         match groups.iter_mut().find(|g| g.id == key) {
             Some(g) => g.worlds.push(entry),
             None => groups.push(WorldGroup { id: key, main, shared_rules: !per_world, worlds: vec![entry] }),
@@ -245,27 +268,103 @@ fn group_worlds(layout: &WorldLayout, per_world: bool) -> Vec<WorldGroup> {
     groups
 }
 
-async fn discover(ctx: &Ctx) -> anyhow::Result<(Worlds, bool)> {
-    let info = ctx.info(false).await?;
+/// The seed in the files: `level.dat` `WorldGenSettings.seed` (1.16 – 1.21.x) or `RandomSeed`
+/// (older), `data/minecraft/world_gen_settings.dat` since 26.1 (per dimension on Paper).
+pub(crate) fn seed_files(layout: &WorldLayout, w: &WorldEntry) -> Vec<String> {
+    match layout.kind {
+        LayoutKind::Legacy => vec![fs::join(&[&w.world_folder, "level.dat"])],
+        LayoutKind::Modern => vec![
+            fs::join(&[&w.folder, "data/minecraft/world_gen_settings.dat"]),
+            fs::join(&[&layout.level_name, "data/minecraft/world_gen_settings.dat"]),
+        ],
+    }
+}
+
+pub(crate) fn seed_of(root: &Compound) -> Option<i64> {
+    if let Some(data) = root.get_compound("Data") {
+        return data.get_compound("WorldGenSettings").and_then(|g| g.get_i64("seed")).or_else(|| data.get_i64("RandomSeed"));
+    }
+    root.get_compound("data").and_then(|d| d.get_i64("seed"))
+}
+
+async fn file_seed(fs: &dyn ServerFs, layout: &WorldLayout, w: &WorldEntry) -> Option<i64> {
+    for path in seed_files(layout, w) {
+        if let Ok(Some((root, _))) = read_nbt(fs, &path).await
+            && let Some(seed) = seed_of(&root)
+        {
+            return Some(seed);
+        }
+    }
+    None
+}
+
+pub(crate) async fn discover(ctx: &Ctx) -> anyhow::Result<(Worlds, bool)> {
+    let (worlds, bukkit, _) = discover_with_layout(ctx).await?;
+    Ok((worlds, bukkit))
+}
+
+async fn discover_world(ctx: &Ctx, world_id: &str) -> anyhow::Result<(Worlds, bool)> {
+    let (worlds, bukkit, _) = discover_for(ctx, world_id).await?;
+    Ok((worlds, bukkit))
+}
+
+pub(crate) async fn discover_with_layout(ctx: &Ctx) -> anyhow::Result<(Worlds, bool, WorldLayout)> {
+    discover_impl(ctx, false).await
+}
+
+/// The world, detecting the folders again when the cached layout doesn't know it yet.
+pub(crate) async fn discover_for(ctx: &Ctx, world_id: &str) -> anyhow::Result<(Worlds, bool, WorldLayout)> {
+    let found = discover_impl(ctx, false).await?;
+    if find_world(&found.0, world_id).is_ok() {
+        return Ok(found);
+    }
+    discover_impl(ctx, true).await
+}
+
+async fn discover_impl(ctx: &Ctx, refresh: bool) -> anyhow::Result<(Worlds, bool, WorldLayout)> {
+    let mut info = ctx.info(refresh).await?;
+    // a main world without dimensions was cached while it was being made
+    if !refresh && info.layout.as_ref().is_some_and(|l| l.dimensions.is_empty() || !l.dimensions.iter().any(|d| d.id == "minecraft:overworld")) {
+        info = ctx.info(true).await?;
+    }
     if info.is_proxy {
         anyhow::bail!("a proxy has no worlds");
     }
     let layout = info.layout.clone().ok_or_else(|| anyhow::anyhow!("no world found"))?;
     let bukkit = info.plugin_platform == PluginPlatform::Bukkit;
-    let worlds = Worlds {
+    let mut worlds = Worlds {
         running: crate::quick_settings::running(ctx).await,
         layout: layout.kind.clone(),
         level: layout.level_name.clone(),
         groups: group_worlds(&layout, bukkit),
     };
-    Ok((worlds, bukkit))
+    let fs: &dyn ServerFs = &ctx.fs;
+    for w in worlds.groups.iter_mut().flat_map(|g| g.worlds.iter_mut()) {
+        w.seed = file_seed(fs, &layout, w).await.map(|s| s.to_string());
+    }
+    // the running server knows better (and has the worlds' names)
+    if worlds.running
+        && bukkit
+        && let Ok(v) = ctx.bridge("world.list", json!({})).await
+    {
+        for live in v["worlds"].as_array().cloned().unwrap_or_default() {
+            let (Some(dim), Some(name)) = (live["dimension"].as_str(), live["name"].as_str()) else { continue };
+            let bukkit_id = format!("bukkit:{name}");
+            let Some(w) = worlds.groups.iter_mut().flat_map(|g| g.worlds.iter_mut()).find(|w| w.id == dim || w.id == bukkit_id) else { continue };
+            w.seed = live["seed"].as_i64().map(|s| s.to_string()).or(w.seed.take());
+            w.players = live["players"].as_i64();
+            w.name = Some(name.to_string());
+            w.managed = live["managed"].as_bool().unwrap_or(false);
+        }
+    }
+    Ok((worlds, bukkit, layout))
 }
 
 pub async fn list(ctx: &Ctx) -> anyhow::Result<Worlds> {
     Ok(discover(ctx).await?.0)
 }
 
-fn find_world<'a>(worlds: &'a Worlds, id: &str) -> anyhow::Result<(&'a WorldGroup, &'a WorldEntry)> {
+pub(crate) fn find_world<'a>(worlds: &'a Worlds, id: &str) -> anyhow::Result<(&'a WorldGroup, &'a WorldEntry)> {
     for g in &worlds.groups {
         if let Some(w) = g.worlds.iter().find(|w| w.id == id) {
             return Ok((g, w));
@@ -274,7 +373,7 @@ fn find_world<'a>(worlds: &'a Worlds, id: &str) -> anyhow::Result<(&'a WorldGrou
     anyhow::bail!("unknown world {id}")
 }
 
-async fn read_nbt(fs: &dyn ServerFs, path: &str) -> anyhow::Result<Option<(Compound, nbt::Compression)>> {
+pub(crate) async fn read_nbt(fs: &dyn ServerFs, path: &str) -> anyhow::Result<Option<(Compound, nbt::Compression)>> {
     let Some(bytes) = fs.read(path, MAX_NBT).await? else { return Ok(None) };
     let compression = nbt::detect_compression(&bytes);
     let (_, root) = nbt::read_root(&bytes)?;
@@ -318,7 +417,7 @@ async fn load(fs: &dyn ServerFs, source: &RuleSource) -> anyhow::Result<(RuleSto
 }
 
 /// The dimension `/execute in` and the helper plugin know a world by.
-fn live_key(world: &WorldEntry) -> String {
+pub(crate) fn live_key(world: &WorldEntry) -> String {
     match world.id.strip_prefix("bukkit:") {
         Some(folder) => format!("minecraft:{folder}"),
         None => world.id.clone(),
@@ -373,7 +472,7 @@ fn lang_keys(def: Option<&RuleDef>, key: &str, store: RuleStore) -> Vec<String> 
 }
 
 pub async fn rules(ctx: &Ctx, world_id: &str) -> anyhow::Result<WorldRules> {
-    let (worlds, bukkit) = discover(ctx).await?;
+    let (worlds, bukkit) = discover_world(ctx, world_id).await?;
     let (_, world) = find_world(&worlds, world_id)?;
     let fs: &dyn ServerFs = &ctx.fs;
     let (store, saved) = load(fs, &world.source).await?;
@@ -445,7 +544,7 @@ pub async fn set_rules(ctx: &Ctx, world_id: &str, patch: &RulesPatch) -> anyhow:
     if patch.rules.is_empty() || patch.rules.len() > 200 {
         anyhow::bail!("between 1 and 200 rules");
     }
-    let (worlds, bukkit) = discover(ctx).await?;
+    let (worlds, bukkit) = discover_world(ctx, world_id).await?;
     let (group, world) = find_world(&worlds, world_id)?;
     let targets: Vec<&WorldEntry> = if patch.sync && !group.shared_rules { group.worlds.iter().collect() } else { vec![world] };
     let fs: &dyn ServerFs = &ctx.fs;

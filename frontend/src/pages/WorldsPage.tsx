@@ -37,6 +37,13 @@ import { usePageBreakpoint } from '@/plugins/viewport/usePageBreakpoint.ts';
 import { useToast } from '@/providers/ToastProvider.tsx';
 import NumberInput from '../components/NumberField.tsx';
 import PluginBanner from '../components/PluginBanner.tsx';
+import {
+  CreateWorldButton,
+  DeleteWorldButton,
+  RecreateWorldButton,
+  SeedRow,
+  WorldJobBanner,
+} from '../components/WorldActions.tsx';
 import WorldControls from '../components/WorldControls.tsx';
 import { api, qk } from '../lib/api.ts';
 import { useGameLang, useLangFns } from '../lib/gameData.ts';
@@ -511,11 +518,23 @@ export default function WorldsPage() {
     );
 
   const isMainOverworld = !!current && current.g.main && current.w.environment === 'overworld';
+  const info = overview?.info;
+  const bukkit = info?.plugin_platform === 'bukkit';
+  // creating and swapping worlds while the server runs is the helper plugin's job
+  const worldsLive = !!data?.running && bukkit && !!info?.plugin?.capabilities?.includes('worlds');
+  const live = !!current && worldsLive && !current.w.main_world && !!current.w.name;
+  const deletable =
+    !!current &&
+    bukkit &&
+    !current.w.main_world &&
+    !(current.g.main && ['nether', 'end'].includes(current.w.environment)) &&
+    (!data?.running || live);
 
   return (
     <ServerContentContainer title={t('worlds.title', {})} subtitle={t('worlds.subtitle', {})}>
       <Stack>
         <PluginBanner compact />
+        <WorldJobBanner />
         {overview?.info.is_proxy ? (
           <EmptyState icon={faEarthEurope} title={t('map.proxyTitle', {})} description={t('worlds.proxy', {})} />
         ) : isLoading ? (
@@ -525,7 +544,15 @@ export default function WorldsPage() {
         ) : (
           <div className='mcm-worlds-layout'>
             {wide ? (
-              <WorldList groups={data.groups} selected={current.w.id} onSelect={(id) => set('world', id)} sync={sync} />
+              <Stack gap='xs'>
+                <WorldList
+                  groups={data.groups}
+                  selected={current.w.id}
+                  onSelect={(id) => set('world', id)}
+                  sync={sync}
+                />
+                {worldsLive && <CreateWorldButton />}
+              </Stack>
             ) : (
               <Select
                 value={current.w.id}
@@ -553,6 +580,21 @@ export default function WorldsPage() {
                     onChange={(e) => sync.set(current.g.id, e.currentTarget.checked)}
                   />
                 )}
+              </Group>
+              <Group justify='space-between' wrap='wrap'>
+                <Group gap='md'>
+                  <SeedRow world={current.w} running={data.running} />
+                  {current.w.players !== null && (
+                    <Text size='sm' c='dimmed'>
+                      {t('worlds.players', { count: String(current.w.players) })}
+                    </Text>
+                  )}
+                </Group>
+                <Group gap='xs'>
+                  {!wide && worldsLive && <CreateWorldButton />}
+                  <RecreateWorldButton key={current.w.id} world={current.w} running={data.running} live={live} />
+                  {deletable && <DeleteWorldButton world={current.w} onDeleted={() => set('world', '')} />}
+                </Group>
               </Group>
               <Tabs value={tab} onChange={(v) => set('tab', v ?? 'rules')} keepMounted={false}>
                 <Tabs.List>

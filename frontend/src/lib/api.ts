@@ -35,6 +35,8 @@ import type {
   TexturePackList,
   TexturePackPreferences,
   WorldAction,
+  WorldGeneration,
+  WorldJob,
   WorldRules,
   WorldState,
   Worlds,
@@ -162,6 +164,19 @@ export const api = {
         { params: { world } },
       )
     ).data,
+  createWorld: async (
+    server: string,
+    body: { name: string; environment: string; generation: WorldGeneration; seed: string | null },
+  ) => (await axiosInstance.post<{ dimension: string; seed: number }>(`${base(server)}/worlds/create`, body)).data,
+  deleteWorld: async (server: string, world: string) => axiosInstance.post(`${base(server)}/worlds/delete`, { world }),
+  recreateWorld: async (
+    server: string,
+    body: { world: string; generation: WorldGeneration; seed: string; keep_players: boolean },
+  ) => (await axiosInstance.post<{ mode: 'live' | 'restart' }>(`${base(server)}/worlds/recreate`, body)).data,
+  setWorldSeed: async (server: string, world: string, seed: string) =>
+    (await axiosInstance.put<{ seed: string }>(`${base(server)}/worlds/seed`, { world, seed })).data,
+  worldJob: async (server: string) =>
+    (await axiosInstance.get<{ job: WorldJob | null }>(`${base(server)}/worlds/job`)).data.job,
   datapacks: async (server: string) => (await axiosInstance.get<Datapacks>(`${base(server)}/worlds/datapacks`)).data,
   datapackAction: async (server: string, id: string, action: 'enable' | 'disable' | 'remove') =>
     axiosInstance.post(`${base(server)}/worlds/datapacks`, { id, action }),

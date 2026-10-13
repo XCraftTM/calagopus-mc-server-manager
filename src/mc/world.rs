@@ -107,6 +107,12 @@ async fn has_region(fs: &dyn ServerFs, path: &str) -> bool {
     fs::exists_dir(fs, &fs::join(&[path, "region"])).await
 }
 
+/// A dimension folder, also a fresh one: worlds only write `region/` when chunks are first saved,
+/// but `data/` (game rules, world generation settings) exists from the start.
+async fn is_dimension(fs: &dyn ServerFs, path: &str) -> bool {
+    has_region(fs, path).await || fs::exists_dir(fs, &fs::join(&[path, "data"])).await
+}
+
 pub async fn detect(fs: &dyn ServerFs) -> anyhow::Result<WorldLayout> {
     let props = read_properties(fs).await;
     let level = props
@@ -142,7 +148,7 @@ pub async fn detect(fs: &dyn ServerFs) -> anyhow::Result<WorldLayout> {
 
     // vanilla dimensions, legacy style
     if !modern {
-        if has_region(fs, &level).await {
+        if has_region(fs, &level).await || level_entries.iter().any(|e| !e.directory && e.name == "level.dat") {
             push("minecraft:overworld".into(), level.clone(), &level);
         }
         for (id, sub, bukkit) in [
@@ -167,7 +173,7 @@ pub async fn detect(fs: &dyn ServerFs) -> anyhow::Result<WorldLayout> {
             // dimension ids may contain slashes; walk up to three levels deep
             let mut stack = vec![(ns_path.clone(), String::new(), 0)];
             while let Some((dir, rel, depth)) = stack.pop() {
-                if depth > 0 && has_region(fs, &dir).await {
+                if depth > 0 && is_dimension(fs, &dir).await {
                     push(format!("{}:{rel}", ns.name), dir.clone(), &level);
                     continue;
                 }

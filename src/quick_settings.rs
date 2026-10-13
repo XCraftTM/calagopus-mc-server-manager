@@ -289,7 +289,7 @@ fn escape_property(v: &str) -> String {
 }
 
 /// Replaces `key=value` lines in place (appending missing keys), keeping everything else.
-fn set_properties(text: &str, changes: &IndexMap<String, String>) -> String {
+pub(crate) fn set_properties(text: &str, changes: &IndexMap<String, String>) -> String {
     let mut seen = std::collections::HashSet::new();
     let mut out: Vec<String> = text
         .lines()

@@ -783,6 +783,30 @@ export interface WorldEntry {
   id: string;
   environment: 'overworld' | 'nether' | 'end' | 'custom';
   folder: string;
+  world_folder: string;
+  /** the main world's overworld (recreating it restarts the server) */
+  main_world: boolean;
+  /** a string: seeds use all 64 bits */
+  seed: string | null;
+  players: number | null;
+  /** Bukkit world name (live) */
+  name: string | null;
+  /** made in the panel */
+  managed: boolean;
+}
+
+export interface WorldGeneration {
+  kind: 'normal' | 'flat' | 'large_biomes' | 'amplified';
+  preset?: string | null;
+  structures: boolean;
+}
+
+export interface WorldJob {
+  step: 'queued' | 'kicking' | 'stopping' | 'deleting' | 'settings' | 'starting' | 'done' | 'failed';
+  world: string;
+  error: string | null;
+  started: number;
+  finished: number | null;
 }
 
 export interface WorldGroup {
