@@ -1,7 +1,7 @@
 import { faArrowUpRightFromSquare, faCheck, faDownload, faTrash } from '@fortawesome/free-solid-svg-icons';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import { Button as MantineButton, Text } from '@mantine/core';
-import { createContext, type ReactNode, useContext, useState } from 'react';
+import { createContext, type ReactNode, useContext, useRef, useState } from 'react';
 import { httpErrorToHuman } from '@/api/axios.ts';
 import Button from '@/elements/buttons/Button.tsx';
 import Badge from '@/elements/data-display/Badge.tsx';
@@ -243,6 +243,8 @@ export function InstalledButton({ installed, title }: { installed: InstalledRef;
   const { t } = useExtTranslations();
   const installer = useInstaller();
   const [armed, setArmed] = useState(false);
+  /** how the current click started, and whether "Remove" was showing then */
+  const pressed = useRef<{ type: string; armed: boolean } | null>(null);
   const label = installed.version
     ? t('content.installedVersion', { version: installed.version })
     : t('content.installedBadge', {});
@@ -262,13 +264,19 @@ export function InstalledButton({ installed, title }: { installed: InstalledRef;
       className='mcm-installed-button'
       leftSection={<FontAwesomeIcon icon={armed ? faTrash : faCheck} />}
       loading={installer.busy.has(installed.file)}
+      onPointerDown={(e: React.PointerEvent) => {
+        pressed.current = { type: e.pointerType, armed };
+      }}
       onPointerEnter={(e: React.PointerEvent) => e.pointerType === 'mouse' && setArmed(true)}
-      onPointerLeave={() => setArmed(false)}
-      onFocus={() => setArmed(true)}
+      onPointerLeave={(e: React.PointerEvent) => e.pointerType === 'mouse' && setArmed(false)}
+      // keyboard focus shows "Remove" (a tap focuses too, but must only arm it)
+      onFocus={(e: React.FocusEvent<HTMLButtonElement>) => e.currentTarget.matches(':focus-visible') && setArmed(true)}
       onBlur={() => setArmed(false)}
-      onClick={(e) => {
-        // touch: the first tap only shows "Remove"
-        if (!armed && (e.nativeEvent as PointerEvent).pointerType !== 'mouse') {
+      onClick={() => {
+        const press = pressed.current;
+        pressed.current = null;
+        // touch and pen: the first tap only shows "Remove", the next one removes
+        if (press && press.type !== 'mouse' && !press.armed) {
           setArmed(true);
           return;
         }
