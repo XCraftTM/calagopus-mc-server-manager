@@ -384,7 +384,15 @@ async fn meta_for(ctx: &Ctx, folder: &str, name: &str, directory: bool, sha256: 
     {
         return m;
     }
-    let Ok(Some(bytes)) = fs.read(&fs::join(&[folder, name]), 256 * 1024 * 1024).await else { return jar::Meta::default() };
+    // Wings won't show an archive's contents; the download endpoint serves it as it is
+    let bytes = match ctx.download(&fs::join(&[folder, name]), 256 * 1024 * 1024).await {
+        Ok(Some(b)) => b,
+        Ok(None) => return jar::Meta::default(),
+        Err(e) => {
+            tracing::debug!("reading {name} failed: {e:#}");
+            return jar::Meta::default();
+        }
+    };
     let meta = tokio::task::spawn_blocking(move || jar::read(&bytes)).await.unwrap_or_default();
     if let Some(sha) = sha256 {
         let _ = tokio::fs::create_dir_all(&cache).await;
@@ -716,10 +724,10 @@ fn split(s: &str) -> Vec<String> {
     s.split(',').map(str::trim).filter(|s| !s.is_empty() && s.len() <= 64).map(str::to_string).collect()
 }
 
-/// Installed projects of a kind by (store, project id), and their ids/names from the files.
-async fn installed_index(ctx: &Ctx, kind: Kind) -> (HashMap<(Store, String), InstalledRef>, HashSet<String>) {
+/// Installed projects of a kind by (store, project id), and by the ids/names in their files.
+async fn installed_index(ctx: &Ctx, kind: Kind) -> (HashMap<(Store, String), InstalledRef>, HashMap<String, InstalledRef>) {
     let mut by_project = HashMap::new();
-    let mut names = HashSet::new();
+    let mut names = HashMap::new();
     if let Ok(items) = installed(ctx, kind, false, false).await {
         for i in items {
             let r = InstalledRef { file: i.file.clone(), version: i.version.as_ref().map(|v| v.number.clone()).or(i.meta.version.clone()), enabled: i.enabled };
@@ -731,7 +739,7 @@ async fn installed_index(ctx: &Ctx, kind: Kind) -> (HashMap<(Store, String), Ins
                 by_project.insert((p.store, p.slug.clone()), r.clone());
             }
             for n in [&i.meta.id, &i.meta.name].into_iter().flatten() {
-                names.insert(n.to_lowercase());
+                names.insert(n.to_lowercase(), r.clone());
             }
         }
     }
@@ -751,8 +759,7 @@ pub async fn search(ctx: &Ctx, q: &SearchQuery) -> anyhow::Result<SearchPage> {
     let (limit, offset) = (q.limit.clamp(1, 50), q.offset.min(10_000));
     let (index, names) = installed_index(ctx, q.kind).await;
 
-    // hiding installed ones: ask for a few more so pages stay full
-    let ask = if q.hide_installed { (limit + index.len() as u64).min(100) } else { limit };
+    // hiding installed ones filters the requested page (asking for more would make pages overlap)
     let mut page = match q.store {
         Store::Modrinth => {
             let categories = split(&q.categories);
@@ -767,7 +774,7 @@ pub async fn search(ctx: &Ctx, q: &SearchQuery) -> anyhow::Result<SearchPage> {
                     query: &q.query,
                     sort: &q.sort,
                     offset,
-                    limit: ask,
+                    limit,
                     categories: &categories,
                     loaders: if q.show_unsupported { &empty } else { &loaders },
                     game_versions: if q.show_unsupported { &empty } else { &versions },
@@ -789,7 +796,7 @@ pub async fn search(ctx: &Ctx, q: &SearchQuery) -> anyhow::Result<SearchPage> {
                     category: &q.categories,
                     sort: &q.sort,
                     offset,
-                    limit: ask.min(25),
+                    limit: limit.min(25),
                 },
             )
             .await?
@@ -809,12 +816,12 @@ pub async fn search(ctx: &Ctx, q: &SearchQuery) -> anyhow::Result<SearchPage> {
                     category: q.categories.parse().ok(),
                     sort: &q.sort,
                     offset,
-                    limit: ask,
+                    limit,
                 },
             )
             .await?
         }
-        Store::Spigot => spigot::search(http, state, &q.query, &q.sort, offset, ask).await?,
+        Store::Spigot => spigot::search(http, state, &q.query, &q.sort, offset, limit).await?,
     };
 
     for hit in page.hits.iter_mut() {
@@ -823,8 +830,9 @@ pub async fn search(ctx: &Ctx, q: &SearchQuery) -> anyhow::Result<SearchPage> {
             .or_else(|| index.get(&(hit.store, hit.slug.clone())))
             .cloned();
         // stores without hashes (SpigotMC): fall back to the plugin's own name
-        if hit.installed.is_none() && hit.store == Store::Spigot && names.contains(&hit.title.to_lowercase()) {
-            hit.installed = Some(InstalledRef { file: String::new(), version: None, enabled: true });
+        // a file known under another store (or none, like SpigotMC): match the plugin's own name
+        if hit.installed.is_none() {
+            hit.installed = names.get(&hit.title.to_lowercase()).or_else(|| names.get(&hit.slug.to_lowercase())).cloned();
         }
         hit.compatible = match hit.store {
             Store::Modrinth => {
@@ -835,10 +843,8 @@ pub async fn search(ctx: &Ctx, q: &SearchQuery) -> anyhow::Result<SearchPage> {
         };
     }
     if q.hide_installed {
-        let before = page.hits.len();
+        // the total stays the store's: pages keep their place, some just show fewer projects
         page.hits.retain(|h| h.installed.is_none());
-        page.total = page.total.saturating_sub((before - page.hits.len()) as u64);
-        page.hits.truncate(limit as usize);
     }
     Ok(page)
 }
@@ -884,8 +890,11 @@ pub async fn project(ctx: &Ctx, store: Store, kind: Kind, id: &str) -> anyhow::R
         .cloned()
         .collect();
     let recommended = pick_install(&compatible, &kt).map(|v| v.id);
-    let (index, _) = installed_index(ctx, kind).await;
+    let (index, names) = installed_index(ctx, kind).await;
     project.installed = index.get(&(store, project.id.clone())).or_else(|| index.get(&(store, project.slug.clone()))).cloned();
+    if project.installed.is_none() {
+        project.installed = names.get(&project.title.to_lowercase()).or_else(|| names.get(&project.slug.to_lowercase())).cloned();
+    }
     project.compatible = !compatible.is_empty();
     let ids: HashSet<String> = compatible.iter().map(|v| v.id.clone()).collect();
     let mut versions: Vec<VersionView> = all.into_iter().map(|v| VersionView { compatible: ids.contains(&v.id), version: v }).collect();

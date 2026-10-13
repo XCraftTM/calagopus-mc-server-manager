@@ -31,6 +31,18 @@ pub async fn get_json<T: DeserializeOwned>(client: &reqwest::Client, url: &str, 
     Ok(resp.json().await?)
 }
 
+/// [`get_json`] plus one response header (e.g. a total count).
+pub async fn get_json_with_header<T: DeserializeOwned>(
+    client: &reqwest::Client,
+    url: &str,
+    header: &str,
+) -> anyhow::Result<(T, Option<String>)> {
+    let req = client.get(url).header("User-Agent", USER_AGENT).header("Accept", "application/json").timeout(std::time::Duration::from_secs(15));
+    let resp = check(req.send().await?, url).await?;
+    let value = resp.headers().get(header).and_then(|v| v.to_str().ok()).map(str::to_string);
+    Ok((resp.json().await?, value))
+}
+
 pub async fn post_json<T: DeserializeOwned>(
     client: &reqwest::Client,
     url: &str,

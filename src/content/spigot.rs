@@ -45,6 +45,7 @@ const FIELDS: &str = "id,name,tag,icon,downloads,likes,updateDate,testedVersions
 
 pub async fn search(client: &reqwest::Client, state: &shared::State, query: &str, sort: &str, offset: u64, limit: u64) -> anyhow::Result<SearchPage> {
     let size = limit.clamp(1, 50);
+    // Spiget pages by number: offsets are always multiples of the page size here
     let page = offset / size + 1;
     let sort = match sort {
         "updated" => "-updateDate",
@@ -60,19 +61,21 @@ pub async fn search(client: &reqwest::Client, state: &shared::State, query: &str
             urlencoding::encode(query.trim())
         )
     };
-    let key = format!("dev.xcrafttm.mcmanager::spigot::search::{url}");
+    let key = format!("dev.xcrafttm.mcmanager::spigot::search2::{url}");
     let raw: Raw = cached(state, &key, 300, false, || async {
-        match http::get_json::<serde_json::Value>(client, &url, &[]).await {
-            Ok(v) => Ok(Raw(v)),
+        match http::get_json_with_header::<serde_json::Value>(client, &url, "x-total").await {
+            Ok((v, total)) => Ok(Raw(serde_json::json!({ "hits": v, "total": total.and_then(|t| t.parse::<u64>().ok()) }))),
             // Spiget answers a search without results with 404
-            Err(e) if e.to_string().contains("404") => Ok(Raw(serde_json::json!([]))),
+            Err(e) if e.to_string().contains("404") => Ok(Raw(serde_json::json!({ "hits": [], "total": 0 }))),
             Err(e) => Err(e),
         }
     })
     .await?;
-    let hits: Vec<Hit> = raw.0.as_array().map(|a| a.iter().filter_map(hit).collect()).unwrap_or_default();
-    // Spiget doesn't report totals: assume more while pages are full
-    let total = offset + hits.len() as u64 + if hits.len() as u64 == size { size } else { 0 };
+    let hits: Vec<Hit> = raw.0["hits"].as_array().map(|a| a.iter().filter_map(hit).collect()).unwrap_or_default();
+    // X-Total from Spiget; without it, assume more while pages are full
+    let total = raw.0["total"]
+        .as_u64()
+        .unwrap_or(offset + hits.len() as u64 + if hits.len() as u64 == size { size } else { 0 });
     Ok(SearchPage { hits, total })
 }
 

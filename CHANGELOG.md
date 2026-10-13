@@ -5,6 +5,16 @@ All notable changes to this project are documented here. The format follows
 
 ## [0.3.0] - 2026-10-13
 
+### Fixed (after the first 0.3.0 build)
+
+- SpigotMC search showed only two or three pages: Spiget's real total (`X-Total`) is used now.
+- "Hide installed" made pages overlap (duplicates, broken paging) on every store; it now hides installed projects
+  from the requested page.
+- Plugin and mod files' own metadata (name, version, platform) was never read on real nodes, because Wings refuses
+  to show the contents of archives; jars and zips are read through a signed Wings download now. With it, projects
+  are marked as installed in every store by their plugin name too (SpigotMC, or a file identified on another
+  store), with their file and version.
+
 ### Added
 
 - **Content** in the server's Minecraft section: plugins, mods and datapacks (whatever the server runs).
