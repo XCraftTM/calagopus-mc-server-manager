@@ -3,6 +3,45 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.5.0] - 2026-10-13
+
+### Added
+
+- **Worlds** page (World Manager): every world, grouped like the game keeps them (a main world with its nether
+  and end; extra Bukkit worlds as their own groups), for the old and the 26.1+ world layout.
+  - All game rules, categorized like the game, searchable, with a description each, defaults and a reset per
+    rule. Live values through the helper plugin; changes apply in game at once or go into the right file per
+    version and world (`level.dat`, `game_rules.dat`, Paper's per-dimension saved data).
+  - Sync mode: changes to one world of a group go to all of its worlds.
+  - The main world's time, weather, spawn, border and datapacks (turn on/off, remove).
+- Private messages: the chat has a tab for the open player and keeps every conversation you wrote in. Players
+  answer with `/panelreply` (or the [Reply] button) through the helper plugin or mod.
+- Players page on wide screens: the player list and the chat docked on the left, the player on the right (or
+  nothing yet). Phones get the chat as a bottom sheet behind a button. The docked list has the right-click / ⋮
+  menu too.
+- World Map is its own entry in the sidebar.
+- Inventory: Give item and Clear left of the open inventory, for the inventory, the ender chest or the open
+  shulker box; six template slots per panel user (stored in the panel, on every server); copy and paste of items
+  as SNBT (right-click, or Ctrl+C / Ctrl+V on a slot); an item picker with every item as an icon, the game's
+  tooltip and search.
+- LuckPerms: the rank (the prefix of a player's highest group, with its colours) next to their name. Can be
+  turned off in the extension settings.
+- General statistics have icons.
+
+### Changed
+
+- Quick Settings keeps the server properties, now with descriptions instead of their keys, and the server icon;
+  world settings and game rules moved to Worlds.
+- Textures load in batches, so big item grids stay below the panel's rate limit.
+
+### Fixed
+
+- An open shulker box tab closes as soon as the box is moved, removed, placed or replaced.
+- After "Update plugin" the banner says to restart the server instead of offering the update again.
+- Blocks without an item of their own (carrots, potatoes, beetroots, wall signs, …) showed a missing texture in
+  the statistics.
+- Bed icons faced the wrong way.
+
 ## [0.4.0] - 2026-10-13
 
 ### Added

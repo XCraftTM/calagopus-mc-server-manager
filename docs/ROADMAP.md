@@ -64,3 +64,5 @@ The sidebar section **Minecraft** is built to grow. Done so far: **Players** (li
 - [ ] BungeeCord/Waterfall support
 - [x] Helper mod for Fabric, Quilt, Forge and NeoForge (26.1 – 26.3) with the same protocol
 - [ ] Helper mod: join history, freeze, mute, TPS/MSPT and memory like the plugin
+- [x] World Manager: grouped worlds, every game rule with descriptions, sync mode, datapacks
+- [x] Private messages with players, LuckPerms ranks, item templates and SNBT copy/paste

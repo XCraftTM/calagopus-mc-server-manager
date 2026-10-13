@@ -1,7 +1,8 @@
 # Minecraft Server Manager for Calagopus
 
 A [Calagopus Panel](https://github.com/calagopus/panel) extension that adds a **Minecraft** section to every
-Minecraft: Java Edition server: an overview, a full **player manager** and a **world map**. It works with the saved
+Minecraft: Java Edition server: a full **player manager**, a **world map**, a **world manager** with every game
+rule, **content** (plugins, mods, datapacks) and quick settings. It works with the saved
 data on any server (Vanilla, Paper, Spigot, Fabric, Forge, …) and gets live data and in-game editing from an
 optional helper plugin for Spigot, Paper (and forks, including Folia) and Velocity, or the helper mod for Fabric,
 Quilt, Forge and NeoForge.
@@ -18,13 +19,16 @@ Quilt, Forge and NeoForge.
 
 **Players**
 - Everyone who ever joined (player files, user cache, ops, whitelist, bans), with online state, game mode,
-  health, hunger, ping, dimension; filters, search and sorting
+  health, hunger, ping, dimension and LuckPerms rank; filters, search and sorting
+- On wide screens the list and the chat stay docked on the left while you work on a player; right-click a player
+  for quick actions
 - **Player page** with tabs:
   - **Overview**: a 3D skin you can rotate, the game's HUD bars (hearts, hunger, armor, XP) that you can drag to
     change, precise inputs, game mode switcher, flight/invulnerability/speeds, effects, attributes
   - **Inventory**: inventory, armor, off hand and ender chest laid out like the game; shulker boxes and bundles open
-    in their own closeable tabs; drag & drop between all of them; right-click to edit, duplicate or remove
-  - **Item builder**: item picker with icons, count, styled name and lore, enchantments, durability, unbreakable,
+    in their own closeable tabs; drag & drop between all of them; right-click to edit, duplicate, remove, copy and
+    paste (as SNBT); six personal template slots to keep items and copy them into any inventory
+  - **Item builder**: item picker with every item as an icon (and the game's tooltip), count, styled name and lore, enchantments, durability, unbreakable,
     glint, dye, potions and custom effects, armor trims, raw data components and full SNBT, with a live preview
   - Items, tooltips and text are drawn **with the game's own assets and font**, including enchantment glint, dye and
     potion tints, trims, block models, shulker boxes, chests and heads. The server's resource pack (from
@@ -52,11 +56,18 @@ Quilt, Forge and NeoForge.
   enable/disable, remove, update all
 - Override the detected software and Minecraft version when detection is wrong
 
+**Worlds**
+- Every world, grouped like the game keeps them (main world, nether, end; extra Bukkit worlds), for both world
+  layouts
+- Every game rule with its description, categorized and searchable, per world (Bukkit keeps them per world), with
+  a sync mode that changes all worlds of a group at once; applied live or written to the right file for the version
+- Time, weather, world spawn and world border of the main world, and its datapacks
+
 **Chat and Quick Settings**
-- Chat tab on the Players page: the players' chat (nothing else from the console) and a box to talk as yourself
-- Quick Settings: MOTD (with preview), difficulty, default game mode, whitelist, view distance, … and common game
-  rules, for every world format; applied live where possible, otherwise with a restart button
-- Time, weather, world spawn, world border and the server icon
+- The players' chat (nothing else from the console), a box to talk as yourself, and private conversations with
+  single players (they answer with `/panelreply`)
+- Quick Settings: MOTD (with preview), difficulty, default game mode, whitelist, view distance, … each with a
+  description; applied live where possible, otherwise with a restart button; the server icon
 
 **Texture packs**
 - Every user can upload their own resource packs (Faithful 32x/64x, …) in their **account settings**;
