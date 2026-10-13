@@ -63,11 +63,11 @@ function compose(a: number[], b: number[]): number[] {
 }
 
 /**
- * Beds lie two blocks long (z 0..32, head first); the game's inventory icon shows them turned
- * around, pillow towards the viewer: 180° about the vertical axis through the bed's middle.
+ * Beds lie two blocks long (z 0..32, head first); the game's inventory icon shows them lengthwise,
+ * pillow on the right: a quarter turn about the vertical axis through the bed's middle.
  */
 export function turnBed(elements: BlockElement[]): BlockElement[] {
-  const turn = [-1, 0, 0, 16, 0, 1, 0, 0, 0, 0, -1, 32];
+  const turn = [0, 0, -1, 24, 0, 1, 0, 0, 1, 0, 0, 8];
   return elements.map((el) => ({ ...el, matrix: el.matrix ? compose(turn, el.matrix) : turn }));
 }
 

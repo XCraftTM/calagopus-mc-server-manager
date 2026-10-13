@@ -176,7 +176,7 @@ const DRAGON_GUI = { rotation: [30, 225, 0], translation: [-2, 0, 0], scale: [0.
 const SHIELD_GUI = { rotation: [15, -25, -5], translation: [2, 3, 0], scale: [0.65, 0.65, 0.65] };
 const CHEST_GUI = { rotation: [30, 45, 0], translation: [0, 0, 0], scale: [0.625, 0.625, 0.625] };
 const POT_GUI = { rotation: [30, 45, 0], translation: [0, 0, 0], scale: [0.6, 0.6, 0.6] };
-const BED_GUI = { rotation: [30, 340, 0], translation: [2, 3, 0], scale: [0.5325, 0.5325, 0.5325] };
+const BED_GUI = { rotation: [30, 340, 0], translation: [2, 3, 0], scale: [0.47, 0.47, 0.47] };
 
 function specialElements(
   model: ResolvedModel,
@@ -399,9 +399,10 @@ async function render(server: string, item: IconInput, slot: number): Promise<st
   if (model.kind === 'block') {
     const textures = await texturesFor(server, model.elements);
     // 26.3+ beds are block models (head + foot), shown turned like the game's icon
-    const elements = item.id.endsWith('_bed') ? turnBed(model.elements) : model.elements;
+    const bed = item.id.endsWith('_bed');
+    const elements = bed ? turnBed(model.elements) : model.elements;
     return renderBlock(
-      { elements, gui: model.gui ?? BLOCK_GUI, textures, tint: tintFor(model, item) },
+      { elements, gui: bed ? BED_GUI : (model.gui ?? BLOCK_GUI), textures, tint: tintFor(model, item) },
       size,
       ICON_UNITS,
     ).toDataURL();
