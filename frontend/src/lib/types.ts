@@ -376,7 +376,7 @@ export interface ServerInfo {
   version_overridden: boolean;
   data_version: number | null;
   is_proxy: boolean;
-  plugin_platform: 'bukkit' | 'velocity' | 'none';
+  plugin_platform: 'bukkit' | 'velocity' | 'fabric' | 'forge' | 'neoforge' | 'none';
   layout: WorldLayout | null;
   plugin_installed: boolean;
   plugin: Hello | null;
@@ -387,7 +387,9 @@ export interface ServerInfo {
 export interface Overview {
   info: ServerInfo;
   plugin_bundled_version: string;
-  plugin_bundled_sha256: string;
+  /** null when there is no helper build for this server (a modded server on a Minecraft version without one) */
+  plugin_bundled_sha256: string | null;
+  plugin_available: boolean;
 }
 
 export interface Stats {

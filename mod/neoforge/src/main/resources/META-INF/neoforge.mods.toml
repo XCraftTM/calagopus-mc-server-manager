@@ -1,0 +1,18 @@
+modLoader = "javafml"
+loaderVersion = "[1,)"
+license = "All-Rights-Reserved"
+
+[[mods]]
+modId = "calagopus_mcmanager"
+version = "${version}"
+displayName = "Calagopus Minecraft Server Manager"
+authors = "XCraftTM"
+description = "Live data and remote management for the Calagopus Minecraft Server Manager extension."
+# server-side only: clients without it can join
+displayTest = "IGNORE_ALL_VERSION"
+
+[[dependencies.calagopus_mcmanager]]
+modId = "minecraft"
+type = "required"
+versionRange = "[${line},${line}.99)"
+side = "SERVER"

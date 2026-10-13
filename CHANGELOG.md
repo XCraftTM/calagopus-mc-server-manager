@@ -24,6 +24,10 @@ All notable changes to this project are documented here. The format follows
   - Enchantments of datapacks, plugins and mods: from the server's registry through the helper plugin, otherwise from
     the definitions in the world's datapacks and the mods. Tooltips use their names; the item builder lists them.
   - Items with an `item_model` component (custom items of plugins and resource packs) show that model.
+- **Helper mod** for Fabric, Quilt, Forge and NeoForge on Minecraft 26.1, 26.2 and 26.3 (server-side only, no
+  other mods needed). One click installs the jar for the server's loader and Minecraft version. It brings live
+  players, editing of online players (health, hunger, game mode, inventories), chat in both directions, titles and
+  the enchantment registry.
 
 ### Changed
 
@@ -34,6 +38,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- Quilt servers were detected as Vanilla (the Quilt launcher wraps the vanilla jar that mcjars knows).
+- Modded items whose model is the mod's own model type showed no icon; they fall back to their base model or its
+  particle texture.
 - Players who were only whitelisted showed a "last played" time (the user cache lists them too), and the time
   estimated from the user cache could lie an hour in the future around daylight saving changes.
 

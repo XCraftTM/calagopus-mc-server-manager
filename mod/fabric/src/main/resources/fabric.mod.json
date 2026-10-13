@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "id": "calagopus_mcmanager",
+  "version": "${version}",
+  "name": "Calagopus Minecraft Server Manager",
+  "description": "Live data and remote management for the Calagopus Minecraft Server Manager extension.",
+  "authors": ["XCraftTM"],
+  "license": "All-Rights-Reserved",
+  "environment": "server",
+  "entrypoints": { "server": ["dev.xcrafttm.mcmanager.fabric.FabricEntry"] },
+  "mixins": ["calagopus_mcmanager.mixins.json"],
+  "depends": { "fabricloader": ">=0.16", "minecraft": "~${minecraft}", "java": ">=25" }
+}

@@ -1,0 +1,13 @@
+{
+  "required": true,
+  "package": "dev.xcrafttm.mcmanager.fabric.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "server": [
+    "DedicatedServerMixin",
+    "MinecraftServerMixin",
+    "PlayerListMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

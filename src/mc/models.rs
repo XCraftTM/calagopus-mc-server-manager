@@ -170,7 +170,13 @@ fn pick(v: &Value, ctx: &Context, depth: usize) -> Option<Picked> {
             }
         }
         "bundle/selected_item" | "empty" => None,
-        _ => v.get("model").and_then(|m| if m.is_object() { pick(m, ctx, depth + 1) } else { None }),
+        // modded model types (`<modid>:…`): their nested or plain base model
+        _ => match v.get("model").or_else(|| v.get("base")) {
+            Some(m) if m.is_object() => pick(m, ctx, depth + 1),
+            // their tint sources mean something only to the mod
+            Some(Value::String(model)) => Some(Picked { model: Some(model.clone()), ..Default::default() }),
+            _ => None,
+        },
     }
 }
 
@@ -200,7 +206,13 @@ fn resolve_model(assets: &AssetStack, model: &str) -> ResolvedModel {
         .any(|(name, _)| name == "minecraft:builtin/generated" || name == "minecraft:item/generated");
     let builtin_entity = chain.iter().any(|(name, _)| name == "minecraft:builtin/entity");
     let gui = chain.iter().find_map(|(_, j)| j.pointer("/display/gui").cloned());
-    let particle = textures.get("particle").map(|t| texture_path(t));
+    // loader-specific models (`fabric:type`, `loader`) can keep the particle outside `textures`
+    let particle = textures
+        .get("particle")
+        .cloned()
+        .or_else(|| chain.iter().find_map(|(_, j)| j.get("particle").and_then(Value::as_str).map(str::to_string)))
+        .filter(|t| !t.starts_with('#'))
+        .map(|t| texture_path(&t));
 
     if generated {
         let mut layers = Vec::new();

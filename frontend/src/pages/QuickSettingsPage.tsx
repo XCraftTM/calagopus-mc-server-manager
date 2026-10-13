@@ -559,7 +559,14 @@ export default function QuickSettingsPage() {
               </Stack>
             </TitleCard>
 
-            <TitleCard title={t('overview.plugin', {})} icon={<FontAwesomeIcon icon={faPlug} />}>
+            <TitleCard
+              title={
+                ['fabric', 'forge', 'neoforge'].includes(info.plugin_platform)
+                  ? t('overview.pluginMod', {})
+                  : t('overview.plugin', {})
+              }
+              icon={<FontAwesomeIcon icon={faPlug} />}
+            >
               <Stack gap='xs'>
                 <Row label={t('overview.pluginStatus', {})}>
                   {info.plugin ? (

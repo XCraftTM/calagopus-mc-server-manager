@@ -133,7 +133,11 @@ impl Ctx {
         let properties = world::read_properties(fs).await;
         let has = |name: &str, dir: bool| root.iter().any(|e| e.directory == dir && e.name == name);
         let mut software = mcjars.as_ref().map(|b| b.software.clone());
-        if software.is_none() {
+        // Fabric/Quilt launchers wrap the vanilla jar, which is what mcjars knows
+        let loader_files = has(".fabric", true)
+            || has(".quilt", true)
+            || root.iter().any(|e| !e.directory && (e.name.starts_with("fabric-server-launch") || e.name.starts_with("quilt-server-launch")));
+        if software.is_none() || software.as_deref() == Some("VANILLA") && loader_files {
             // educated guesses from the files a server leaves behind
             software = if has("velocity.toml", false) {
                 Some("VELOCITY".into())
@@ -147,9 +151,9 @@ impl Ctx {
                 Some("SPIGOT".into())
             } else if has("bukkit.yml", false) {
                 Some("PAPER".into())
-            } else if has("quilt-server-launcher.jar", false) || has(".quilt", true) {
+            } else if has(".quilt", true) || root.iter().any(|e| !e.directory && e.name.starts_with("quilt-server-launch")) {
                 Some("QUILT".into())
-            } else if has(".fabric", true) || has("fabric-server-launcher.properties", false) || has("fabric-server-launch.jar", false) {
+            } else if has(".fabric", true) || root.iter().any(|e| !e.directory && e.name.starts_with("fabric-server-launch")) {
                 Some("FABRIC".into())
             } else if fs.list("libraries/net/neoforged/neoforge").await.ok().flatten().is_some_and(|e| !e.is_empty()) {
                 Some("NEOFORGE".into())
@@ -158,7 +162,7 @@ impl Ctx {
             } else if has("server.properties", false) {
                 Some("VANILLA".into())
             } else {
-                None
+                software
             };
         }
         let (mut plugin_platform, is_proxy) = software.as_deref().map(detect::platform_for).unwrap_or((PluginPlatform::None, false));
@@ -169,22 +173,25 @@ impl Ctx {
             None => detect::LevelInfo { version: None, data_version: None },
         };
 
-        let plugin_installed = fs
-            .list("plugins")
-            .await
-            .ok()
-            .flatten()
-            .is_some_and(|p| p.iter().any(|e| e.name.starts_with("CalagopusMcManager") && e.name.ends_with(".jar")));
+        let helper = |entries: Option<Vec<crate::mc::fs::Entry>>| {
+            entries.is_some_and(|p| p.iter().any(|e| e.name.starts_with("CalagopusMcManager") && e.name.ends_with(".jar")))
+        };
+        let plugin_installed = if plugin_platform.is_mod() {
+            helper(fs.list("mods").await.ok().flatten())
+        } else {
+            helper(fs.list("plugins").await.ok().flatten())
+        };
 
         let (plugin, plugin_error) = match self.hello().await {
             Ok(h) => (Some(h), None),
             Err(e) => (None, Some(e.to_string())),
         };
         if let Some(h) = &plugin {
-            plugin_platform = match h.platform.as_str() {
-                "velocity" => PluginPlatform::Velocity,
-                _ => PluginPlatform::Bukkit,
-            };
+            plugin_platform = PluginPlatform::from_hello(&h.platform);
+            // the helper mod knows its loader better than the jar it was launched through
+            if plugin_platform.is_mod() && matches!(software.as_deref(), None | Some("VANILLA")) {
+                software = Some(h.platform.to_uppercase());
+            }
         }
 
         let minecraft_version = plugin

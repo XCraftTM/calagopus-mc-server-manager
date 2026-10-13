@@ -31,6 +31,10 @@ function dismissed(): string[] {
 
 const dismissKey = (server: string, variant: string) => `${server.slice(0, 8)}:${variant}`;
 
+/** Fabric, Quilt, Forge and NeoForge get the helper as a mod. */
+const isModPlatform = (platform: Overview['info']['plugin_platform']) =>
+  platform === 'fabric' || platform === 'forge' || platform === 'neoforge';
+
 /** A different plugin version, or the same version number from a different build. */
 function isOutdated(data: Overview) {
   const p = data.info.plugin;
@@ -49,7 +53,7 @@ function usePluginWatch(server: string, data: Overview | undefined) {
   const client = useQueryClient();
   const info = data?.info;
   const outdated = !!data && isOutdated(data);
-  const waiting = !!info && info.plugin_platform !== 'none' && (!info.plugin || outdated);
+  const waiting = !!info && info.plugin_platform !== 'none' && data.plugin_available && (!info.plugin || outdated);
   const { data: status } = useQuery({
     queryKey: qk(server, 'plugin-status'),
     queryFn: () => api.pluginStatus(server),
@@ -110,25 +114,33 @@ export default function PluginBanner({ compact = false }: { compact?: boolean })
 
   if (!data) return null;
   const info = data.info;
+  const mod = isModPlatform(info.plugin_platform);
   if (info.plugin) {
     const outdated = isOutdated(data);
     const variant = `update-${data.plugin_bundled_version}-${(data.plugin_bundled_sha256 ?? '').slice(0, 12)}`;
-    if (outdated && can.plugin && info.plugin_platform !== 'none' && !closed(variant)) {
+    if (outdated && can.plugin && data.plugin_available && info.plugin_platform !== 'none' && !closed(variant)) {
       return (
         <PluginBar
           color='blue'
-          title={t('plugin.updateTitle', {})}
+          title={mod ? t('plugin.mod.updateTitle', {}) : t('plugin.updateTitle', {})}
           text={t('plugin.updateShort', {
             installed: info.plugin.plugin_version,
             bundled: data.plugin_bundled_version,
           })}
-          details={t('plugin.updateText', {
-            installed: info.plugin.plugin_version,
-            bundled: data.plugin_bundled_version,
-          })}
+          details={
+            mod
+              ? t('plugin.mod.updateText', {
+                  installed: info.plugin.plugin_version,
+                  bundled: data.plugin_bundled_version,
+                })
+              : t('plugin.updateText', {
+                  installed: info.plugin.plugin_version,
+                  bundled: data.plugin_bundled_version,
+                })
+          }
           action={
             <Button size='compact-sm' loading={installing} onClick={() => install()}>
-              {t('plugin.update', {})}
+              {mod ? t('plugin.mod.update', {}) : t('plugin.update', {})}
             </Button>
           }
           onClose={() => dismiss(variant)}
@@ -142,7 +154,7 @@ export default function PluginBanner({ compact = false }: { compact?: boolean })
     setInstalling(true);
     try {
       await api.installPlugin(server);
-      addToast(t('plugin.installed', {}), 'success');
+      addToast(mod ? t('plugin.mod.installed', {}) : t('plugin.installed', {}), 'success');
       client.invalidateQueries({ queryKey: qk(server, 'overview') });
     } catch (e) {
       addToast(httpErrorToHuman(e), 'error');
@@ -153,24 +165,51 @@ export default function PluginBanner({ compact = false }: { compact?: boolean })
 
   const supported = info.plugin_platform !== 'none';
   if (compact && !supported) return null;
+  // a modded server on a Minecraft version the helper mod is not built for
+  if (supported && !data.plugin_available) {
+    if (compact || closed('no-build')) return null;
+    const args = { software: info.software ?? '?', version: info.minecraft_version ?? '?' };
+    return (
+      <PluginBar
+        color='gray'
+        title={t('plugin.mod.noBuildTitle', {})}
+        text={t('plugin.mod.noBuildShort', args)}
+        details={t('plugin.mod.noBuildText', args)}
+        action={null}
+        onClose={() => dismiss('no-build')}
+      />
+    );
+  }
   const variant = !supported ? 'unsupported' : info.plugin_installed ? 'not-running' : 'install';
   if (closed(variant)) return null;
+  const notRunningShort = mod ? t('plugin.mod.installedNotRunningShort', {}) : t('plugin.installedNotRunningShort', {});
+  const notRunning = mod ? t('plugin.mod.installedNotRunning', {}) : t('plugin.installedNotRunning', {});
   return (
     <PluginBar
       color={supported ? 'yellow' : 'gray'}
-      title={supported ? t('plugin.bannerTitle', {}) : t('plugin.unsupportedTitle', {})}
+      title={
+        supported
+          ? mod
+            ? t('plugin.mod.bannerTitle', {})
+            : t('plugin.bannerTitle', {})
+          : t('plugin.unsupportedTitle', {})
+      }
       text={
         supported
           ? info.plugin_installed
-            ? t('plugin.installedNotRunningShort', {})
-            : t('plugin.bannerShort', {})
+            ? notRunningShort
+            : mod
+              ? t('plugin.mod.bannerShort', {})
+              : t('plugin.bannerShort', {})
           : t('plugin.unsupportedShort', { software: info.software ?? '?' })
       }
       details={
         supported
           ? info.plugin_installed
-            ? t('plugin.installedNotRunning', {})
-            : t('plugin.bannerText', {})
+            ? notRunning
+            : mod
+              ? t('plugin.mod.bannerText', {})
+              : t('plugin.bannerText', {})
           : t('plugin.unsupportedText', { software: info.software ?? '?' })
       }
       action={
@@ -181,7 +220,7 @@ export default function PluginBanner({ compact = false }: { compact?: boolean })
             loading={installing}
             onClick={() => install()}
           >
-            {t('plugin.install', {})}
+            {mod ? t('plugin.mod.install', {}) : t('plugin.install', {})}
           </Button>
         ) : null
       }

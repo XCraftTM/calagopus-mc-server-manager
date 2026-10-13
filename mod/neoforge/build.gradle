@@ -1,0 +1,42 @@
+plugins {
+    id 'java-library'
+    id 'net.neoforged.moddev' version "${moddev_version}"
+}
+
+// keep in sync with the extension's Cargo.toml version
+version = (file('../../Cargo.toml').text =~ /(?m)^version\s*=\s*"([^"]+)"/)[0][1]
+group = 'dev.xcrafttm.mcmanager'
+
+// the NeoForge build each Minecraft version is compiled against
+def NEOFORGE = ['26.1.2': '26.1.2.116', '26.2': '26.2.0.90', '26.3': '26.3.0.76']
+def mc = project.minecraft_version
+def line = mc.split('\\.').take(2).join('.')
+
+java {
+    toolchain { languageVersion = JavaLanguageVersion.of(25) }
+}
+
+neoForge {
+    version = NEOFORGE[mc]
+}
+
+sourceSets.main.java {
+    srcDir '../common/src/main/java'
+    srcDir '../../plugin/src/main/java'
+    include 'dev/xcrafttm/mcmanager/common/**'
+    include 'dev/xcrafttm/mcmanager/mod/**'
+    include 'dev/xcrafttm/mcmanager/neoforge/**'
+}
+
+processResources {
+    def v = project.version
+    inputs.property 'version', v
+    inputs.property 'line', line
+    filesMatching('META-INF/neoforge.mods.toml') { expand 'version': v, 'line': line }
+}
+
+tasks.withType(JavaCompile).configureEach { it.options.release = 25; it.options.encoding = 'UTF-8' }
+
+jar {
+    archiveFileName = "CalagopusMcManager-neoforge-${mc}.jar"
+}

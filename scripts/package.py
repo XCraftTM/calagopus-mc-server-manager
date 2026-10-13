@@ -40,6 +40,9 @@ def main():
     jar = ROOT / "src" / "assets" / "CalagopusMcManager.jar"
     if jar.stat().st_size < 1024:
         raise SystemExit("src/assets/CalagopusMcManager.jar is a placeholder; run `./gradlew bundle` in plugin/ first")
+    mods = ROOT / "src" / "assets" / "mods"
+    if not list(mods.glob("*.jar")) or not (mods / "mods.rs").is_file():
+        raise SystemExit("src/assets/mods has no helper mod jars; run scripts/build-mods.sh first")
 
     out = ROOT / "dist" / f"{identifier}.c7s.zip"
     out.parent.mkdir(exist_ok=True)

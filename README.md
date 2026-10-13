@@ -3,7 +3,8 @@
 A [Calagopus Panel](https://github.com/calagopus/panel) extension that adds a **Minecraft** section to every
 Minecraft: Java Edition server: an overview, a full **player manager** and a **world map**. It works with the saved
 data on any server (Vanilla, Paper, Spigot, Fabric, Forge, …) and gets live data and in-game editing from an
-optional helper plugin for Spigot, Paper (and forks, including Folia) and Velocity.
+optional helper plugin for Spigot, Paper (and forks, including Folia) and Velocity, or the helper mod for Fabric,
+Quilt, Forge and NeoForge.
 
 ![Player overview](docs/images/player-overview.png)
 
@@ -79,6 +80,8 @@ optional helper plugin for Spigot, Paper (and forks, including Folia) and Veloci
   automatically: up to **1.21.11** (`world/playerdata`, `world_nether/DIM-1`, …) and **26.1+**
   (`world/players/data`, `world/dimensions/minecraft/…`)
 - Helper plugin: Spigot/Paper/Purpur/Folia **1.18+** (Java 17+) or Velocity **3.3+**
+- Helper mod: Fabric, Quilt, Forge or NeoForge on Minecraft **26.1, 26.2 or 26.3** (Java 25); server-side only,
+  players don't need it
 
 Tested end to end on Paper 26.1.2 (panel + plugin) and with the plugin on Paper 1.21.11; the 26.3 world layout was checked as well.
 
@@ -105,6 +108,23 @@ Velocity. It is also attached to every release if you prefer to install it by ha
 | Edits to offline players go into their player file | Edits apply instantly in game, online or offline |
 | Online players: game mode, XP, teleport, effects and items through console commands | Everything, including health, hunger, flight, speed, moving items |
 | — | Join/death/kill/advancement history, freeze, mute, TPS and memory |
+
+### The helper mod (Fabric, Quilt, Forge, NeoForge)
+
+Modded servers get **Install helper mod** in the same place. The panel picks the jar for the server's loader and
+Minecraft version and writes `mods/CalagopusMcManager-<loader>.jar`; restart the server to load it. It is
+server-side only (clients without it can join) and needs no other mods, not even Fabric API.
+
+The mod brings live player data, editing of online players (health, hunger, game mode, inventories: the panel saves
+the player, edits the data and loads it back), instant chat in both directions, titles with timing and the server's
+enchantment registry (modded enchantments in the item builder). Join history, freeze, mute and TPS stay plugin-only
+for now.
+
+Mods are compiled against one Minecraft version, so there is one jar per loader and Minecraft line (26.1, 26.2,
+26.3), all bundled with the extension. Since 26.1 the game ships without obfuscation, and the mod only touches a
+small part of it (player list, saving and loading players, commands, chat), so a new Minecraft version usually only
+needs a rebuild. Older (obfuscated) versions are not covered; those servers work with saved data and console
+commands.
 
 ## Permissions
 
@@ -173,12 +193,16 @@ Browser ──HTTP──▶ Panel + extension ──Wings API──▶ server fi
 - **Plugin** (`plugin/`, Java 17, no dependencies): unix domain socket server, request handlers per platform, history
   log in `plugins/CalagopusMcManager/history/<uuid>.jsonl`, freeze/mute state. Items travel as full NBT on Paper
   (`serializeAsBytes`), so nothing is lost.
+- **Mod** (`mod/`, Java 25): the plugin's socket server plus one shared handler (`mod/common`) on the game's own
+  classes, and a thin entry point per loader (`mod/fabric` with mixins, `mod/forge`, `mod/neoforge` with events).
 
 ## Building
 
 ```bash
 # helper plugin → src/assets/CalagopusMcManager.jar (embedded into the extension)
 cd plugin && ./gradlew bundle && cd ..
+# helper mods for every loader and Minecraft line → src/assets/mods/ (needs a Java 25 JDK)
+scripts/build-mods.sh
 # extension archive → dist/dev_xcrafttm_mcmanager.c7s.zip
 python3 scripts/package.py
 ```

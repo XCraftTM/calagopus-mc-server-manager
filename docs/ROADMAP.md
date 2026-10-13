@@ -62,4 +62,5 @@ The sidebar section **Minecraft** is built to grow. Done so far: **Players** (li
 
 - [ ] Optional push channel for instant updates (events over the socket instead of polling)
 - [ ] BungeeCord/Waterfall support
-- [ ] Fabric / NeoForge companion mod with the same protocol
+- [x] Helper mod for Fabric, Quilt, Forge and NeoForge (26.1 – 26.3) with the same protocol
+- [ ] Helper mod: join history, freeze, mute, TPS/MSPT and memory like the plugin

@@ -1,0 +1,38 @@
+plugins {
+    id 'net.fabricmc.fabric-loom' version "${loom_version}"
+}
+
+// keep in sync with the extension's Cargo.toml version
+version = (file('../../Cargo.toml').text =~ /(?m)^version\s*=\s*"([^"]+)"/)[0][1]
+group = 'dev.xcrafttm.mcmanager'
+
+java {
+    toolchain { languageVersion = JavaLanguageVersion.of(25) }
+}
+
+sourceSets.main.java {
+    srcDir '../common/src/main/java'
+    srcDir '../../plugin/src/main/java'
+    include 'dev/xcrafttm/mcmanager/common/**'
+    include 'dev/xcrafttm/mcmanager/mod/**'
+    include 'dev/xcrafttm/mcmanager/fabric/**'
+}
+
+dependencies {
+    minecraft "com.mojang:minecraft:${project.minecraft_version}"
+    implementation "net.fabricmc:fabric-loader:${project.loader_version}"
+}
+
+processResources {
+    def v = project.version
+    def mc = project.minecraft_version
+    inputs.property 'version', v
+    inputs.property 'mc', mc
+    filesMatching('fabric.mod.json') { expand 'version': v, 'minecraft': mc.split('\\.').take(2).join('.') }
+}
+
+tasks.withType(JavaCompile).configureEach { it.options.release = 25; it.options.encoding = 'UTF-8' }
+
+jar {
+    archiveFileName = "CalagopusMcManager-fabric-${project.minecraft_version}.jar"
+}

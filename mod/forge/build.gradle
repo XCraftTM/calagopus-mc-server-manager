@@ -1,0 +1,49 @@
+plugins {
+    id 'java'
+    id 'net.minecraftforge.gradle' version '[7.0.17,8)'
+}
+
+// keep in sync with the extension's Cargo.toml version
+version = (file('../../Cargo.toml').text =~ /(?m)^version\s*=\s*"([^"]+)"/)[0][1]
+group = 'dev.xcrafttm.mcmanager'
+
+// the Forge build each Minecraft version is compiled against
+def FORGE = ['26.1.2': '64.1.4', '26.2': '65.1.4', '26.3': '66.0.11']
+def mc = project.minecraft_version
+def line = mc.split('\\.').take(2).join('.')
+def forgeMajor = FORGE[mc].split('\\.')[0]
+
+java.toolchain.languageVersion = JavaLanguageVersion.of(25)
+
+repositories {
+    minecraft.mavenizer(it)
+    maven fg.forgeMaven
+    maven fg.minecraftLibsMaven
+    mavenCentral()
+}
+
+dependencies {
+    implementation minecraft.dependency("net.minecraftforge:forge:${mc}-${FORGE[mc]}")
+}
+
+sourceSets.main.java {
+    srcDir '../common/src/main/java'
+    srcDir '../../plugin/src/main/java'
+    include 'dev/xcrafttm/mcmanager/common/**'
+    include 'dev/xcrafttm/mcmanager/mod/**'
+    include 'dev/xcrafttm/mcmanager/forge/**'
+}
+
+processResources {
+    def v = project.version
+    inputs.property 'version', v
+    inputs.property 'line', line
+    inputs.property 'forge', forgeMajor
+    filesMatching('META-INF/mods.toml') { expand 'version': v, 'line': line, 'forge': forgeMajor }
+}
+
+tasks.withType(JavaCompile).configureEach { it.options.release = 25; it.options.encoding = 'UTF-8' }
+
+jar {
+    archiveFileName = "CalagopusMcManager-forge-${mc}.jar"
+}

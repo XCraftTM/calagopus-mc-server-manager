@@ -5,3 +5,5 @@ frontend/tsconfig.json
 plugin/build/
 plugin/.gradle/
 *.log
+mod/*/build/
+mod/*/.gradle/

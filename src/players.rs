@@ -522,8 +522,22 @@ pub async fn detail(ctx: &Ctx, uuid: uuid::Uuid) -> anyhow::Result<PlayerDetail>
     let plugin_players = ctx.bridge("players", json!({})).await.ok().map(|v| v["players"].as_array().cloned().unwrap_or_default());
     let plugin = plugin_players.is_some();
     let state = online_state(ctx, uuid, plugin_players.as_deref()).await;
-    if state == OnlineState::Online && plugin {
-        let v = ctx.bridge("player", json!({ "uuid": uuid })).await.map_err(anyhow::Error::from)?;
+    // the helper mod has no live player view: it saves the player and the file is read instead
+    let mut saved_live = false;
+    let live_view_json = if state == OnlineState::Online && plugin {
+        match ctx.bridge("player", json!({ "uuid": uuid })).await {
+            Ok(v) => Some(v),
+            Err(e) if is_unsupported(&e) => {
+                ctx.bridge("player.save", json!({ "uuid": uuid })).await.map_err(anyhow::Error::from)?;
+                saved_live = true;
+                None
+            }
+            Err(e) => return Err(e.into()),
+        }
+    } else {
+        None
+    };
+    if let Some(v) = live_view_json {
         let mut view = live_view(&v, dv)?;
         if let Some(layout) = &info.layout {
             view.dimension = layout.canonical_dimension(&view.dimension);
@@ -580,15 +594,28 @@ pub async fn detail(ctx: &Ctx, uuid: uuid::Uuid) -> anyhow::Result<PlayerDetail>
     };
     let (editable, channel) = match state {
         OnlineState::Offline if data.is_some() => (true, "file"),
+        OnlineState::Online if saved_live => (true, "plugin"),
         OnlineState::Online => (true, "console"),
         _ => (false, "none"),
     };
+    // the summary's live values (ping, …) from the mod's player list
+    let live = if saved_live {
+        plugin_players.as_ref().and_then(|l| l.iter().find(|p| p["uuid"].as_str().and_then(parse_uuid) == Some(uuid)).cloned())
+    } else {
+        None
+    };
     Ok(PlayerDetail {
         summary,
-        source: if data.is_some() { "saved".into() } else { "none".into() },
+        source: if saved_live && data.is_some() {
+            "live".into()
+        } else if data.is_some() {
+            "saved".into()
+        } else {
+            "none".into()
+        },
         data,
         saved_at,
-        live: None,
+        live,
         online_state: state,
         editable,
         edit_channel: channel.into(),

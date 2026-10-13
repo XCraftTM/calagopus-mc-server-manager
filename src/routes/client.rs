@@ -66,10 +66,12 @@ async fn overview(state: GetState, permissions: GetPermissionManager, server: Ge
         crate::bridge::forget(ctx.uuid());
     }
     let info = ctx.info(q.refresh).await.map_err(bad)?;
+    let bundled = plugin_jar::bundled_for(&info);
     json(json!({
-        "info": info,
         "plugin_bundled_version": plugin_jar::VERSION,
-        "plugin_bundled_sha256": plugin_jar::sha256(),
+        "plugin_bundled_sha256": bundled.as_ref().map(|(_, _, sha)| sha.clone()),
+        "plugin_available": bundled.is_some(),
+        "info": info,
     }))
 }
 
@@ -83,11 +85,15 @@ async fn plugin_status(state: GetState, permissions: GetPermissionManager, serve
     // a cached connection may belong to a plugin that has been replaced or stopped
     crate::bridge::forget(ctx.uuid());
     let plugin = ctx.hello().await.ok();
-    let installed = crate::mc::fs::ServerFs::list(&ctx.fs, "plugins")
-        .await
-        .ok()
-        .flatten()
-        .is_some_and(|p| p.iter().any(|e| e.name.starts_with("CalagopusMcManager") && e.name.ends_with(".jar")));
+    let mut installed = false;
+    // plugins/ on Bukkit and Velocity, mods/ for the helper mod
+    for dir in ["plugins", "mods"] {
+        installed |= crate::mc::fs::ServerFs::list(&ctx.fs, dir)
+            .await
+            .ok()
+            .flatten()
+            .is_some_and(|p| p.iter().any(|e| e.name.starts_with("CalagopusMcManager") && e.name.ends_with(".jar")));
+    }
     json(json!({ "plugin": plugin, "plugin_installed": installed }))
 }
 

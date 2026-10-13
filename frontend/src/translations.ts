@@ -48,12 +48,29 @@ const translations = defineTranslations({
       installed: 'Plugin installed. Restart the server to load it.',
       unsupportedTitle: 'Saved data only',
       unsupportedText:
-        'The helper plugin runs on Spigot, Paper (and forks) and Velocity. This server runs {software}, so the manager works with saved data and console commands.',
+        'The helper plugin runs on Spigot, Paper (and forks) and Velocity, the helper mod on Fabric, Quilt, Forge and NeoForge. This server runs {software}, so the manager works with saved data and console commands.',
       updateTitle: 'Plugin update available',
       updateText: 'The server runs plugin version {installed}, this panel ships {bundled}.',
       updateShort: '{installed} → {bundled}',
       unsupportedShort: '{software} works with saved data and console commands.',
       update: 'Update plugin',
+      mod: {
+        bannerTitle: 'Get live data with the helper mod',
+        bannerText:
+          'Without the mod, player data comes from the saved files and online players can only be changed through console commands. The free server-side helper mod adds live inventories, health, positions, instant chat and custom enchantments. Players do not need it. It talks to the panel through a local socket, so nothing is exposed to the internet.',
+        bannerShort: 'Live inventories, health, positions and chat. Players do not need it.',
+        installedNotRunningShort: 'Installed, loads with the next server restart.',
+        installedNotRunning: 'The helper mod is installed but not reachable. Restart the server to load it.',
+        install: 'Install helper mod',
+        installed: 'Mod installed. Restart the server to load it.',
+        noBuildTitle: 'Saved data only',
+        noBuildShort: 'No helper mod for {software} {version} yet.',
+        noBuildText:
+          'The helper mod is built for Minecraft 26.1 and newer. This server runs {software} {version}, so the manager works with saved data and console commands.',
+        updateTitle: 'Mod update available',
+        updateText: 'The server runs helper mod version {installed}, this panel ships {bundled}.',
+        update: 'Update mod',
+      },
     },
     overview: {
       pageTitle: 'Minecraft Overview',
@@ -68,6 +85,7 @@ const translations = defineTranslations({
       detectedMcjars: 'Identified by the jar hash on mcjars.app.',
       detectedFiles: 'Identified from the files on the server.',
       plugin: 'Helper plugin',
+      pluginMod: 'Helper mod',
       pluginStatus: 'Status',
       connected: 'Connected',
       installedOffline: 'Installed, not running',
