@@ -183,15 +183,29 @@ pub struct Worlds {
     pub groups: Vec<WorldGroup>,
 }
 
-fn environment(id: &str, folder: &str) -> &'static str {
+const VANILLA_DIMENSIONS: [&str; 3] = ["minecraft:overworld", "minecraft:the_nether", "minecraft:the_end"];
+
+/// The world's own name for extra Bukkit worlds: `bukkit:<folder>` (own folder) or a dimension of
+/// the main level (Paper 26.x keeps them in `dimensions/<ns>/<name>`).
+fn extra_world(id: &str, per_world: bool) -> Option<&str> {
+    match id.strip_prefix("bukkit:") {
+        Some(folder) => Some(folder),
+        None if per_world && !VANILLA_DIMENSIONS.contains(&id) => id.split_once(':').map(|(_, n)| n),
+        None => None,
+    }
+}
+
+fn environment(id: &str, per_world: bool) -> &'static str {
     match id {
         "minecraft:overworld" => "overworld",
         "minecraft:the_nether" => "nether",
         "minecraft:the_end" => "end",
-        _ if id.starts_with("bukkit:") && folder.ends_with("_nether") => "nether",
-        _ if id.starts_with("bukkit:") && folder.ends_with("_the_end") => "end",
-        _ if id.starts_with("bukkit:") => "overworld",
-        _ => "custom",
+        _ => match extra_world(id, per_world) {
+            Some(name) if name.ends_with("_nether") => "nether",
+            Some(name) if name.ends_with("_the_end") => "end",
+            Some(_) => "overworld",
+            None => "custom",
+        },
     }
 }
 
@@ -199,18 +213,20 @@ fn group_worlds(layout: &WorldLayout, per_world: bool) -> Vec<WorldGroup> {
     let level = layout.level_name.clone();
     let mut groups: Vec<WorldGroup> = Vec::new();
     for d in &layout.dimensions {
-        let (key, main) = match d.id.strip_prefix("bukkit:") {
-            Some(folder) => (folder.trim_end_matches("_nether").trim_end_matches("_the_end").to_string(), false),
+        // extra Bukkit worlds (with their own _nether / _the_end) form their own groups; datapack
+        // dimensions of vanilla servers belong to the main world
+        let (key, main) = match extra_world(&d.id, per_world) {
+            Some(name) => (name.trim_end_matches("_nether").trim_end_matches("_the_end").to_string(), false),
             None => (level.clone(), true),
         };
         let source = if !per_world {
             RuleSource { level: level.clone(), saved: None }
-        } else if layout.kind == LayoutKind::Modern && main {
+        } else if layout.kind == LayoutKind::Modern && !d.id.starts_with("bukkit:") {
             RuleSource { level: level.clone(), saved: Some(fs::join(&[&d.path, "data/minecraft/game_rules.dat"])) }
         } else {
             RuleSource { level: d.world_folder.clone(), saved: None }
         };
-        let entry = WorldEntry { id: d.id.clone(), environment: environment(&d.id, &d.world_folder), folder: d.path.clone(), source };
+        let entry = WorldEntry { id: d.id.clone(), environment: environment(&d.id, per_world), folder: d.path.clone(), source };
         match groups.iter_mut().find(|g| g.id == key) {
             Some(g) => g.worlds.push(entry),
             None => groups.push(WorldGroup { id: key, main, shared_rules: !per_world, worlds: vec![entry] }),
@@ -677,6 +693,16 @@ pub async fn datapack_action(ctx: &Ctx, id: &str, action: PackAction) -> anyhow:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extra_worlds() {
+        assert_eq!(extra_world("minecraft:challengeworld", true), Some("challengeworld"));
+        assert_eq!(extra_world("minecraft:challengeworld", false), None);
+        assert_eq!(extra_world("minecraft:the_nether", true), None);
+        assert_eq!(extra_world("bukkit:creative_nether", false), Some("creative_nether"));
+        assert_eq!(environment("minecraft:creative_the_end", true), "end");
+        assert_eq!(environment("mypack:mining", false), "custom");
+    }
 
     #[test]
     fn rules_by_either_name() {
