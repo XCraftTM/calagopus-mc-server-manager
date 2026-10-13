@@ -26,6 +26,11 @@ All notable changes to this project are documented here. The format follows
 - The helper plugin banner can be closed; it stays closed until the browser is closed (a newer plugin shows again).
   It is a single slim line on desktop (the full explanation on hover) and a compact two-line bar on phones, and it
   notices by itself when the plugin starts answering (installed and restarted, updated, server back up).
+- Content settings: the install folder of plugins, mods and datapacks can be changed per server.
+- In search results and project pages, "Installed" is a button that turns into "Remove" on hover (first tap on
+  phones).
+- Forge/NeoForge servers with Bukkit plugin support (Magma, Mohist, Arclight, Youer) are recognised from their files
+  too, and get Plugins and Mods; Magma is in the software override list.
 - Install and Update act right away: the recommended version (or the one picked in the version list) with its
   required dependencies, no second confirmation.
 - Detection of Fabric, Quilt, Forge and NeoForge servers from their files, and the Minecraft version from

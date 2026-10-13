@@ -1,6 +1,5 @@
 import {
   faArrowUpRightFromSquare,
-  faCheck,
   faChevronLeft,
   faChevronRight,
   faDownload,
@@ -29,7 +28,7 @@ import { relativeTime, useServerUuid } from '../../lib/hooks.ts';
 import type { ContentHit, ContentSearchParams, ContentStore, ContentTarget } from '../../lib/types.ts';
 import { useExtTranslations } from '../../translations.ts';
 import { ContentIcon, compact, StoreBadge, useKind } from './common.tsx';
-import { useInstaller } from './Installer.tsx';
+import { InstalledButton, useInstaller } from './Installer.tsx';
 import ProjectModal from './ProjectModal.tsx';
 
 /** Modrinth mixes loaders into a project's categories; they aren't topics. */
@@ -117,11 +116,7 @@ function HitCard({ hit, onOpen, showStore }: { hit: ContentHit; onOpen: () => vo
           </Group>
           <Group gap='xs' mt={2}>
             {hit.installed ? (
-              <Badge color='green' tt='none' leftSection={<FontAwesomeIcon icon={faCheck} />}>
-                {hit.installed.version
-                  ? t('content.installedVersion', { version: hit.installed.version })
-                  : t('content.installedBadge', {})}
-              </Badge>
+              <InstalledButton installed={hit.installed} title={hit.title} />
             ) : hit.downloadable ? (
               <Button
                 size='xs'

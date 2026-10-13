@@ -11,11 +11,13 @@ pub struct ServerSettings {
     pub software: Option<String>,
     pub minecraft_version: Option<String>,
     pub curseforge_key: Option<String>,
+    /// Install folder per content kind (`plugin`, `mod`, `datapack`) when not the default.
+    pub folders: std::collections::BTreeMap<String, String>,
 }
 
 pub async fn get(state: &shared::State, server: uuid::Uuid) -> anyhow::Result<ServerSettings> {
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"SELECT software, minecraft_version, curseforge_key FROM "{TABLE}" WHERE server_uuid = $1"#
+        r#"SELECT software, minecraft_version, curseforge_key, folders FROM "{TABLE}" WHERE server_uuid = $1"#
     )))
     .bind(server)
     .fetch_optional(state.database.read())
@@ -26,21 +28,26 @@ pub async fn get(state: &shared::State, server: uuid::Uuid) -> anyhow::Result<Se
         Some(k) if !k.is_empty() => state.database.decrypt(k).await.ok().map(|s| s.to_string()),
         _ => None,
     };
+    let folders: Option<String> = row.try_get("folders")?;
     Ok(ServerSettings {
         software: row.try_get("software")?,
         minecraft_version: row.try_get("minecraft_version")?,
         curseforge_key,
+        folders: folders.and_then(|f| serde_json::from_str(&f).ok()).unwrap_or_default(),
     })
 }
 
-/// `None` leaves a field as it is; `Some("")` clears it.
-pub async fn update(
-    state: &shared::State,
-    server: uuid::Uuid,
-    software: Option<&str>,
-    minecraft_version: Option<&str>,
-    curseforge_key: Option<&str>,
-) -> anyhow::Result<()> {
+/// A changed setting: `None` leaves a field as it is; `Some("")` clears it (folders: per kind).
+#[derive(Default)]
+pub struct Update<'a> {
+    pub software: Option<&'a str>,
+    pub minecraft_version: Option<&'a str>,
+    pub curseforge_key: Option<&'a str>,
+    pub folders: Option<&'a std::collections::BTreeMap<String, String>>,
+}
+
+pub async fn update(state: &shared::State, server: uuid::Uuid, change: Update<'_>) -> anyhow::Result<()> {
+    let Update { software, minecraft_version, curseforge_key, folders } = change;
     let mut current = get(state, server).await?;
     if let Some(s) = software {
         current.software = Some(s.trim().to_string()).filter(|s| !s.is_empty());
@@ -51,19 +58,31 @@ pub async fn update(
     if let Some(k) = curseforge_key {
         current.curseforge_key = Some(k.trim().to_string()).filter(|s| !s.is_empty());
     }
+    if let Some(f) = folders {
+        for (kind, folder) in f {
+            let folder = folder.trim().trim_matches('/');
+            if folder.is_empty() {
+                current.folders.remove(kind);
+            } else {
+                current.folders.insert(kind.clone(), folder.to_string());
+            }
+        }
+    }
+    let folders_json = (!current.folders.is_empty()).then(|| serde_json::to_string(&current.folders).unwrap_or_default());
     let key = match &current.curseforge_key {
         Some(k) => Some(state.database.encrypt(k.clone().into_bytes()).await?),
         None => None,
     };
     sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"INSERT INTO "{TABLE}" (server_uuid, software, minecraft_version, curseforge_key, updated)
-           VALUES ($1, $2, $3, $4, now())
-           ON CONFLICT (server_uuid) DO UPDATE SET software = $2, minecraft_version = $3, curseforge_key = $4, updated = now()"#
+        r#"INSERT INTO "{TABLE}" (server_uuid, software, minecraft_version, curseforge_key, folders, updated)
+           VALUES ($1, $2, $3, $4, $5, now())
+           ON CONFLICT (server_uuid) DO UPDATE SET software = $2, minecraft_version = $3, curseforge_key = $4, folders = $5, updated = now()"#
     )))
     .bind(server)
     .bind(&current.software)
     .bind(&current.minecraft_version)
     .bind(key)
+    .bind(folders_json)
     .execute(state.database.write())
     .await?;
     Ok(())

@@ -554,6 +554,9 @@ const translations = defineTranslations({
         version: 'Minecraft version',
         auto: 'Automatic ({value})',
         nothingDetected: 'nothing detected',
+        folders: 'Install folders',
+        foldersHelp:
+          'Where installed files go, relative to the server folder. Leave empty for the default the server software reads.',
         curseforge: 'CurseForge',
         curseforgeHelp:
           'CurseForge needs an API key (console.curseforge.com). It is stored encrypted and only used for this server.',

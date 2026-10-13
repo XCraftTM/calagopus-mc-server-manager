@@ -151,7 +151,12 @@ export const contentApi = {
     ).data,
   saveSettings: async (
     server: string,
-    patch: { software?: string; minecraft_version?: string; curseforge_key?: string },
+    patch: {
+      software?: string;
+      minecraft_version?: string;
+      curseforge_key?: string;
+      folders?: Record<string, string>;
+    },
   ) => (await axiosInstance.put<ContentTargetResponse>(`${base(server)}/content/settings`, patch)).data,
   installed: async (server: string, kind: ContentKind, updates: boolean, refresh = false) =>
     (

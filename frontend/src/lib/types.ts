@@ -607,6 +607,7 @@ export type ContentStore = 'modrinth' | 'hangar' | 'curseforge' | 'spigot';
 export interface KindTarget {
   kind: ContentKind;
   folder: string;
+  default_folder: string;
   loaders: string[];
   stores: ContentStore[];
   hangar_platform: string | null;

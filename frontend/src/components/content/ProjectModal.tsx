@@ -1,4 +1,4 @@
-import { faArrowUpRightFromSquare, faCheck, faDownload } from '@fortawesome/free-solid-svg-icons';
+import { faArrowUpRightFromSquare, faDownload } from '@fortawesome/free-solid-svg-icons';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import { Button as LinkButton, Text } from '@mantine/core';
 import { useQuery } from '@tanstack/react-query';
@@ -17,7 +17,7 @@ import { relativeTime, useServerUuid } from '../../lib/hooks.ts';
 import type { ContentStore, ContentVersion } from '../../lib/types.ts';
 import { useExtTranslations } from '../../translations.ts';
 import { ContentIcon, compact, StoreBadge, useKind } from './common.tsx';
-import { useInstaller } from './Installer.tsx';
+import { InstalledButton, useInstaller } from './Installer.tsx';
 
 const CHANNEL_COLOR: Record<string, string> = { release: 'green', beta: 'yellow', alpha: 'red' };
 
@@ -86,13 +86,7 @@ export default function ProjectModal({
                 >
                   {t('content.openPage', {})}
                 </LinkButton>
-                {p.installed && (
-                  <Badge color='green' tt='none' leftSection={<FontAwesomeIcon icon={faCheck} />}>
-                    {p.installed.version
-                      ? t('content.installedVersion', { version: p.installed.version })
-                      : t('content.installedBadge', {})}
-                  </Badge>
-                )}
+                {p.installed && <InstalledButton installed={p.installed} title={p.title} />}
               </Group>
             </Stack>
           </Group>

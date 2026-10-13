@@ -41,6 +41,7 @@ export default function SettingsModal({
   const [version, setVersion] = useState('');
   const [key, setKey] = useState('');
   const [removeKey, setRemoveKey] = useState(false);
+  const [folders, setFolders] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
@@ -49,6 +50,7 @@ export default function SettingsModal({
     setVersion(target.version_overridden ? (target.minecraft_version ?? '') : '');
     setKey('');
     setRemoveKey(false);
+    setFolders(Object.fromEntries(target.kinds.map((k) => [k.kind, k.folder === k.default_folder ? '' : k.folder])));
   }, [opened, target]);
 
   const save = async () => {
@@ -57,6 +59,7 @@ export default function SettingsModal({
       const r = await contentApi.saveSettings(server, {
         software: sw === AUTO ? '' : sw,
         minecraft_version: version.trim(),
+        folders: Object.fromEntries(Object.entries(folders).map(([k, v]) => [k, v.trim()])),
         ...(removeKey ? { curseforge_key: '' } : key.trim() ? { curseforge_key: key.trim() } : {}),
       });
       onSaved(r.target);
@@ -113,6 +116,32 @@ export default function SettingsModal({
               onChange={(e) => setVersion(e.currentTarget.value)}
             />
           </div>
+          {target.kinds.length > 0 && (
+            <>
+              <Divider />
+              <Stack gap={4}>
+                <Text fw={600}>{t('content.settingsModal.folders', {})}</Text>
+                <Text size='sm' c='dimmed'>
+                  {t('content.settingsModal.foldersHelp', {})}
+                </Text>
+              </Stack>
+              <div className='grid grid-cols-1 sm:grid-cols-3 gap-3'>
+                {target.kinds.map((k) => (
+                  <TextInput
+                    key={k.kind}
+                    label={t(`content.kinds.${k.kind}`, {})}
+                    placeholder={k.default_folder}
+                    value={folders[k.kind] ?? ''}
+                    maxLength={200}
+                    onChange={(e) => {
+                      const v = e.currentTarget.value;
+                      setFolders((f) => ({ ...f, [k.kind]: v }));
+                    }}
+                  />
+                ))}
+              </div>
+            </>
+          )}
           <Divider />
           <Stack gap={4}>
             <Group gap='xs'>

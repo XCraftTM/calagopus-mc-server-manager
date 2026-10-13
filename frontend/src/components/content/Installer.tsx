@@ -1,6 +1,6 @@
-import { faArrowUpRightFromSquare, faDownload } from '@fortawesome/free-solid-svg-icons';
+import { faArrowUpRightFromSquare, faCheck, faDownload, faTrash } from '@fortawesome/free-solid-svg-icons';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
-import { Text } from '@mantine/core';
+import { Button as MantineButton, Text } from '@mantine/core';
 import { createContext, type ReactNode, useContext, useState } from 'react';
 import { httpErrorToHuman } from '@/api/axios.ts';
 import Button from '@/elements/buttons/Button.tsx';
@@ -13,7 +13,7 @@ import Code from '@/elements/typography/Code.tsx';
 import { useToast } from '@/providers/ToastProvider.tsx';
 import { contentApi } from '../../lib/api.ts';
 import { useServerUuid } from '../../lib/hooks.ts';
-import type { ContentStore, InstallPlan } from '../../lib/types.ts';
+import type { ContentStore, InstalledRef, InstallPlan } from '../../lib/types.ts';
 import { useExtTranslations } from '../../translations.ts';
 import { ContentIcon, fileSize, StoreBadge, useContentRefresh, useKind } from './common.tsx';
 
@@ -31,6 +31,8 @@ interface InstallerApi {
    * away; `confirm: true` first shows every file that will be written.
    */
   install: (target: InstallTarget, options?: { confirm?: boolean }) => Promise<boolean>;
+  /** Removes an installed file. */
+  remove: (file: string, title: string) => Promise<boolean>;
   /** Project id (or replaced file) being worked on. */
   busy: Set<string>;
 }
@@ -111,6 +113,22 @@ export function InstallerProvider({ children, onChanged }: { children: ReactNode
     }
   };
 
+  const remove: InstallerApi['remove'] = async (file, title) => {
+    mark(file, true);
+    try {
+      await contentApi.remove(server, kind, file);
+      addToast(t('content.list.removed', { name: title }), 'success');
+      refresh();
+      onChanged();
+      return true;
+    } catch (e) {
+      addToast(httpErrorToHuman(e), 'error');
+      return false;
+    } finally {
+      mark(file, false);
+    }
+  };
+
   const close = (ok: boolean) => {
     pending?.resolve(ok);
     setPending(null);
@@ -118,7 +136,7 @@ export function InstallerProvider({ children, onChanged }: { children: ReactNode
 
   const update = !!pending?.target.replace;
   return (
-    <InstallerContext.Provider value={{ install, busy }}>
+    <InstallerContext.Provider value={{ install, remove, busy }}>
       {children}
       <Modal
         opened={pending !== null}
@@ -214,5 +232,51 @@ export function InstallerProvider({ children, onChanged }: { children: ReactNode
         )}
       </Modal>
     </InstallerContext.Provider>
+  );
+}
+
+/**
+ * "Installed" that turns into "Remove" while hovered (first tap on touch screens); clicking it then
+ * removes the file.
+ */
+export function InstalledButton({ installed, title }: { installed: InstalledRef; title: string }) {
+  const { t } = useExtTranslations();
+  const installer = useInstaller();
+  const [armed, setArmed] = useState(false);
+  const label = installed.version
+    ? t('content.installedVersion', { version: installed.version })
+    : t('content.installedBadge', {});
+  // matched by name only (SpigotMC): nothing to remove by file
+  if (!installed.file) {
+    return (
+      <Badge color='green' tt='none' leftSection={<FontAwesomeIcon icon={faCheck} />}>
+        {label}
+      </Badge>
+    );
+  }
+  return (
+    <MantineButton
+      size='xs'
+      variant='light'
+      color={armed ? 'red' : 'green'}
+      className='mcm-installed-button'
+      leftSection={<FontAwesomeIcon icon={armed ? faTrash : faCheck} />}
+      loading={installer.busy.has(installed.file)}
+      onPointerEnter={(e: React.PointerEvent) => e.pointerType === 'mouse' && setArmed(true)}
+      onPointerLeave={() => setArmed(false)}
+      onFocus={() => setArmed(true)}
+      onBlur={() => setArmed(false)}
+      onClick={(e) => {
+        // touch: the first tap only shows "Remove"
+        if (!armed && (e.nativeEvent as PointerEvent).pointerType !== 'mouse') {
+          setArmed(true);
+          return;
+        }
+        void installer.remove(installed.file, title);
+      }}
+      aria-label={armed ? t('content.list.remove', {}) : label}
+    >
+      {armed ? t('content.list.remove', {}) : label}
+    </MantineButton>
   );
 }

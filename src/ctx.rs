@@ -137,6 +137,10 @@ impl Ctx {
             // educated guesses from the files a server leaves behind
             software = if has("velocity.toml", false) {
                 Some("VELOCITY".into())
+            } else if has("mods", true) && (has("bukkit.yml", false) || has("spigot.yml", false)) {
+                // Forge/NeoForge with Bukkit plugins (Magma, Mohist, Arclight, Youer, …)
+                let neoforge = fs.list("libraries/net/neoforged/neoforge").await.ok().flatten().is_some_and(|e| !e.is_empty());
+                Some(if neoforge { "YOUER" } else { "MOHIST" }.into())
             } else if has("config", true) && has("paper.yml", false) || root.iter().any(|e| e.name == "purpur.yml") {
                 Some(if has("purpur.yml", false) { "PURPUR" } else { "PAPER" }.into())
             } else if has("spigot.yml", false) {

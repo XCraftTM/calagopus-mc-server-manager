@@ -171,6 +171,8 @@ pub struct KindTarget {
     pub kind: Kind,
     /// Folder the files go into.
     pub folder: String,
+    /// The folder the server software reads them from by default.
+    pub default_folder: String,
     /// Loaders (Modrinth names) in order of preference.
     pub loaders: Vec<String>,
     pub stores: Vec<Store>,
@@ -199,7 +201,7 @@ impl Target {
 /// Software choices for the override (upper case, like mcjars.app).
 pub const SOFTWARE: &[&str] = &[
     "PAPER", "PURPUR", "FOLIA", "LEAF", "PUFFERFISH", "SPIGOT", "BUKKIT", "VELOCITY", "WATERFALL", "BUNGEECORD", "FABRIC",
-    "QUILT", "FORGE", "NEOFORGE", "MOHIST", "ARCLIGHT", "YOUER", "VANILLA",
+    "QUILT", "FORGE", "NEOFORGE", "MOHIST", "MAGMA", "ARCLIGHT", "YOUER", "VANILLA",
 ];
 
 pub fn plugin_loaders(software: &str) -> Option<Vec<&'static str>> {
@@ -252,6 +254,7 @@ pub fn kinds_for(software: Option<&str>, level_name: Option<&str>) -> Vec<KindTa
         out.push(KindTarget {
             kind: Kind::Plugin,
             folder: "plugins".into(),
+            default_folder: "plugins".into(),
             loaders: loaders.into_iter().map(str::to_string).collect(),
             stores,
             hangar_platform: hangar.map(str::to_string),
@@ -261,6 +264,7 @@ pub fn kinds_for(software: Option<&str>, level_name: Option<&str>) -> Vec<KindTa
         out.push(KindTarget {
             kind: Kind::Mod,
             folder: "mods".into(),
+            default_folder: "mods".into(),
             loaders: loaders.into_iter().map(str::to_string).collect(),
             stores: vec![Store::Modrinth, Store::Curseforge],
             hangar_platform: None,
@@ -270,6 +274,7 @@ pub fn kinds_for(software: Option<&str>, level_name: Option<&str>) -> Vec<KindTa
         out.push(KindTarget {
             kind: Kind::Datapack,
             folder: fs::join(&[level, "datapacks"]),
+            default_folder: fs::join(&[level, "datapacks"]),
             loaders: vec!["datapack".into()],
             stores: vec![Store::Modrinth, Store::Curseforge],
             hangar_platform: None,
@@ -288,8 +293,14 @@ pub async fn target(ctx: &Ctx, refresh: bool) -> anyhow::Result<Target> {
             info.properties.get("level-name").filter(|l| !l.is_empty()).cloned().unwrap_or_else(|| "world".into())
         }))
     };
+    let mut kinds = kinds_for(info.software.as_deref(), level.as_deref());
+    for k in kinds.iter_mut() {
+        if let Some(folder) = server.folders.get(kind_key(k.kind)).filter(|f| safe_folder(f)) {
+            k.folder = folder.clone();
+        }
+    }
     Ok(Target {
-        kinds: kinds_for(info.software.as_deref(), level.as_deref()),
+        kinds,
         software: info.software.clone(),
         minecraft_version: info.minecraft_version.clone(),
         detected_software: info.detected_software.clone(),
@@ -298,6 +309,23 @@ pub async fn target(ctx: &Ctx, refresh: bool) -> anyhow::Result<Target> {
         version_overridden: info.version_overridden,
         curseforge: server.curseforge_key.is_some(),
     })
+}
+
+pub fn kind_key(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Plugin => "plugin",
+        Kind::Mod => "mod",
+        Kind::Datapack => "datapack",
+    }
+}
+
+/// A folder inside the server: relative, no `..`, ordinary characters.
+pub fn safe_folder(folder: &str) -> bool {
+    let f = folder.trim_matches('/');
+    !f.is_empty()
+        && f.len() <= 200
+        && f.split('/').all(|s| fs::safe_segment(s) && !s.starts_with('.'))
+        && f.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '-' | '_' | '.' | ' '))
 }
 
 async fn curseforge_key(ctx: &Ctx) -> Option<String> {
@@ -1254,6 +1282,24 @@ mod tests {
         ];
         assert!(pick_update(&list[0], &list).is_none());
         assert_eq!(pick_install(&list, &paper()).unwrap().id, "r1");
+    }
+
+    #[test]
+    fn folders() {
+        assert!(safe_folder("plugins"));
+        assert!(safe_folder("world/datapacks"));
+        assert!(safe_folder("/custom/plugins/"));
+        assert!(!safe_folder("../etc"));
+        assert!(!safe_folder("a/../b"));
+        assert!(!safe_folder(".hidden"));
+        assert!(!safe_folder(""));
+        assert!(!safe_folder("a\\b"));
+    }
+
+    #[test]
+    fn hybrids_get_plugins_and_mods() {
+        let kinds: Vec<Kind> = kinds_for(Some("MAGMA"), Some("world")).iter().map(|k| k.kind).collect();
+        assert_eq!(kinds, vec![Kind::Plugin, Kind::Mod, Kind::Datapack]);
     }
 
     #[test]

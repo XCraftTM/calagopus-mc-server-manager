@@ -610,6 +610,8 @@ struct ContentSettingsPayload {
     minecraft_version: Option<String>,
     /// `null` keeps, `""` removes
     curseforge_key: Option<String>,
+    /// per kind (`plugin`, `mod`, `datapack`); `""` = the default folder
+    folders: Option<std::collections::BTreeMap<String, String>>,
 }
 
 async fn content_settings(
@@ -636,15 +638,34 @@ async fn content_settings(
     {
         return ApiResponse::error("curseforge_key: invalid key").ok();
     }
+    if let Some(folders) = &data.folders {
+        for (kind, folder) in folders {
+            if !matches!(kind.as_str(), "plugin" | "mod" | "datapack") {
+                return ApiResponse::error("folders: unknown content kind").ok();
+            }
+            if !folder.trim().is_empty() && !content::safe_folder(folder) {
+                return ApiResponse::error(format!("folders: {folder:?} is not a folder inside the server")).ok();
+            }
+        }
+    }
     let ctx = ctx(&state, server).await?;
-    content::settings::update(&state, ctx.uuid(), data.software.as_deref(), data.minecraft_version.as_deref(), data.curseforge_key.as_deref())
-        .await
-        .map_err(|e| bad(format!("{e:#}")))?;
+    content::settings::update(
+        &state,
+        ctx.uuid(),
+        content::settings::Update {
+            software: data.software.as_deref(),
+            minecraft_version: data.minecraft_version.as_deref(),
+            curseforge_key: data.curseforge_key.as_deref(),
+            folders: data.folders.as_ref(),
+        },
+    )
+    .await
+    .map_err(|e| bad(format!("{e:#}")))?;
     ctx.invalidate();
     logger
         .log(
             "server:mcmanager.content-settings",
-            json!({ "software": data.software, "minecraft_version": data.minecraft_version, "curseforge_key": data.curseforge_key.as_ref().map(|k| if k.is_empty() { "removed" } else { "set" }) }),
+            json!({ "software": data.software, "minecraft_version": data.minecraft_version, "folders": data.folders, "curseforge_key": data.curseforge_key.as_ref().map(|k| if k.is_empty() { "removed" } else { "set" }) }),
         )
         .await;
     let target = content::target(&ctx, true).await.map_err(|e| bad(format!("{e:#}")))?;
