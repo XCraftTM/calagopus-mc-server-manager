@@ -27,7 +27,17 @@ export default function ItemIcon({ item, size = 32, className }: Props) {
     return () => {
       alive = false;
     };
-  }, [server, item.id, item.dyed_color, item.potion, item.trim?.material, item.profile_texture, item.profile_name]);
+  }, [
+    server,
+    item.id,
+    item.dyed_color,
+    item.potion,
+    item.trim?.material,
+    item.profile_texture,
+    item.profile_name,
+    item.extra?.['minecraft:banner_patterns'],
+    item.extra?.['minecraft:pot_decorations'],
+  ]);
 
   const glint =
     !!src &&

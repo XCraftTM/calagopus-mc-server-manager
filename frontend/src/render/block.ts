@@ -158,13 +158,13 @@ export function renderBlock(input: BlockRenderInput, size: number, units = 16): 
   const px = size / units;
 
   const transform = (v: V3): V3 => {
+    // the game's item display transform: scale, then rotate (Z, then Y, then X; right-handed),
+    // then move; the viewer looks at -Z with +Y up
     let p: V3 = [(v[0] - 8) * scale[0], (v[1] - 8) * scale[1], (v[2] - 8) * scale[2]];
-    // the game's GUI looks at models with Y and Z rotations mirrored relative to this projection
-    // (a furnace shows its north-facing front on the left at [30, 225, 0])
-    p = rotZ(p, -(rot[2] ?? 0) * DEG);
-    p = rotY(p, -(rot[1] ?? 0) * DEG);
+    p = rotZ(p, (rot[2] ?? 0) * DEG);
+    p = rotY(p, (rot[1] ?? 0) * DEG);
     p = rotX(p, (rot[0] ?? 0) * DEG);
-    return [p[0] - trans[0], p[1] + trans[1], p[2] + trans[2]];
+    return [p[0] + trans[0], p[1] + trans[1], p[2] + trans[2]];
   };
   // a negative GUI scale mirrors the model
   const mirrored = Math.sign(scale[0] * scale[1] * scale[2]) || 1;

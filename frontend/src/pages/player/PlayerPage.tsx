@@ -70,25 +70,14 @@ export default function PlayerDetail({ player }: { player: string }) {
 
   return (
     <Stack className='min-w-0'>
-      <Group justify='space-between'>
-        <Button
-          className='mcm-only-narrow'
-          variant='subtle'
-          leftSection={<FontAwesomeIcon icon={faArrowLeft} />}
-          onClick={() => navigate(`/server/${server}/minecraft/players`)}
-        >
-          {t('player.back', {})}
-        </Button>
-        <Group gap='xs' ml='auto'>
-          <Button
-            variant='default'
-            leftSection={<FontAwesomeIcon icon={faRotate} spin={isFetching} />}
-            onClick={() => client.invalidateQueries({ queryKey: qk(server, 'player', player) })}
-          >
-            {t('common.refresh', {})}
-          </Button>
-        </Group>
-      </Group>
+      <Button
+        className='mcm-only-narrow w-fit!'
+        variant='subtle'
+        leftSection={<FontAwesomeIcon icon={faArrowLeft} />}
+        onClick={() => navigate(`/server/${server}/minecraft/players`)}
+      >
+        {t('player.back', {})}
+      </Button>
 
       {isLoading ? (
         <Spinner.Centered />
@@ -96,7 +85,19 @@ export default function PlayerDetail({ player }: { player: string }) {
         <Alert color='red'>{t('player.loadFailed', {})}</Alert>
       ) : (
         <>
-          <Card withBorder>
+          <Card withBorder className='mcm-player-head-card'>
+            <div className='mcm-player-refresh'>
+              <Tooltip label={t('common.refresh', {})}>
+                <ActionIcon
+                  variant='default'
+                  size='lg'
+                  aria-label={t('common.refresh', {})}
+                  onClick={() => client.invalidateQueries({ queryKey: qk(server, 'player', player) })}
+                >
+                  <FontAwesomeIcon icon={faRotate} spin={isFetching} />
+                </ActionIcon>
+              </Tooltip>
+            </div>
             <Group wrap='nowrap' align='center' gap='lg'>
               <PlayerHead uuid={player} name={name} texture={data.summary.skin} size={72} />
               <Stack gap={6} className='min-w-0'>

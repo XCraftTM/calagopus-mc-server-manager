@@ -3,7 +3,18 @@ import { getModel, idPath } from '../lib/gameData.ts';
 import { hasHat, loadAsset, loadImage, makeCanvas, tintCanvas } from '../lib/textures.ts';
 import type { BlockElement, ItemView, ResolvedModel } from '../lib/types.ts';
 import { entityBox, renderBlock } from './block.ts';
-import { bedElements, chestElements, dragonHeadElements, potElements, shieldElements } from './special.ts';
+import {
+  asItem,
+  bannerElements,
+  bedElements,
+  chestElements,
+  copperGolemElements,
+  DYE_COLORS,
+  dragonHeadElements,
+  HALF_TURN,
+  potElements,
+  shieldElements,
+} from './special.ts';
 
 export const EFFECT_COLORS: Record<string, number> = {
   speed: 0x33ebff,
@@ -109,6 +120,23 @@ export function modelId(item: IconInput): string {
 }
 
 /** Side textures of a decorated pot (back, left, right, front) from its sherds. */
+/**
+ * A banner's layers: its base colour (from the item id), then its patterns
+ * (`banner_patterns`: `[{pattern: "minecraft:creeper", color: "lime"}, …]`).
+ */
+export function bannerLayers(item: IconInput): { texture: string; tint: number }[] {
+  const base = idPath(item.id).replace(/_banner$/, '');
+  const dir = 'assets/minecraft/textures/entity/banner';
+  const layers = [{ texture: `${dir}/base.png`, tint: DYE_COLORS[base] ?? DYE_COLORS.white }];
+  const raw = item.extra?.['minecraft:banner_patterns'] ?? '';
+  for (const entry of raw.match(/\{[^{}]*\}/g) ?? []) {
+    const pattern = /pattern\s*:\s*"?(?:minecraft:)?([a-z0-9_./-]+)"?/.exec(entry)?.[1];
+    const color = /color\s*:\s*"?([a-z_]+)"?/.exec(entry)?.[1];
+    if (pattern && color) layers.push({ texture: `${dir}/${pattern}.png`, tint: DYE_COLORS[color] ?? 0xffffff });
+  }
+  return layers;
+}
+
 export function potSides(item: IconInput): string[] {
   const component = item.extra?.['minecraft:pot_decorations'];
   // before 1.20.5: BlockEntityTag:{sherds:[...]}
@@ -139,6 +167,7 @@ export function iconKey(server: string, item: IconInput, size: number) {
     item.trim?.material ?? '',
     item.profile_texture ?? '',
     idPath(item.id) === 'decorated_pot' ? potSides(item).join(',') : '',
+    item.extra?.['minecraft:banner_patterns'] ?? '',
   ].join('|');
 }
 
@@ -171,14 +200,15 @@ async function texturesFor(server: string, elements: BlockElement[]) {
 }
 
 const BLOCK_GUI = { rotation: [30, 225, 0], translation: [0, 0, 0], scale: [0.625, 0.625, 0.625] };
-const HEAD_GUI = { rotation: [30, 225, 0], translation: [0, 3, 0], scale: [1, 1, 1] };
-const DRAGON_GUI = { rotation: [30, 225, 0], translation: [-2, 0, 0], scale: [0.55, 0.55, 0.55] };
+const HEAD_GUI = { rotation: [30, 45, 0], translation: [0, 3, 0], scale: [1, 1, 1] };
+const DRAGON_GUI = { rotation: [30, 45, 0], translation: [-2, 2, 0], scale: [0.6, 0.6, 0.6] };
 const SHIELD_GUI = { rotation: [15, -25, -5], translation: [2, 3, 0], scale: [0.65, 0.65, 0.65] };
 const CHEST_GUI = { rotation: [30, 45, 0], translation: [0, 0, 0], scale: [0.625, 0.625, 0.625] };
 const POT_GUI = { rotation: [30, 45, 0], translation: [0, 0, 0], scale: [0.6, 0.6, 0.6] };
-/** The game's bed icon: pillow at the back right, foot towards the front left; centred to fit the slot. */
-const BED_GUI = { rotation: [30, 20, 0] };
-const BED_FIT = 0.7;
+const BANNER_GUI = { rotation: [30, 20, 0], translation: [0, -3.25, 0], scale: [0.5325, 0.5325, 0.5325] };
+/** Statues are turned upright in their elements already, so without the game's 180° about z. */
+const STATUE_GUI = { rotation: [30, 45, 0], translation: [0, 0, 0], scale: [0.55, 0.55, 0.55] };
+const BED_GUI = { rotation: [30, 340, 0], translation: [2, 3, 0], scale: [0.5325, 0.5325, 0.5325] };
 
 function specialElements(
   model: ResolvedModel,
@@ -191,6 +221,7 @@ function specialElements(
   kind?: string;
   /** see BlockRenderInput.fit */
   fit?: number;
+  tint?: (index: number) => number | null;
 } | null {
   const tex = model.special_texture;
   switch (model.special) {
@@ -202,7 +233,7 @@ function specialElements(
           entityBox([0, 0, 0], [16, 8, 16], tex, 0, 28, 64),
           entityBox([0, 4, 0], [16, 16, 16], tex, 0, 0, 64),
         ],
-        gui: BLOCK_GUI,
+        gui: model.gui ?? BLOCK_GUI,
       };
     }
     case 'shield': {
@@ -212,11 +243,26 @@ function specialElements(
     case 'bed': {
       if (!tex) return null;
       // same placement as the 26.3+ bed block models, so the same view
-      return { elements: bedElements(tex), gui: BED_GUI, fit: BED_FIT };
+      // built like the 26.3+ bed block models (head first, foot one block further), so shown with
+      // their display transform rather than the older items' (which turn their parts instead)
+      return { elements: bedElements(tex), gui: BED_GUI };
     }
     case 'chest': {
       if (!tex) return null;
       return { elements: chestElements(tex), gui: model.gui ?? CHEST_GUI };
+    }
+    case 'banner': {
+      if (!tex) return null;
+      const layers = bannerLayers(item);
+      return {
+        elements: bannerElements(tex, layers),
+        gui: model.gui ?? BANNER_GUI,
+        tint: (i) => layers[i]?.tint ?? null,
+      };
+    }
+    case 'copper_golem_statue': {
+      if (!tex) return null;
+      return { elements: copperGolemElements(tex), gui: STATUE_GUI, fit: 0.8 };
     }
     case 'decorated_pot': {
       if (!tex) return null;
@@ -226,18 +272,19 @@ function specialElements(
     case 'player_head': {
       // the dragon head is its own model (its item model's particle texture is soul sand)
       if (tex?.includes('/enderdragon/'))
-        return { elements: dragonHeadElements(tex), gui: DRAGON_GUI, kind: 'dragon_head' };
+        // the snout reaches out of the block: centred in the slot instead of the game's offset
+        return { elements: dragonHeadElements(tex), gui: model.gui ?? DRAGON_GUI, kind: 'dragon_head', fit: 0.75 };
       const texture =
         model.special === 'player_head' && (item.profile_texture || item.profile_name)
           ? skinUrl(server, '00000000-0000-0000-0000-000000000000', item.profile_name, item.profile_texture)
           : tex;
       if (!texture) return null;
       return {
-        elements: [
+        elements: asItem([
           entityBox([4, 0, 4], [12, 8, 12], texture, 0, 0, 64),
           entityBox([3.5, -0.5, 3.5], [12.5, 8.5, 12.5], texture, 32, 0, 64, [8, 8, 8]),
-        ],
-        gui: HEAD_GUI,
+        ]),
+        gui: model.gui ?? HEAD_GUI,
       };
     }
     default:
@@ -264,7 +311,8 @@ export async function itemGeometry(server: string, item: IconInput): Promise<Ite
     return {
       kind: 'special',
       special: special.kind ?? model.special,
-      elements: special.elements,
+      // on the player model block entities face the way the entity models do (heads look forward)
+      elements: special.elements.map((e) => (e.matrix === HALF_TURN ? { ...e, matrix: undefined } : e)),
       textures,
       tint: () => null,
     };
@@ -387,7 +435,13 @@ async function render(server: string, item: IconInput, slot: number): Promise<st
       }
       if (textures.size > 0)
         return renderBlock(
-          { elements: special.elements, gui: special.gui, textures, tint: () => null, fit: special.fit },
+          {
+            elements: special.elements,
+            gui: special.gui,
+            textures,
+            tint: special.tint ?? (() => null),
+            fit: special.fit,
+          },
           size,
           ICON_UNITS,
         ).toDataURL();
@@ -403,16 +457,8 @@ async function render(server: string, item: IconInput, slot: number): Promise<st
   if (model.kind === 'block') {
     const textures = await texturesFor(server, model.elements);
     // 26.3+ beds are block models (head + foot), shown turned like the game's icon
-    // 26.3+ beds are block models (head + foot), shown like the game's icon
-    const bed = item.id.endsWith('_bed');
     return renderBlock(
-      {
-        elements: model.elements,
-        gui: bed ? BED_GUI : (model.gui ?? BLOCK_GUI),
-        textures,
-        tint: tintFor(model, item),
-        ...(bed ? { fit: BED_FIT } : {}),
-      },
+      { elements: model.elements, gui: model.gui ?? BLOCK_GUI, textures, tint: tintFor(model, item) },
       size,
       ICON_UNITS,
     ).toDataURL();

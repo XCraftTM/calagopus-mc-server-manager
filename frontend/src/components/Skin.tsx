@@ -162,7 +162,7 @@ export function PlayerModel({
     const canvas = renderBlock(
       {
         elements: [...(legacy && !hasHat(skin) ? body.filter((e) => !isHat(e)) : body), ...(extra?.elements ?? [])],
-        gui: { rotation: [pitch, yaw, 0], translation: [0, 0, 0], scale: [0.43, 0.43, 0.43] },
+        gui: { rotation: [pitch, -yaw, 0], translation: [0, 0, 0], scale: [0.43, 0.43, 0.43] },
         textures,
         tint: extra?.tint ?? (() => null),
       },

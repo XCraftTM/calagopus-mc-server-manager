@@ -275,6 +275,13 @@ fn special_texture(assets: &AssetStack, kind: &str, texture: Option<&str>, id: &
         .find(|p| assets.read(p).is_some())
         .map(str::to_string);
     }
+    if kind == "banner" {
+        // the pole, bar and plain cloth; moved into entity/banner/ in 26.x
+        return ["assets/minecraft/textures/entity/banner/banner_base.png", "assets/minecraft/textures/entity/banner_base.png"]
+            .into_iter()
+            .find(|p| assets.read(p).is_some())
+            .map(str::to_string);
+    }
     special_texture_path(kind, texture, id)
 }
 
@@ -300,6 +307,18 @@ fn special_texture_path(kind: &str, texture: Option<&str>, id: &str) -> Option<S
         }
         // patterns come from the item's pot_decorations (resolved by the frontend)
         "decorated_pot" => "assets/minecraft/textures/entity/decorated_pot/decorated_pot_base.png".into(),
+        // `minecraft:textures/entity/copper_golem/copper_golem_weathered.png` (a full path), or from the id
+        "copper_golem_statue" => match texture.filter(|t| t.ends_with(".png")) {
+            Some(t) => {
+                let (ns, p) = t.split_once(':').unwrap_or(("minecraft", t));
+                format!("assets/{ns}/{p}")
+            }
+            None => {
+                let stage = name.trim_start_matches("waxed_").trim_end_matches("copper_golem_statue").trim_end_matches('_');
+                let file = if stage.is_empty() { "copper_golem".to_string() } else { format!("copper_golem_{stage}") };
+                format!("assets/minecraft/textures/entity/copper_golem/{file}.png")
+            }
+        },
         "head" | "player_head" => match name {
             "skeleton_skull" => "assets/minecraft/textures/entity/skeleton/skeleton.png".into(),
             "wither_skeleton_skull" => "assets/minecraft/textures/entity/skeleton/wither_skeleton.png".into(),
@@ -538,6 +557,8 @@ pub fn resolve(assets: &AssetStack, id: &str, ctx: &Context) -> ResolvedModel {
                 Some("chest")
             } else if path == "decorated_pot" {
                 Some("decorated_pot")
+            } else if path.ends_with("_banner") {
+                Some("banner")
             } else if path.ends_with("_head") || path.ends_with("_skull") {
                 Some("head")
             } else {

@@ -152,12 +152,12 @@ function vanillaBox(
 
 /**
  * Ender dragon head (vanilla DragonHeadModel on the 256×256 dragon texture): head, snout, jaw,
- * two scales and nostrils. The snout points north like the player's face; the head cube spans 0..16.
+ * two scales and nostrils, turned like the other heads (snout towards +z).
  */
 export function dragonHeadElements(tex: string): BlockElement[] {
   const at: V3 = [8, 8, 10];
   const S = 256;
-  return [
+  return asItem([
     vanillaBox(-6, -1, -24, 12, 5, 16, tex, 176, 44, S, at),
     vanillaBox(-8, -8, -10, 16, 16, 16, tex, 112, 30, S, at),
     vanillaBox(-5, -12, -4, 2, 4, 6, tex, 0, 0, S, at, true),
@@ -166,5 +166,88 @@ export function dragonHeadElements(tex: string): BlockElement[] {
     vanillaBox(3, -3, -22, 2, 2, 4, tex, 112, 0, S, at),
     // jaw: offset (0, 4, -8) from the head
     vanillaBox(-6, 4, -24, 12, 4, 16, tex, 176, 65, S, at),
-  ];
+  ]);
+}
+
+/** Dye colours as the game tints banner layers with them. */
+export const DYE_COLORS: Record<string, number> = {
+  white: 0xf9fffe,
+  orange: 0xf9801d,
+  magenta: 0xc74ebd,
+  light_blue: 0x3ab3da,
+  yellow: 0xfed83d,
+  lime: 0x80c71f,
+  pink: 0xf38baa,
+  gray: 0x474f52,
+  light_gray: 0x9d9d97,
+  cyan: 0x169c9c,
+  purple: 0x8932b8,
+  blue: 0x3c44aa,
+  brown: 0x835432,
+  green: 0x5e7c16,
+  red: 0xb02e26,
+  black: 0x1d1d21,
+};
+
+/**
+ * `entityBox` lays a box out like the game's entity models turned 180° about z (upright, front
+ * towards -z). Items show block entities turned 180° about x instead (front towards +z): the same
+ * plus half a turn about the vertical axis.
+ */
+export const HALF_TURN = [-1, 0, 0, 16, 0, 1, 0, 0, 0, 0, -1, 16];
+export function asItem(elements: BlockElement[]): BlockElement[] {
+  return elements.map((el) => ({ ...el, matrix: HALF_TURN }));
+}
+
+/** A box given in the game's entity model space (pixels, y down), upright like `entityBox` expects. */
+function entityPart(from: V3, to: V3, tex: string, u: number, v: number, scale: number, at: V3): BlockElement {
+  return entityBox(
+    [at[0] - to[0] * scale, at[1] - to[1] * scale, at[2] + from[2] * scale],
+    [at[0] - from[0] * scale, at[1] - from[1] * scale, at[2] + to[2] * scale],
+    tex,
+    u,
+    v,
+    64,
+    [to[0] - from[0], to[1] - from[1], to[2] - from[2]],
+  );
+}
+
+/**
+ * Standing banner as the game builds it (item: 2/3 size): a 2×42 pole, a 20×2 bar and the 20×40
+ * cloth hanging from it, then one coloured copy of the cloth per layer (the base colour first, then
+ * the patterns), each tinted through its tint index.
+ */
+export function bannerElements(base: string, layers: { texture: string }[]): BlockElement[] {
+  const scale = 2 / 3;
+  const at: V3 = [8, 0, 8];
+  const flag = (texture: string) => entityPart([-10, -44, -2], [10, -4, -1], texture, 0, 0, scale, at);
+  const tinted = (el: BlockElement, index: number): BlockElement => ({
+    ...el,
+    faces: Object.fromEntries(
+      Object.entries(el.faces).map(([name, f]) => [name, f ? { ...f, tintindex: index } : f]),
+    ) as BlockElement['faces'],
+  });
+  return asItem([
+    entityPart([-1, -42, -1], [1, 0, 1], base, 44, 0, scale, at),
+    entityPart([-10, -44, -1], [10, -42, 1], base, 0, 42, scale, at),
+    flag(base),
+    ...layers.map((l, i) => tinted(flag(l.texture), i)),
+  ]);
+}
+
+/** The copper golem statue in its standing pose (the item's default), from the game's model. */
+export function copperGolemElements(tex: string): BlockElement[] {
+  const at: V3 = [8, 0, 8];
+  const box = (from: V3, to: V3, u: number, v: number) => entityPart(from, to, tex, u, v, 1, at);
+  return asItem([
+    box([-4, -11, -3], [4, -5, 3], 0, 15), // body
+    box([-4, -16, -5], [4, -11, 5], 0, 0), // head
+    box([-1, -13, -6], [1, -10, -4], 56, 0), // nose
+    box([-1, -20, -1], [1, -16, 1], 37, 8), // antenna
+    box([-2, -24, -2], [2, -20, 2], 37, 0), // antenna tip
+    box([-7, -12, -2], [-4, -2, 2], 36, 16), // right arm
+    box([4, -12, -2], [7, -2, 2], 50, 16), // left arm
+    box([-4, -5, -2], [0, 0, 2], 0, 27), // right leg
+    box([0, -5, -2], [4, 0, 2], 16, 27), // left leg
+  ]);
 }

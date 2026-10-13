@@ -1630,3 +1630,16 @@
   position: static;
   box-shadow: none;
 }
+
+/* player header: refresh in its top right corner */
+.mcm-player-head-card {
+  position: relative;
+}
+.mcm-player-refresh {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+}
+.mcm-player-head-card > .mantine-Group-root {
+  padding-right: 40px;
+}
