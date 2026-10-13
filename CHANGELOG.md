@@ -3,6 +3,27 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.5.1] - 2026-10-13
+
+### Added
+
+- Worlds: create new worlds, delete worlds and recreate them, while the server runs (with the helper plugin).
+  - Generation like the game's world creation: default, superflat, large biomes or amplified, with or without
+    structures, and the singleplayer superflat presets (Classic Flat, Tunnelers' Dream, Water World, Overworld,
+    Snowy Kingdom, Bottomless Pit, Desert, Redstone Ready, The Void).
+  - Each world shows its seed (copyable); a new seed can be typed (text seeds become numbers like in the game),
+    rolled, or kept when recreating. Seeds can be changed directly while the server is stopped.
+  - Deleting or recreating a loaded world first kicks everyone in it and unloads it. The main world can't be
+    unloaded while a Bukkit/Paper server runs (the server refuses), so recreating it kicks everyone, stops the
+    server, clears the world (players' data can be kept), writes the new generation settings and starts it again,
+    with the progress shown on the page.
+  - Worlds created in the panel are loaded again on every start.
+
+### Fixed
+
+- The 3D player model draws armor and held items with a depth buffer (WebGL), so shoulder plates no longer cover
+  the helmet and swords or shields no longer show through the body while it turns or swings.
+
 ## [0.5.0] - 2026-10-13
 
 ### Added

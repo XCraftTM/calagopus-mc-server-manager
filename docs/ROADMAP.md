@@ -48,7 +48,8 @@ The sidebar section **Minecraft** is built to grow. Done so far: **Players** (li
 
 ## Worlds
 
-- [ ] World list with size, seed, last played; download, reset, import
+- [x] World list with seed; create, delete and recreate worlds (superflat presets, large biomes, amplified)
+- [ ] World size and last played; download and import
 - [x] Map: tiles load from the middle of the view, smaller tiles when zoomed out, limited server-side rendering
 - [ ] Map: biome and height views, chunk/region boundaries, prune unused chunks (by InhabitedTime)
 - [ ] Entity and tile-entity counts per chunk (lag finder), loaded chunks heat map via the plugin

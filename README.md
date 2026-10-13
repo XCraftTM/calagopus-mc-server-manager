@@ -62,6 +62,8 @@ Quilt, Forge and NeoForge.
 - Every game rule with its description, categorized and searchable, per world (Bukkit keeps them per world), with
   a sync mode that changes all worlds of a group at once; applied live or written to the right file for the version
 - Time, weather, world spawn and world border of the main world, and its datapacks
+- Create, delete and recreate worlds (default, superflat with the singleplayer presets such as The Void or
+  Redstone Ready, large biomes, amplified), see and set seeds; players are kicked from a world before it goes
 
 **Chat and Quick Settings**
 - The players' chat (nothing else from the console), a box to talk as yourself, and private conversations with
