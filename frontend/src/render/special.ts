@@ -53,24 +53,6 @@ export function bedElements(tex: string): BlockElement[] {
   return [half(0, 0, 'north'), half(16, 22, 'south'), leg(0, 0, 6), leg(13, 0, 18), leg(0, 29, 0), leg(13, 29, 12)];
 }
 
-/** 3×4 row-major transforms (`a` after `b`). */
-function compose(a: number[], b: number[]): number[] {
-  const out: number[] = [];
-  for (let r = 0; r < 3; r++)
-    for (let c = 0; c < 4; c++)
-      out.push(a[r * 4] * b[c] + a[r * 4 + 1] * b[4 + c] + a[r * 4 + 2] * b[8 + c] + (c === 3 ? a[r * 4 + 3] : 0));
-  return out;
-}
-
-/**
- * Beds lie two blocks long (z 0..32, head first); the game's inventory icon shows them lengthwise,
- * pillow on the right: a quarter turn about the vertical axis through the bed's middle.
- */
-export function turnBed(elements: BlockElement[]): BlockElement[] {
-  const turn = [0, 0, -1, 24, 0, 1, 0, 0, 1, 0, 0, 8];
-  return elements.map((el) => ({ ...el, matrix: el.matrix ? compose(turn, el.matrix) : turn }));
-}
-
 type V3 = [number, number, number];
 
 /**

@@ -10,6 +10,11 @@ export interface BlockRenderInput {
   textures: Map<string, TextureSource>;
   /** tint color per tintindex (0xRRGGBB) */
   tint: (index: number) => number | null;
+  /**
+   * Centre the drawn model and scale it to cover this share of the icon (models whose display
+   * transform doesn't fit our projection, such as beds).
+   */
+  fit?: number;
 }
 
 /** Images, or generated canvases (recoloured trims; `data-volatile` ones change every frame and aren't cached). */
@@ -236,6 +241,18 @@ export function renderBlock(input: BlockRenderInput, size: number, units = 16): 
           ctx.restore();
         },
       });
+    }
+  }
+  if (input.fit && quads.length) {
+    // every corner object is shared with the draw closures, so moving them moves the drawing
+    const all = new Set(quads.flatMap((q) => q.pts));
+    const xs = [...all].map((p) => p.x),
+      ys = [...all].map((p) => p.y);
+    const [x0, x1, y0, y1] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
+    const k = (size * input.fit) / Math.max(x1 - x0, y1 - y0, 1e-6);
+    for (const p of all) {
+      p.x = size / 2 + (p.x - (x0 + x1) / 2) * k;
+      p.y = size / 2 + (p.y - (y0 + y1) / 2) * k;
     }
   }
   quads.sort((a, b) => a.depth - b.depth);

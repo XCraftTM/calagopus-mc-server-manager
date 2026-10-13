@@ -3,7 +3,7 @@ import { getModel, idPath } from '../lib/gameData.ts';
 import { hasHat, loadAsset, loadImage, makeCanvas, tintCanvas } from '../lib/textures.ts';
 import type { BlockElement, ItemView, ResolvedModel } from '../lib/types.ts';
 import { entityBox, renderBlock } from './block.ts';
-import { bedElements, chestElements, dragonHeadElements, potElements, shieldElements, turnBed } from './special.ts';
+import { bedElements, chestElements, dragonHeadElements, potElements, shieldElements } from './special.ts';
 
 export const EFFECT_COLORS: Record<string, number> = {
   speed: 0x33ebff,
@@ -176,7 +176,9 @@ const DRAGON_GUI = { rotation: [30, 225, 0], translation: [-2, 0, 0], scale: [0.
 const SHIELD_GUI = { rotation: [15, -25, -5], translation: [2, 3, 0], scale: [0.65, 0.65, 0.65] };
 const CHEST_GUI = { rotation: [30, 45, 0], translation: [0, 0, 0], scale: [0.625, 0.625, 0.625] };
 const POT_GUI = { rotation: [30, 45, 0], translation: [0, 0, 0], scale: [0.6, 0.6, 0.6] };
-const BED_GUI = { rotation: [30, 340, 0], translation: [2, 3, 0], scale: [0.47, 0.47, 0.47] };
+/** The game's bed icon: pillow at the back right, foot towards the front left; centred to fit the slot. */
+const BED_GUI = { rotation: [30, 20, 0] };
+const BED_FIT = 0.7;
 
 function specialElements(
   model: ResolvedModel,
@@ -187,6 +189,8 @@ function specialElements(
   gui: { rotation?: number[]; translation?: number[]; scale?: number[] };
   /** a more specific kind than the model's (dragon heads among heads) */
   kind?: string;
+  /** see BlockRenderInput.fit */
+  fit?: number;
 } | null {
   const tex = model.special_texture;
   switch (model.special) {
@@ -208,7 +212,7 @@ function specialElements(
     case 'bed': {
       if (!tex) return null;
       // same placement as the 26.3+ bed block models, so the same view
-      return { elements: turnBed(bedElements(tex)), gui: BED_GUI };
+      return { elements: bedElements(tex), gui: BED_GUI, fit: BED_FIT };
     }
     case 'chest': {
       if (!tex) return null;
@@ -383,7 +387,7 @@ async function render(server: string, item: IconInput, slot: number): Promise<st
       }
       if (textures.size > 0)
         return renderBlock(
-          { elements: special.elements, gui: special.gui, textures, tint: () => null },
+          { elements: special.elements, gui: special.gui, textures, tint: () => null, fit: special.fit },
           size,
           ICON_UNITS,
         ).toDataURL();
@@ -399,10 +403,16 @@ async function render(server: string, item: IconInput, slot: number): Promise<st
   if (model.kind === 'block') {
     const textures = await texturesFor(server, model.elements);
     // 26.3+ beds are block models (head + foot), shown turned like the game's icon
+    // 26.3+ beds are block models (head + foot), shown like the game's icon
     const bed = item.id.endsWith('_bed');
-    const elements = bed ? turnBed(model.elements) : model.elements;
     return renderBlock(
-      { elements, gui: bed ? BED_GUI : (model.gui ?? BLOCK_GUI), textures, tint: tintFor(model, item) },
+      {
+        elements: model.elements,
+        gui: bed ? BED_GUI : (model.gui ?? BLOCK_GUI),
+        textures,
+        tint: tintFor(model, item),
+        ...(bed ? { fit: BED_FIT } : {}),
+      },
       size,
       ICON_UNITS,
     ).toDataURL();

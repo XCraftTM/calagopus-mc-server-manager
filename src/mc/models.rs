@@ -75,7 +75,7 @@ struct Picked {
     special: Option<(String, Option<String>)>,
     base: Option<String>,
     /// `composite` models: every part with its translation (in blocks)
-    parts: Vec<(Picked, [f64; 3])>,
+    parts: Vec<(Picked, Placement)>,
 }
 
 fn pick(v: &Value, ctx: &Context, depth: usize) -> Option<Picked> {
@@ -153,19 +153,15 @@ fn pick(v: &Value, ctx: &Context, depth: usize) -> Option<Picked> {
             first.or_else(|| v.get("fallback")).and_then(|m| pick(m, ctx, depth + 1))
         }
         "composite" => {
-            let mut parts: Vec<(Picked, [f64; 3])> = v
+            let mut parts: Vec<(Picked, Placement)> = v
                 .get("models")
                 .and_then(Value::as_array)?
                 .iter()
-                .filter_map(|m| {
-                    let t = m.pointer("/transformation/translation").and_then(Value::as_array);
-                    let at = |i: usize| t.and_then(|t| t.get(i)).and_then(Value::as_f64).unwrap_or(0.0);
-                    Some((pick(m, ctx, depth + 1)?, [at(0), at(1), at(2)]))
-                })
+                .filter_map(|m| Some((pick(m, ctx, depth + 1)?, Placement::of(m.get("transformation")))))
                 .collect();
             match parts.len() {
                 0 => None,
-                1 if parts[0].1 == [0.0; 3] => Some(parts.remove(0).0),
+                1 if parts[0].1 == Placement::default() => Some(parts.remove(0).0),
                 _ => Some(Picked { parts, ..Default::default() }),
             }
         }
@@ -317,18 +313,96 @@ fn special_texture_path(kind: &str, texture: Option<&str>, id: &str) -> Option<S
     })
 }
 
-fn shift(e: &mut Value, by: [f64; 3]) {
-    for key in ["from", "to"] {
-        if let Some(a) = e.get_mut(key).and_then(Value::as_array_mut) {
-            for (i, v) in a.iter_mut().enumerate().take(3) {
-                *v = Value::from(v.as_f64().unwrap_or(0.0) + by[i] * 16.0);
-            }
+/// Where a part of a `composite` model goes: turned about the vertical axis (quarter turns, from
+/// the transformation's `left_rotation`), then moved (in blocks). That is all items use it for
+/// (26.3 beds); other rotations and scales are ignored.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Placement {
+    by: [f64; 3],
+    quarters: u8,
+}
+
+impl Placement {
+    fn of(t: Option<&Value>) -> Self {
+        let Some(t) = t else { return Self::default() };
+        let get = |key: &str, i: usize, d: f64| t.get(key).and_then(Value::as_array).and_then(|a| a.get(i)).and_then(Value::as_f64).unwrap_or(d);
+        let by = [get("translation", 0, 0.0), get("translation", 1, 0.0), get("translation", 2, 0.0)];
+        // quaternion [x, y, z, w]; only the turn about y
+        let (y, w) = (get("left_rotation", 1, 0.0), get("left_rotation", 3, 1.0));
+        let angle = 2.0 * y.atan2(w).to_degrees();
+        let quarters = ((angle / 90.0).round() as i64).rem_euclid(4) as u8;
+        Self { by, quarters }
+    }
+
+    /// A point in model units (16 per block).
+    fn apply(&self, p: [f64; 3]) -> [f64; 3] {
+        let (mut x, mut z) = (p[0], p[2]);
+        for _ in 0..self.quarters {
+            // 90° about +y (right-handed): x' = z, z' = -x
+            (x, z) = (z, -x);
+        }
+        [x + self.by[0] * 16.0, p[1] + self.by[1] * 16.0, z + self.by[2] * 16.0]
+    }
+
+    fn face(&self, name: &str) -> String {
+        let mut dir = match name {
+            "north" => (0, -1),
+            "south" => (0, 1),
+            "east" => (1, 0),
+            "west" => (-1, 0),
+            other => return other.to_string(),
+        };
+        for _ in 0..self.quarters {
+            dir = (dir.1, -dir.0);
+        }
+        match dir {
+            (0, -1) => "north",
+            (0, 1) => "south",
+            (1, 0) => "east",
+            _ => "west",
+        }
+        .to_string()
+    }
+}
+
+fn shift(e: &mut Value, at: Placement) {
+    let point = |v: Option<&Value>| -> [f64; 3] {
+        let a = v.and_then(Value::as_array);
+        let c = |i: usize| a.and_then(|a| a.get(i)).and_then(Value::as_f64).unwrap_or(0.0);
+        [c(0), c(1), c(2)]
+    };
+    let (a, b) = (at.apply(point(e.get("from"))), at.apply(point(e.get("to"))));
+    e["from"] = serde_json::json!([a[0].min(b[0]), a[1].min(b[1]), a[2].min(b[2])]);
+    e["to"] = serde_json::json!([a[0].max(b[0]), a[1].max(b[1]), a[2].max(b[2])]);
+    if e.pointer("/rotation/origin").is_some() {
+        let o = at.apply(point(e.pointer("/rotation/origin")));
+        e["rotation"]["origin"] = serde_json::json!(o);
+        if at.quarters % 2 == 1
+            && let Some(axis) = e.pointer("/rotation/axis").and_then(Value::as_str).map(str::to_string)
+        {
+            e["rotation"]["axis"] = Value::from(match axis.as_str() {
+                "x" => "z",
+                "z" => "x",
+                other => other,
+            });
         }
     }
-    if let Some(a) = e.pointer_mut("/rotation/origin").and_then(Value::as_array_mut) {
-        for (i, v) in a.iter_mut().enumerate().take(3) {
-            *v = Value::from(v.as_f64().unwrap_or(0.0) + by[i] * 16.0);
-        }
+    if at.quarters != 0
+        && let Some(faces) = e.get_mut("faces").and_then(Value::as_object_mut)
+    {
+        let turned: serde_json::Map<String, Value> = std::mem::take(faces)
+            .into_iter()
+            .map(|(name, mut face)| {
+                // top and bottom textures turn with the part
+                if name == "up" || name == "down" {
+                    let r = face.get("rotation").and_then(Value::as_i64).unwrap_or(0);
+                    let by = i64::from(at.quarters) * 90;
+                    face["rotation"] = Value::from((r + if name == "up" { by } else { 360 - by }).rem_euclid(360));
+                }
+                (at.face(&name), face)
+            })
+            .collect();
+        *faces = turned;
     }
 }
 
@@ -527,6 +601,20 @@ pub fn item_ids(assets: &AssetStack) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn turned_parts() {
+        // the 26.3 straw bed: head turned 180° about y and moved one block in x and z
+        let at = super::Placement::of(Some(&serde_json::json!({ "left_rotation": [0.0, 1.0, 0.0, -0.0], "translation": [1.0, 0.0, 1.0] })));
+        assert_eq!(at.quarters, 2);
+        let mut e = serde_json::json!({ "from": [0, 0, 0], "to": [16, 4, 8], "faces": { "north": {}, "up": {} } });
+        super::shift(&mut e, at);
+        assert_eq!(e["from"], serde_json::json!([0.0, 0.0, 8.0]));
+        assert_eq!(e["to"], serde_json::json!([16.0, 4.0, 16.0]));
+        assert!(e["faces"].get("south").is_some());
+        assert_eq!(e["faces"]["up"]["rotation"], 180);
+        assert_eq!(super::Placement::of(Some(&serde_json::json!({ "translation": [0.0, 0.0, 1.0] }))).quarters, 0);
+    }
+
     #[test]
     fn block_items() {
         assert_eq!(super::block_item("carrots").as_deref(), Some("carrot"));
