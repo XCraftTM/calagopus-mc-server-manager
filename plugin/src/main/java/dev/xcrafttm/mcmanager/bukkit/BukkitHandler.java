@@ -91,6 +91,8 @@ final class BukkitHandler implements BridgeServer.Handler {
                 return control.serverSettings(req);
             case "server.kick_all":
                 return control.kickAll(req);
+            case "server.save":
+                return control.saveAll();
             case "world.settings":
                 return control.worldSettings(req);
             case "world.gamerules.set":

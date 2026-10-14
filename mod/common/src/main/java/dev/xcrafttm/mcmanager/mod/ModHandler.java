@@ -156,6 +156,12 @@ public final class ModHandler {
                 return sync(() -> serverSettings(req));
             case "server.kick_all":
                 return sync(() -> kickAll(req));
+            case "server.save":
+                return sync(() -> {
+                    server.getPlayerList().saveAll();
+                    server.saveAllChunks(true, true, true);
+                    return new JsonObject();
+                });
             case "world.settings":
                 return sync(() -> worldSettings(req));
             case "world.gamerules.set":
@@ -412,7 +418,7 @@ public final class ModHandler {
                 Game.send(requireOnline(online), Game.component(server, a.get("message")));
                 break;
             case "action_bar":
-                requireOnline(online).displayClientMessage(Game.component(server, a.get("message")), true);
+                Game.actionBar(requireOnline(online), Game.component(server, a.get("message")));
                 break;
             case "title": {
                 ServerPlayer p = requireOnline(online);

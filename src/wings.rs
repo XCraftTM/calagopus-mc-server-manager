@@ -148,7 +148,8 @@ impl ServerFs for WingsFs {
     }
 
     async fn rename(&self, dir: &str, from: &str, to: &str) -> anyhow::Result<()> {
-        self.client
+        let r = self
+            .client
             .put_servers_server_files_rename(
                 self.server,
                 &wings_api::servers_server_files_rename::put::RequestBody {
@@ -157,6 +158,10 @@ impl ServerFs for WingsFs {
                 },
             )
             .await?;
+        // Wings skips a rename whose target exists (or whose parent is missing)
+        if r.renamed == 0 {
+            anyhow::bail!("could not rename {from} to {to}");
+        }
         Ok(())
     }
 

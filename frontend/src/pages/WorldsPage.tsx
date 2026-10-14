@@ -45,10 +45,11 @@ import {
   WorldJobBanner,
 } from '../components/WorldActions.tsx';
 import WorldControls from '../components/WorldControls.tsx';
+import { DownloadWorldButton, formatBytes, ImportWorldButton } from '../components/WorldTransfer.tsx';
 import { api, qk } from '../lib/api.ts';
 import { useGameLang, useLangFns } from '../lib/gameData.ts';
-import { useCan, useOverview, useServerUuid } from '../lib/hooks.ts';
-import type { WorldEntry, WorldGroup, WorldRule } from '../lib/types.ts';
+import { relativeTime, useCan, useOverview, useServerUuid } from '../lib/hooks.ts';
+import type { WorldEntry, WorldGroup, WorldGroupStats, WorldRule } from '../lib/types.ts';
 import { useExtTranslations } from '../translations.ts';
 
 const CATEGORIES = ['player', 'mobs', 'spawning', 'drops', 'updates', 'chat', 'misc', 'other'] as const;
@@ -84,11 +85,13 @@ function WorldList({
   selected,
   onSelect,
   sync,
+  stats,
 }: {
   groups: WorldGroup[];
   selected: string;
   onSelect: (id: string) => void;
   sync: ReturnType<typeof useSync>;
+  stats: WorldGroupStats[] | undefined;
 }) {
   const { t } = useExtTranslations();
   const names = useLangFns();
@@ -129,6 +132,7 @@ function WorldList({
                 </Tooltip>
               )}
             </div>
+            <GroupStatsLine stats={stats?.find((s) => s.id === g.id)} />
             {open &&
               g.worlds.map((w) => (
                 <button
@@ -157,6 +161,21 @@ function WorldList({
         );
       })}
     </Card>
+  );
+}
+
+function GroupStatsLine({ stats }: { stats: WorldGroupStats | undefined }) {
+  const { t } = useExtTranslations();
+  if (!stats || (stats.size === null && !stats.last_played)) return null;
+  return (
+    <Text size='xs' c='dimmed' className='mcm-world-group-stats'>
+      {[
+        stats.size !== null ? formatBytes(stats.size) : null,
+        stats.last_played ? t('worlds.lastPlayed', { time: relativeTime(stats.last_played) }) : null,
+      ]
+        .filter(Boolean)
+        .join(' · ')}
+    </Text>
   );
 }
 
@@ -190,6 +209,7 @@ function GameRules({ world, group, syncOn }: { world: WorldEntry; group: WorldGr
   const client = useQueryClient();
   const { addToast } = useToast();
   const lang = useGameLang();
+  const names = useLangFns();
   const key = qk(server, 'world-rules', world.id);
   const { data, isLoading, error } = useQuery({ queryKey: key, queryFn: () => api.worldRules(server, world.id) });
   const [values, setValues] = useState<Record<string, string>>({});
@@ -287,7 +307,7 @@ function GameRules({ world, group, syncOn }: { world: WorldEntry; group: WorldGr
       </Group>
       {sync && (
         <Alert color='blue' icon={<FontAwesomeIcon icon={faLink} />}>
-          {t('worlds.syncOn', { worlds: group.worlds.map((w) => w.folder.split('/').pop()).join(', ') })}
+          {t('worlds.syncOn', { worlds: group.worlds.map((w) => names.dimension(w.id)).join(', ') })}
         </Alert>
       )}
       {CATEGORIES.map((c) => {
@@ -503,6 +523,12 @@ export default function WorldsPage() {
     queryFn: () => api.worlds(server),
     enabled: !overview?.info.is_proxy,
   });
+  const { data: stats } = useQuery({
+    queryKey: qk(server, 'world-stats'),
+    queryFn: () => api.worldStats(server),
+    enabled: !overview?.info.is_proxy,
+    staleTime: 60_000,
+  });
 
   const all = data?.groups.flatMap((g) => g.worlds.map((w) => ({ g, w }))) ?? [];
   const selectedId = params.get('world') ?? all[0]?.w.id ?? '';
@@ -550,8 +576,10 @@ export default function WorldsPage() {
                   selected={current.w.id}
                   onSelect={(id) => set('world', id)}
                   sync={sync}
+                  stats={stats}
                 />
                 {worldsLive && <CreateWorldButton />}
+                <ImportWorldButton canNew={worldsLive} />
               </Stack>
             ) : (
               <Select
@@ -592,6 +620,8 @@ export default function WorldsPage() {
                 </Group>
                 <Group gap='xs'>
                   {!wide && worldsLive && <CreateWorldButton />}
+                  {!wide && <ImportWorldButton canNew={worldsLive} />}
+                  <DownloadWorldButton group={current.g} />
                   <RecreateWorldButton key={current.w.id} world={current.w} running={data.running} live={live} />
                   {deletable && <DeleteWorldButton world={current.w} onDeleted={() => set('world', '')} />}
                 </Group>

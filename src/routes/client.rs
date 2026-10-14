@@ -930,6 +930,57 @@ async fn world_seed(
     json(json!({ "seed": seed.to_string() }))
 }
 
+async fn world_stats(state: GetState, permissions: GetPermissionManager, server: GetServer) -> ApiResponseResult {
+    permissions.has_server_permission(P_SETTINGS)?;
+    let ctx = ctx(&state, server).await?;
+    json(json!({ "groups": crate::world_transfer::stats(&ctx).await.map_err(|e| bad(format!("{e:#}")))? }))
+}
+
+#[derive(Deserialize)]
+struct DownloadPayload {
+    group: String,
+}
+
+/// Saves the world and names its folders; the browser then downloads them with the panel's file
+/// download (which needs the file permission).
+async fn world_download(
+    state: GetState,
+    permissions: GetPermissionManager,
+    server: GetServer,
+    logger: GetServerActivityLogger,
+    shared::Payload(data): shared::Payload<DownloadPayload>,
+) -> ApiResponseResult {
+    permissions.has_server_permission(P_SETTINGS)?;
+    permissions.has_server_permission("files.read-content")?;
+    let ctx = ctx(&state, server).await?;
+    let folders = crate::world_transfer::prepare_download(&ctx, &data.group).await.map_err(|e| bad(format!("{e:#}")))?;
+    logger.log("server:mcmanager.world-download", json!({ "world": data.group, "folders": folders })).await;
+    json(json!({ "root": "/", "files": folders }))
+}
+
+/// Where the browser uploads an archive to import (with the panel's upload, which needs the
+/// file permission).
+async fn world_import_target(permissions: GetPermissionManager) -> ApiResponseResult {
+    permissions.has_server_permission(P_SETTINGS)?;
+    permissions.has_server_permission("files.create")?;
+    json(json!({ "directory": crate::world_transfer::IMPORTS }))
+}
+
+async fn world_import(
+    state: GetState,
+    permissions: GetPermissionManager,
+    server: GetServer,
+    logger: GetServerActivityLogger,
+    shared::Payload(data): shared::Payload<crate::world_transfer::ImportRequest>,
+) -> ApiResponseResult {
+    permissions.has_server_permission(P_SETTINGS)?;
+    permissions.has_server_permission("files.create")?;
+    let ctx = ctx(&state, server).await?;
+    crate::world_transfer::start_import(&ctx, data.clone()).await.map_err(|e| bad(format!("{e:#}")))?;
+    logger.log("server:mcmanager.world-import", json!({ "file": data.file, "mode": data.mode, "name": data.name })).await;
+    json(json!({}))
+}
+
 async fn world_job(permissions: GetPermissionManager, server: GetServer) -> ApiResponseResult {
     permissions.has_server_permission(P_SETTINGS)?;
     json(json!({ "job": crate::world_ops::job(server.0.uuid) }))
@@ -1289,6 +1340,9 @@ pub fn router(state: &State) -> OpenApiRouter<State> {
         .route("/worlds/recreate", post(world_recreate))
         .route("/worlds/seed", put(world_seed))
         .route("/worlds/job", get(world_job))
+        .route("/worlds/stats", get(world_stats))
+        .route("/worlds/download", post(world_download))
+        .route("/worlds/import", get(world_import_target).post(world_import))
         .route("/item-templates", get(item_templates))
         .route("/item-templates/{slot}", put(set_item_template))
         .route("/items/parse", post(parse_item))

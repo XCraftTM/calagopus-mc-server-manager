@@ -187,6 +187,31 @@ pub struct WorldGroup {
     pub worlds: Vec<WorldEntry>,
 }
 
+#[cfg(test)]
+impl WorldEntry {
+    pub(crate) fn test(folder: &str, world_folder: &str) -> Self {
+        WorldEntry {
+            id: format!("test:{folder}"),
+            environment: "overworld",
+            folder: folder.into(),
+            world_folder: world_folder.into(),
+            main_world: false,
+            seed: None,
+            players: None,
+            name: None,
+            managed: false,
+            source: RuleSource { level: world_folder.into(), saved: None },
+        }
+    }
+}
+
+#[cfg(test)]
+impl WorldGroup {
+    pub(crate) fn test(id: &str, main: bool, worlds: Vec<WorldEntry>) -> Self {
+        WorldGroup { id: id.into(), main, shared_rules: false, worlds }
+    }
+}
+
 #[derive(Serialize, Clone, Debug, utoipa::ToSchema)]
 pub struct Worlds {
     pub running: bool,

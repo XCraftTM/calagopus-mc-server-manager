@@ -248,6 +248,21 @@ final class Control {
         });
     }
 
+    /** Writes players and every loaded world to disk (before a world download). */
+    JsonElement saveAll() throws Exception {
+        return Sync.global(plugin, () -> {
+            Bukkit.savePlayers();
+            for (org.bukkit.World w : Bukkit.getWorlds()) {
+                try {
+                    w.save();
+                } catch (UnsupportedOperationException e) {
+                    // Folia saves regions on their own threads
+                }
+            }
+            return new JsonObject();
+        });
+    }
+
     // ---------------------------------------------------------------- players
 
     /** Op, deop and the whitelist: through the API when the server knows the player's name. */

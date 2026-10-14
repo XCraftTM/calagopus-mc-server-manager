@@ -36,6 +36,7 @@ mod wings;
 mod worlds;
 mod world_ops;
 mod world_settings;
+mod world_transfer;
 
 pub const PACKAGE: &str = "dev.xcrafttm.mcmanager";
 

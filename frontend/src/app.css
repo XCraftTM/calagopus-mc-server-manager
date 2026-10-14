@@ -1695,3 +1695,7 @@
   border-radius: var(--mantine-radius-sm);
   background: color-mix(in srgb, var(--mantine-color-red-9) 25%, transparent);
 }
+
+.mcm-world-group-stats {
+  padding: 0 8px 4px 30px;
+}

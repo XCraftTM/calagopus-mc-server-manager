@@ -162,13 +162,18 @@ impl SeedChoice {
 
 #[derive(Serialize, Clone, Debug, Default, utoipa::ToSchema)]
 pub struct Job {
-    /// `kicking`, `stopping`, `deleting`, `settings`, `starting`, `done` or `failed`
+    /// `recreate` or `import`
+    pub kind: String,
+    /// `kicking`, `stopping`, `deleting`, `settings`, `extracting`, `inspecting`, `backup`,
+    /// `placing`, `loading`, `starting`, `done` or `failed`
     pub step: String,
     pub world: String,
     pub error: Option<String>,
     /// Unix ms.
     pub started: i64,
     pub finished: Option<i64>,
+    /// What an import found (name, version, resource pack, …).
+    pub detail: Option<Value>,
 }
 
 static JOBS: LazyLock<Mutex<HashMap<uuid::Uuid, Job>>> = LazyLock::new(Default::default);
@@ -177,10 +182,72 @@ pub fn job(server: uuid::Uuid) -> Option<Job> {
     JOBS.lock().get(&server).cloned()
 }
 
-fn set_step(server: uuid::Uuid, step: &str) {
+pub(crate) fn set_step(server: uuid::Uuid, step: &str) {
     if let Some(j) = JOBS.lock().get_mut(&server) {
         j.step = step.into();
     }
+}
+
+pub(crate) fn set_detail(server: uuid::Uuid, detail: Value) {
+    if let Some(j) = JOBS.lock().get_mut(&server) {
+        j.detail = Some(detail);
+    }
+}
+
+/// Registers a job, unless one is still running.
+pub(crate) fn begin_job(server: uuid::Uuid, kind: &str, world: &str) -> anyhow::Result<()> {
+    let mut jobs = JOBS.lock();
+    if jobs.get(&server).is_some_and(|j| j.finished.is_none()) {
+        anyhow::bail!("another world job is running");
+    }
+    jobs.insert(
+        server,
+        Job { kind: kind.into(), step: "queued".into(), world: world.into(), started: chrono::Utc::now().timestamp_millis(), ..Default::default() },
+    );
+    Ok(())
+}
+
+pub(crate) fn finish_job(server: uuid::Uuid, result: anyhow::Result<()>) {
+    let mut jobs = JOBS.lock();
+    if let Some(j) = jobs.get_mut(&server) {
+        j.finished = Some(chrono::Utc::now().timestamp_millis());
+        match result {
+            Ok(()) => j.step = "done".into(),
+            Err(e) => {
+                j.step = "failed".into();
+                j.error = Some(format!("{e:#}"));
+            }
+        }
+    }
+}
+
+/// Kicks everyone and stops the server; `true` when it was running.
+pub(crate) async fn stop_server(ctx: &Ctx, message: &str) -> anyhow::Result<bool> {
+    let server = ctx.uuid();
+    if !crate::quick_settings::running(ctx).await {
+        return Ok(false);
+    }
+    set_step(server, "kicking");
+    if !matches!(ctx.bridge_optional("server.kick_all", serde_json::json!({ "message": message })).await, Ok(Some(_))) {
+        let _ = ctx.console(vec![format!("kick @a {message}")]).await;
+    }
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    set_step(server, "stopping");
+    power(ctx, wings_api::ServerPowerAction::Stop).await?;
+    if !wait_offline(ctx, 180).await {
+        power(ctx, wings_api::ServerPowerAction::Kill).await?;
+        if !wait_offline(ctx, 30).await {
+            anyhow::bail!("the server didn't stop");
+        }
+    }
+    // the last saves land just before the process ends
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    Ok(true)
+}
+
+pub(crate) async fn start_server(ctx: &Ctx) -> anyhow::Result<()> {
+    set_step(ctx.uuid(), "starting");
+    power(ctx, wings_api::ServerPowerAction::Start).await
 }
 
 fn busy(server: uuid::Uuid) -> bool {
@@ -225,28 +292,9 @@ struct Plan {
 async fn run(ctx: Ctx, plan: Plan, message: String) {
     let server = ctx.uuid();
     let result: anyhow::Result<()> = async {
-        let was_running = crate::quick_settings::running(&ctx).await;
-        if was_running {
-            set_step(server, "kicking");
-            if !matches!(ctx.bridge_optional("server.kick_all", serde_json::json!({ "message": message })).await, Ok(Some(_))) {
-                let _ = ctx.console(vec![format!("kick @a {message}")]).await;
-            }
-            tokio::time::sleep(Duration::from_secs(1)).await;
-            set_step(server, "stopping");
-            power(&ctx, wings_api::ServerPowerAction::Stop).await?;
-            if !wait_offline(&ctx, 180).await {
-                power(&ctx, wings_api::ServerPowerAction::Kill).await?;
-                if !wait_offline(&ctx, 30).await {
-                    anyhow::bail!("the server didn't stop");
-                }
-            }
-        }
+        let was_running = stop_server(&ctx, &message).await?;
         set_step(server, "deleting");
         let fs: &dyn ServerFs = &ctx.fs;
-        if was_running {
-            // the last saves land just before the process ends
-            tokio::time::sleep(Duration::from_secs(3)).await;
-        }
         for attempt in 0..3 {
             let mut targets = plan.delete.clone();
             for (dir, keep) in &plan.clear {
@@ -285,31 +333,26 @@ async fn run(ctx: Ctx, plan: Plan, message: String) {
             set_managed(fs, name, Some(spec.clone())).await?;
         }
         if was_running {
-            set_step(server, "starting");
-            power(&ctx, wings_api::ServerPowerAction::Start).await?;
+            start_server(&ctx).await?;
         }
         Ok(())
     }
     .await;
     // the world folders changed: detect them again
     ctx.info(true).await.ok();
-    let mut jobs = JOBS.lock();
-    if let Some(j) = jobs.get_mut(&server) {
-        j.finished = Some(chrono::Utc::now().timestamp_millis());
-        match result {
-            Ok(()) => j.step = "done".into(),
-            Err(e) => {
-                j.step = "failed".into();
-                j.error = Some(format!("{e:#}"));
-            }
-        }
-    }
+    finish_job(server, result);
 }
 
 fn start_job(ctx: &Ctx, plan: Plan, message: String) {
     JOBS.lock().insert(
         ctx.uuid(),
-        Job { step: "queued".into(), world: plan.world.clone(), started: chrono::Utc::now().timestamp_millis(), ..Default::default() },
+        Job {
+            kind: "recreate".into(),
+            step: "queued".into(),
+            world: plan.world.clone(),
+            started: chrono::Utc::now().timestamp_millis(),
+            ..Default::default()
+        },
     );
     let state = ctx.state.clone();
     let server = ctx.server.clone();

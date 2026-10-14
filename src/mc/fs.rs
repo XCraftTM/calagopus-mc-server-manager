@@ -24,7 +24,8 @@ pub trait ServerFs: Send + Sync {
     async fn create_dir(&self, path: &str) -> anyhow::Result<()>;
     /// Deletes files or folders (names inside `dir`).
     async fn delete(&self, dir: &str, names: &[String]) -> anyhow::Result<()>;
-    /// Renames `from` to `to` inside `dir`.
+    /// Renames (or moves: `to` may name another folder) `from` to `to` inside `dir`. Fails when
+    /// `to` exists.
     async fn rename(&self, dir: &str, from: &str, to: &str) -> anyhow::Result<()>;
     /// Hashes of several files at once, by path. `algorithm`: `sha1`, `sha256` or `curseforge`
     /// (CurseForge's MurmurHash2 fingerprint, as a decimal number).
@@ -120,7 +121,12 @@ impl ServerFs for LocalFs {
     }
 
     async fn rename(&self, dir: &str, from: &str, to: &str) -> anyhow::Result<()> {
-        tokio::fs::rename(self.resolve(dir).join(from), self.resolve(dir).join(to)).await?;
+        let to = self.resolve(dir).join(to);
+        // like Wings: an existing target isn't replaced
+        if tokio::fs::try_exists(&to).await.unwrap_or(false) {
+            anyhow::bail!("{} exists", to.display());
+        }
+        tokio::fs::rename(self.resolve(dir).join(from), to).await?;
         Ok(())
     }
 

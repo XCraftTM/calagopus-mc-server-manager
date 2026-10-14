@@ -431,14 +431,32 @@ export function WorldJobBanner() {
       setShownDone(job.finished);
       client.invalidateQueries({ queryKey: qk(server, 'worlds') });
       client.invalidateQueries({ queryKey: qk(server, 'world-rules') });
+      client.invalidateQueries({ queryKey: qk(server, 'world-stats') });
     }
   }, [job?.finished]);
   // finished jobs stay visible for a minute
   if (!job || (job.finished && Date.now() - job.finished > 60_000)) return null;
   const color = job.step === 'failed' ? 'red' : job.step === 'done' ? 'green' : 'blue';
+  const d = job.detail;
   return (
-    <Alert color={color} title={t('worlds.job.title', { world: names.dimension(job.world) })}>
-      {job.step === 'failed' ? (job.error ?? t('worlds.job.failed', {})) : t(`worlds.job.steps.${job.step}`, {})}
+    <Alert
+      color={color}
+      title={
+        job.kind === 'import'
+          ? t('worlds.job.importTitle', { world: job.world })
+          : t('worlds.job.title', { world: names.dimension(job.world) })
+      }
+    >
+      <Stack gap={4}>
+        <span>
+          {job.step === 'failed' ? (job.error ?? t('worlds.job.failed', {})) : t(`worlds.job.steps.${job.step}`, {})}
+        </span>
+        {d?.level_name && (
+          <Text size='sm'>{t('worlds.transfer.found', { name: d.level_name, version: d.version ?? '?' })}</Text>
+        )}
+        {d?.resource_pack && <Text size='sm'>{t('worlds.transfer.resourcePack', { file: d.resource_pack })}</Text>}
+        {d?.datapacks && job.step === 'done' && <Text size='sm'>{t('worlds.transfer.datapacks', {})}</Text>}
+      </Stack>
     </Alert>
   );
 }

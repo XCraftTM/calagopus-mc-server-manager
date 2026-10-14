@@ -444,6 +444,14 @@ final class Game {
         return reply;
     }
 
+    static void actionBar(ServerPlayer p, Component message) {
+        //#if MC >= 1.17
+        p.connection.send(new net.minecraft.network.protocol.game.ClientboundSetActionBarTextPacket(message));
+        //#else
+        p.displayClientMessage(message, true);
+        //#endif
+    }
+
     static void title(ServerPlayer p, Component title, Component subtitle, int in, int stay, int out) {
         //#if MC >= 1.17
         p.connection.send(new ClientboundSetTitlesAnimationPacket(in, stay, out));

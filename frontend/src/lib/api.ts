@@ -39,6 +39,8 @@ import type {
   TexturePackPreferences,
   WorldAction,
   WorldGeneration,
+  WorldGroupStats,
+  WorldImportRequest,
   WorldJob,
   WorldRules,
   WorldState,
@@ -183,6 +185,14 @@ export const api = {
   ) => (await axiosInstance.post<{ mode: 'live' | 'restart' }>(`${base(server)}/worlds/recreate`, body)).data,
   setWorldSeed: async (server: string, world: string, seed: string) =>
     (await axiosInstance.put<{ seed: string }>(`${base(server)}/worlds/seed`, { world, seed })).data,
+  worldStats: async (server: string) =>
+    (await axiosInstance.get<{ groups: WorldGroupStats[] }>(`${base(server)}/worlds/stats`)).data.groups,
+  worldDownload: async (server: string, group: string) =>
+    (await axiosInstance.post<{ root: string; files: string[] }>(`${base(server)}/worlds/download`, { group })).data,
+  worldImportTarget: async (server: string) =>
+    (await axiosInstance.get<{ directory: string }>(`${base(server)}/worlds/import`)).data.directory,
+  worldImport: async (server: string, request: WorldImportRequest) =>
+    axiosInstance.post(`${base(server)}/worlds/import`, request),
   worldJob: async (server: string) =>
     (await axiosInstance.get<{ job: WorldJob | null }>(`${base(server)}/worlds/job`)).data.job,
   datapacks: async (server: string) => (await axiosInstance.get<Datapacks>(`${base(server)}/worlds/datapacks`)).data,

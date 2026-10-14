@@ -300,24 +300,31 @@ function ListControls({
     label: t(`players.sort.${SORT_LABELS[v]}` as 'players.sort.name', {}),
   }));
   if (compact) {
+    // the buttons get their own row: the docked list is narrow
     return (
-      <Group gap={6} wrap='nowrap'>
-        {extra}
-        <Select
-          className='min-w-0 flex-1'
-          size='xs'
-          value={prefs.filter}
-          onChange={(v) => v && prefs.setFilter(v as Filter)}
-          data={filterData}
-        />
-        <Select
-          className='min-w-0 flex-1'
-          size='xs'
-          value={prefs.sort}
-          onChange={(v) => v && prefs.setSort(v as Sort)}
-          data={sortData}
-        />
-      </Group>
+      <Stack gap={6}>
+        {extra && (
+          <Group gap={6} wrap='nowrap'>
+            {extra}
+          </Group>
+        )}
+        <Group gap={6} wrap='nowrap'>
+          <Select
+            className='min-w-0 flex-1'
+            size='xs'
+            value={prefs.filter}
+            onChange={(v) => v && prefs.setFilter(v as Filter)}
+            data={filterData}
+          />
+          <Select
+            className='min-w-0 flex-1'
+            size='xs'
+            value={prefs.sort}
+            onChange={(v) => v && prefs.setSort(v as Sort)}
+            data={sortData}
+          />
+        </Group>
+      </Stack>
     );
   }
   return (

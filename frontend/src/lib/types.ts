@@ -839,11 +839,49 @@ export interface WorldGeneration {
 }
 
 export interface WorldJob {
-  step: 'queued' | 'kicking' | 'stopping' | 'deleting' | 'settings' | 'starting' | 'done' | 'failed';
+  kind: 'recreate' | 'import';
+  step:
+    | 'queued'
+    | 'kicking'
+    | 'stopping'
+    | 'deleting'
+    | 'settings'
+    | 'extracting'
+    | 'inspecting'
+    | 'backup'
+    | 'placing'
+    | 'loading'
+    | 'starting'
+    | 'done'
+    | 'failed';
   world: string;
+  /** imports: what the archive held */
+  detail: {
+    level_name?: string | null;
+    version?: string | null;
+    nether?: boolean;
+    end?: boolean;
+    resource_pack?: string | null;
+    datapacks?: boolean;
+  } | null;
   error: string | null;
   started: number;
   finished: number | null;
+}
+
+export interface WorldGroupStats {
+  id: string;
+  size: number | null;
+  last_played: number | null;
+  folders: string[];
+}
+
+export interface WorldImportRequest {
+  file: string;
+  mode: 'new' | 'replace';
+  name?: string;
+  keep_backup: boolean;
+  dimensions: boolean;
 }
 
 export interface WorldGroup {
