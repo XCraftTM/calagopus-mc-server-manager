@@ -240,7 +240,12 @@ fn group_worlds(layout: &WorldLayout, per_world: bool) -> Vec<WorldGroup> {
         };
         let entry = WorldEntry {
             id: d.id.clone(),
-            environment: environment(&d.id, per_world),
+            // extra worlds of old Bukkit keep a nether's or end's chunks in DIM-1/DIM1
+            environment: match d.path.rsplit('/').next() {
+                Some("DIM-1") if d.id.starts_with("bukkit:") => "nether",
+                Some("DIM1") if d.id.starts_with("bukkit:") => "end",
+                _ => environment(&d.id, per_world),
+            },
             folder: d.path.clone(),
             world_folder: d.world_folder.clone(),
             main_world: main && d.id == "minecraft:overworld",
@@ -350,11 +355,23 @@ async fn discover_impl(ctx: &Ctx, refresh: bool) -> anyhow::Result<(Worlds, bool
         for live in v["worlds"].as_array().cloned().unwrap_or_default() {
             let (Some(dim), Some(name)) = (live["dimension"].as_str(), live["name"].as_str()) else { continue };
             let bukkit_id = format!("bukkit:{name}");
-            let Some(w) = worlds.groups.iter_mut().flat_map(|g| g.worlds.iter_mut()).find(|w| w.id == dim || w.id == bukkit_id) else { continue };
+            let Some(w) = worlds.groups.iter_mut().flat_map(|g| g.worlds.iter_mut()).find(|w| w.id == dim || w.id == bukkit_id) else {
+                // a world the cached layout doesn't know yet (made or loaded since): look again once
+                if !refresh {
+                    return Box::pin(discover_impl(ctx, true)).await;
+                }
+                continue;
+            };
             w.seed = live["seed"].as_i64().map(|s| s.to_string()).or(w.seed.take());
             w.players = live["players"].as_i64();
             w.name = Some(name.to_string());
             w.managed = live["managed"].as_bool().unwrap_or(false);
+            match live["environment"].as_str() {
+                Some("nether") => w.environment = "nether",
+                Some("the_end") => w.environment = "end",
+                Some("normal") if w.id.starts_with("bukkit:") => w.environment = "overworld",
+                _ => {}
+            }
         }
     }
     Ok((worlds, bukkit, layout))

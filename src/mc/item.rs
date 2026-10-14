@@ -254,6 +254,16 @@ fn profile_texture(props: Option<&Vec<Tag>>) -> Option<String> {
 
 /// Builds the view of an item compound. `slot` comes from the surrounding container.
 pub fn view(item: &Compound, slot: Option<i32>) -> ItemView {
+    // 1.12 and older: shown as the item it became in 1.13 (the raw data stays as the server has it)
+    if crate::mc::legacy::is_legacy_item(item) {
+        let mut v = view_current(&crate::mc::legacy::upgrade_item(item), slot);
+        v.raw = snbt::compound_to_snbt(item);
+        return v;
+    }
+    view_current(item, slot)
+}
+
+fn view_current(item: &Compound, slot: Option<i32>) -> ItemView {
     let id = item.get_str("id").map(normalize_id).unwrap_or_else(|| "minecraft:air".into());
     let count = item.get_i64("count").or_else(|| item.get_i64("Count")).unwrap_or(1) as i32;
     let mut v = ItemView {
@@ -513,6 +523,17 @@ fn ench_tag(list: &[Enchant], dv: i32) -> Tag {
 
 /// Builds the NBT compound for an item for a server running `dv`. Returns `None` for air.
 pub fn build(spec: &ItemSpec, dv: i32) -> anyhow::Result<Option<Compound>> {
+    let item = build_current(spec, dv)?;
+    // 1.12 and older: built like for 1.13, then turned into the old format
+    Ok(match item {
+        Some(c) if dv < crate::mc::legacy::DV_FLATTENING && !crate::mc::legacy::is_legacy_item(&c) && !c.contains_key("components") => {
+            Some(crate::mc::legacy::downgrade_item(&c, dv))
+        }
+        other => other,
+    })
+}
+
+fn build_current(spec: &ItemSpec, dv: i32) -> anyhow::Result<Option<Compound>> {
     if let Some(raw) = &spec.raw {
         let c = snbt::parse_compound(raw)?;
         if c.get_str("id").is_none() {

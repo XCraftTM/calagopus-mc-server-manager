@@ -427,6 +427,8 @@ export default function InventoryTab({ detail }: { detail: PlayerDetail }) {
               <PlayerInventory
                 inventory={view.inventory}
                 equipment={view.equipment}
+                // the off-hand came with 1.9 (data version 169)
+                offhand={view.data_version >= 169}
                 selected={view.selected_slot}
                 editable={editable}
                 center={

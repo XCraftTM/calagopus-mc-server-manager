@@ -71,18 +71,56 @@ impl Generation {
     }
 
     /// The flat generator settings (`server.properties` `generator-settings`, Bukkit's
-    /// `WorldCreator.generatorSettings`).
-    fn flat_settings(&self) -> Option<String> {
+    /// `WorldCreator.generatorSettings`) for a server of data version `dv`.
+    fn flat_settings(&self, dv: i32) -> Option<String> {
         if self.kind != "flat" {
             return None;
+        }
+        if dv < crate::mc::legacy::DV_FLATTENING {
+            return self.legacy_flat_settings(dv);
         }
         let (_, layers, biome, features) = PRESETS.iter().find(|p| Some(p.0) == self.preset.as_deref())?;
         let layers: Vec<Value> = layers.iter().map(|(b, h)| json!({ "block": format!("minecraft:{b}"), "height": h })).collect();
         Some(json!({ "layers": layers, "biome": format!("minecraft:{biome}"), "features": features, "lakes": false }).to_string())
     }
 
-    fn level_type(&self) -> String {
-        format!("minecraft:{}", self.kind)
+    /// 1.8–1.12: the preset string ("version;layers;biome id;features"), with the presets as those
+    /// versions defined them (their block names and heights, numeric biomes).
+    fn legacy_flat_settings(&self, dv: i32) -> Option<String> {
+        let (layers, biome, features) = match self.preset.as_deref()? {
+            "classic_flat" => ("minecraft:bedrock,2*minecraft:dirt,minecraft:grass", 1, "village"),
+            "tunnelers_dream" => ("minecraft:bedrock,230*minecraft:stone,5*minecraft:dirt,minecraft:grass", 3, "biome_1,dungeon,decoration,stronghold,mineshaft"),
+            "water_world" => ("minecraft:bedrock,5*minecraft:stone,5*minecraft:dirt,5*minecraft:sand,90*minecraft:water", 24, "biome_1,oceanmonument"),
+            "overworld" => (
+                "minecraft:bedrock,59*minecraft:stone,3*minecraft:dirt,minecraft:grass",
+                1,
+                "village,biome_1,decoration,stronghold,mineshaft,dungeon,lake,lava_lake",
+            ),
+            "snowy_kingdom" => ("minecraft:bedrock,59*minecraft:stone,3*minecraft:dirt,minecraft:grass,minecraft:snow_layer", 12, "village,biome_1"),
+            "bottomless_pit" => ("2*minecraft:cobblestone,3*minecraft:dirt,minecraft:grass", 1, "village,biome_1"),
+            "desert" => ("minecraft:bedrock,3*minecraft:stone,52*minecraft:sandstone,8*minecraft:sand", 2, "village,biome_1,decoration,stronghold,mineshaft,dungeon"),
+            "redstone_ready" => ("minecraft:bedrock,3*minecraft:stone,52*minecraft:sandstone", 2, ""),
+            // the void biome came with 1.9
+            "the_void" => ("minecraft:air", if dv >= 169 { 127 } else { 1 }, "decoration"),
+            _ => return None,
+        };
+        let structures = ["village", "biome_1", "stronghold", "mineshaft", "oceanmonument", "dungeon"];
+        let features: Vec<&str> = features.split(',').filter(|f| !f.is_empty() && (self.structures || !structures.contains(f))).collect();
+        Some(format!("3;{layers};{biome};{}", features.join(",")))
+    }
+
+    /// `server.properties` `level-type`: preset ids since 1.19, the old world type names before.
+    fn level_type(&self, dv: i32) -> String {
+        if dv >= 3105 {
+            return format!("minecraft:{}", self.kind);
+        }
+        match self.kind.as_str() {
+            "flat" => "flat",
+            "large_biomes" => "largeBiomes",
+            "amplified" => "amplified",
+            _ => "default",
+        }
+        .into()
     }
 }
 
@@ -306,12 +344,12 @@ async fn set_managed(fs: &dyn ServerFs, name: &str, spec: Option<Value>) -> anyh
     fs.write(MANAGED, serde_json::to_string_pretty(&all)?.into_bytes()).await
 }
 
-fn plugin_spec(generation: &Generation, seed: Option<i64>, environment: Option<&str>) -> Value {
+fn plugin_spec(generation: &Generation, seed: Option<i64>, environment: Option<&str>, dv: i32) -> Value {
     let mut spec = json!({ "type": generation.kind, "structures": generation.structures });
     if let Some(s) = seed {
         spec["seed"] = json!(s);
     }
-    if let Some(g) = generation.flat_settings() {
+    if let Some(g) = generation.flat_settings(dv) {
         spec["generator_settings"] = json!(g);
     }
     if let Some(e) = environment {
@@ -336,6 +374,11 @@ pub struct CreateRequest {
     pub seed: Option<String>,
 }
 
+/// The server's data version (the newest format when unknown).
+async fn server_dv(ctx: &Ctx) -> i32 {
+    ctx.info(false).await.ok().and_then(|i| i.data_version).unwrap_or(i32::MAX)
+}
+
 pub async fn create(ctx: &Ctx, req: &CreateRequest) -> anyhow::Result<Value> {
     req.generation.validate()?;
     let name = req.name.trim().to_lowercase();
@@ -349,8 +392,10 @@ pub async fn create(ctx: &Ctx, req: &CreateRequest) -> anyhow::Result<Value> {
     if !bukkit || !worlds.running {
         anyhow::bail!("new worlds need a running Spigot or Paper server with the helper plugin");
     }
-    let seed = req.seed.as_deref().and_then(parse_seed);
-    let spec = plugin_spec(&req.generation, seed, Some(&req.environment));
+    // no seed (or "random"): the server picks one
+    let seed = req.seed.as_deref().filter(|s| !s.trim().eq_ignore_ascii_case("random")).and_then(parse_seed);
+    let dv = server_dv(ctx).await;
+    let spec = plugin_spec(&req.generation, seed, Some(&req.environment), dv);
     let r = ctx
         .bridge("world.create", json!({ "name": name, "spec": spec }))
         .await
@@ -436,7 +481,7 @@ pub async fn recreate(ctx: &Ctx, req: &RecreateRequest) -> anyhow::Result<Recrea
     let seed = req.seed.resolve(current)?;
 
     if can_live(worlds.running, bukkit, w) {
-        let spec = plugin_spec(&req.generation, seed, None);
+        let spec = plugin_spec(&req.generation, seed, None, server_dv(ctx).await);
         ctx.bridge("world.recreate", json!({ "dimension": worlds::live_key(w), "spec": spec, "message": "This world is being recreated." }))
             .await
             .map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -474,8 +519,11 @@ pub async fn recreate(ctx: &Ctx, req: &RecreateRequest) -> anyhow::Result<Recrea
             plan.delete.push((String::new(), extra));
         }
         plan.properties.insert("level-seed".into(), seed.map(|s| s.to_string()).unwrap_or_default());
-        plan.properties.insert("level-type".into(), req.generation.level_type());
-        plan.properties.insert("generator-settings".into(), req.generation.flat_settings().unwrap_or_else(|| "{}".into()));
+        let dv = server_dv(ctx).await;
+        plan.properties.insert("level-type".into(), req.generation.level_type(dv));
+        // before 1.13 the setting is a preset string (empty for other world types)
+        let empty = if dv < crate::mc::legacy::DV_FLATTENING { "" } else { "{}" };
+        plan.properties.insert("generator-settings".into(), req.generation.flat_settings(dv).unwrap_or_else(|| empty.into()));
         plan.properties.insert("generate-structures".into(), req.generation.structures.to_string());
     } else {
         // one dimension or extra world: its folder goes; the game makes it again on the next start
@@ -486,7 +534,7 @@ pub async fn recreate(ctx: &Ctx, req: &RecreateRequest) -> anyhow::Result<Recrea
         let world_name = w.name.clone().unwrap_or_else(|| name.clone());
         if managed_worlds.contains_key(&world_name) {
             let env = managed_worlds[&world_name]["environment"].as_str().map(str::to_string);
-            plan.managed = Some((world_name, plugin_spec(&req.generation, seed, env.as_deref())));
+            plan.managed = Some((world_name, plugin_spec(&req.generation, seed, env.as_deref(), server_dv(ctx).await)));
         } else if req.generation.kind != "normal" || req.seed_is_custom() {
             anyhow::bail!("this world comes back with the main world's settings; start the server (with the helper plugin) to recreate it with others");
         }
@@ -554,9 +602,20 @@ mod tests {
     }
 
     #[test]
+    fn legacy_flat_presets() {
+        let g = super::Generation { kind: "flat".into(), preset: Some("classic_flat".into()), structures: true };
+        assert_eq!(g.flat_settings(99).unwrap(), "3;minecraft:bedrock,2*minecraft:dirt,minecraft:grass;1;village");
+        assert_eq!(g.level_type(1343), "flat");
+        assert_eq!(g.level_type(4000), "minecraft:flat");
+        let void = super::Generation { kind: "flat".into(), preset: Some("the_void".into()), structures: false };
+        assert_eq!(void.flat_settings(1343).unwrap(), "3;minecraft:air;127;decoration");
+        assert_eq!(void.flat_settings(99).unwrap(), "3;minecraft:air;1;decoration");
+    }
+
+    #[test]
     fn flat_presets() {
         let g = super::Generation { kind: "flat".into(), preset: Some("the_void".into()), structures: false };
-        let s: serde_json::Value = serde_json::from_str(&g.flat_settings().unwrap()).unwrap();
+        let s: serde_json::Value = serde_json::from_str(&g.flat_settings(i32::MAX).unwrap()).unwrap();
         assert_eq!(s["biome"], "minecraft:the_void");
         assert_eq!(s["layers"][0]["block"], "minecraft:air");
         assert!(g.validate().is_ok());

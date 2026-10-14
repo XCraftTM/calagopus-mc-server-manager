@@ -127,10 +127,22 @@ final class WorldManager {
     }
 
     private static void deleteTree(Path f) throws IOException {
-        if (!Files.exists(f)) return;
-        try (Stream<Path> walk = Files.walk(f)) {
-            for (Path p : (Iterable<Path>) walk.sorted(Comparator.reverseOrder())::iterator) Files.deleteIfExists(p);
+        // old servers still write chunks of an unloaded world for a moment (their file IO thread):
+        // delete until the folder stays gone
+        for (int attempt = 0; attempt < 10 && Files.exists(f); attempt++) {
+            try (Stream<Path> walk = Files.walk(f)) {
+                for (Path p : (Iterable<Path>) walk.sorted(Comparator.reverseOrder())::iterator) Files.deleteIfExists(p);
+            } catch (IOException | java.io.UncheckedIOException e) {
+                // something was written while walking: next round
+            }
+            try {
+                Thread.sleep(attempt == 0 ? 500 : 250);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                break;
+            }
         }
+        if (Files.exists(f)) throw new IOException("could not delete " + f);
     }
 
     private static String message(JsonObject req, String fallback) {
@@ -185,6 +197,8 @@ final class WorldManager {
             if (Bukkit.getWorld(name) != null) throw new IllegalArgumentException("a world named " + name + " exists");
             World w = Bukkit.createWorld(creator(name, spec));
             if (w == null) throw new IllegalStateException("the server didn't create the world");
+            // writes level.dat now (old versions only do on the next save; the panel finds worlds by it)
+            w.save();
             remember(name, spec);
             JsonObject r = new JsonObject();
             r.addProperty("dimension", BukkitHandler.dimension(w));
@@ -237,6 +251,7 @@ final class WorldManager {
         return Sync.global(plugin, () -> {
             World made = Bukkit.createWorld(creator(name, spec));
             if (made == null) throw new IllegalStateException("the server didn't create the world again");
+            made.save();
             // extra worlds have to be loaded again on the next start; the main world's nether and end load anyway
             if (!name.equals(Bukkit.getWorlds().get(0).getName() + "_nether") && !name.equals(Bukkit.getWorlds().get(0).getName() + "_the_end")) {
                 remember(name, spec);

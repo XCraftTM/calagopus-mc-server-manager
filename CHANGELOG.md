@@ -11,6 +11,14 @@ All notable changes to this project are documented here. The format follows
   newer: one jar, newer APIs only where the server has them, item NBT through Item-NBT-API before Paper's item
   serialization, unix sockets through junixsocket before Java 16.
 
+- Minecraft 1.8–1.12 in the panel: old items (ids with damage values, numeric enchantments, potions and spawn
+  eggs by damage value, § names) are shown as the items they became in 1.13 and written back in the old format;
+  old chunks on the map, old statistics, the achievements of 1.8–1.11 as their own tree, difficulty and game mode
+  as numbers in `server.properties`, superflat presets and world types in the old formats. The tables come from
+  the game's own data fixers. These versions are drawn with 1.13.2's textures (still the old look).
+- GUI images (hearts, hunger, armor, air, the XP bar, empty armor slots, advancement frames and tabs) for every
+  version before 1.20.2, cut out of the old shared sheets.
+
 ### Changed
 
 - With the helper plugin, settings change through the Bukkit API instead of console commands: Quick Settings
@@ -21,6 +29,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- Extra worlds made by the panel on old servers show up at once (saved right away), nether/end extra worlds of
+  old Bukkit servers have the right type, and deleting a world waits until old servers stopped writing it.
 - The helper plugin and Velocity plugin never answered requests on Java 16–20 (Paper 1.17–1.20.4 on Java 17):
   reading and writing the panel's socket waited on each other.
 

@@ -282,7 +282,12 @@ fn special_texture(assets: &AssetStack, kind: &str, texture: Option<&str>, id: &
             .find(|p| assets.read(p).is_some())
             .map(str::to_string);
     }
-    special_texture_path(kind, texture, id)
+    let path = special_texture_path(kind, texture, id)?;
+    // the default skin moved in 1.19.3
+    if path.ends_with("/player/wide/steve.png") && assets.read(&path).is_none() {
+        return Some("assets/minecraft/textures/entity/steve.png".into());
+    }
+    Some(path)
 }
 
 fn special_texture_path(kind: &str, texture: Option<&str>, id: &str) -> Option<String> {
@@ -559,6 +564,9 @@ pub fn resolve(assets: &AssetStack, id: &str, ctx: &Context) -> ResolvedModel {
                 Some("decorated_pot")
             } else if path.ends_with("_banner") {
                 Some("banner")
+            } else if path == "player_head" {
+                // the frontend draws it from the item's profile
+                Some("player_head")
             } else if path.ends_with("_head") || path.ends_with("_skull") {
                 Some("head")
             } else {

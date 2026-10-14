@@ -476,7 +476,11 @@ async fn item_ids(state: GetState, permissions: GetPermissionManager, server: Ge
     permissions.has_server_permission(P_READ)?;
     let ctx = ctx(&state, server).await?;
     let stack = ctx.assets_for(user.uuid).await.map_err(|e| bad(format!("{e:#}")))?;
-    let ids = tokio::task::spawn_blocking(move || models::item_ids(&stack)).await.map_err(bad)?;
+    let mut ids = tokio::task::spawn_blocking(move || models::item_ids(&stack)).await.map_err(bad)?;
+    // before 1.13 the assets are 1.13.2's: only what the old server has
+    if ctx.info(false).await.ok().and_then(|i| i.data_version).is_some_and(|dv| dv < crate::mc::legacy::DV_FLATTENING) {
+        ids.retain(|id| crate::mc::legacy::has_item(id));
+    }
     json(json!({ "items": ids }))
 }
 

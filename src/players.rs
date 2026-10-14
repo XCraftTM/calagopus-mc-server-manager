@@ -1114,7 +1114,48 @@ pub async fn stats(ctx: &Ctx, uuid: uuid::Uuid) -> anyhow::Result<Value> {
     let _ = ctx.bridge("player.save", json!({ "uuid": uuid })).await;
     let layout = ctx.layout().await?;
     let path = fs::join(&[&layout.stats, &format!("{uuid}.json")]);
-    Ok(fs::read_json::<Value>(&ctx.fs, &path).await.unwrap_or(json!({ "stats": {} })))
+    let stats = fs::read_json::<Value>(&ctx.fs, &path).await.unwrap_or(json!({ "stats": {} }));
+    // 1.12 and older: flat "stat.walkOneCm" keys, shown as their 1.13 statistics
+    Ok(match stats.as_object() {
+        Some(old) if !old.contains_key("stats") && old.keys().any(|k| k.starts_with("stat.") || k.starts_with("achievement.")) => crate::mc::legacy::upgrade_stats(old),
+        _ => stats,
+    })
+}
+
+/// 1.8–1.11 had achievements instead of advancements, kept in the statistics file.
+async fn legacy_achievements(ctx: &Ctx, uuid: uuid::Uuid) -> Option<Advancements> {
+    let layout = ctx.layout().await.ok()?;
+    let path = fs::join(&[&layout.stats, &format!("{uuid}.json")]);
+    let old: serde_json::Map<String, Value> = fs::read_json(&ctx.fs, &path).await.unwrap_or_default();
+    let done: HashMap<String, (bool, Vec<String>)> =
+        crate::mc::legacy::achievements(&old).into_iter().map(|(id, done, progress)| (id, (done, progress))).collect();
+    let id = |a: &str| format!("achievement:{a}");
+    let definitions = crate::mc::legacy::ACHIEVEMENTS
+        .iter()
+        .map(|(a, title, description, icon, parent, challenge)| AdvancementDef {
+            id: id(a),
+            parent: parent.map(id),
+            title: json!({ "text": title }),
+            description: json!({ "text": description }),
+            icon: Some(icon.to_string()),
+            frame: if *challenge { "challenge" } else { "task" }.into(),
+            hidden: false,
+            requirements: 1,
+            background: parent.is_none().then(|| "assets/minecraft/textures/gui/advancements/backgrounds/stone.png".to_string()),
+        })
+        .collect();
+    let progress = crate::mc::legacy::ACHIEVEMENTS
+        .iter()
+        .filter_map(|(a, ..)| {
+            let (done, visited) = done.get(*a)?;
+            Some(AdvancementProgress {
+                id: id(a),
+                done: *done,
+                criteria: visited.iter().map(|b| (b.clone(), String::new())).collect(),
+            })
+        })
+        .collect();
+    Some(Advancements { progress, definitions })
 }
 
 #[derive(Serialize, Clone, Debug, utoipa::ToSchema)]
@@ -1195,6 +1236,12 @@ fn advancement_defs(stack: &crate::mc::assets::AssetStack) -> Vec<AdvancementDef
 
 pub async fn advancements(ctx: &Ctx, uuid: uuid::Uuid) -> anyhow::Result<Advancements> {
     let _ = ctx.bridge("player.save", json!({ "uuid": uuid })).await;
+    // before 1.12 (data version 1139) there were achievements
+    if ctx.info(false).await.ok().and_then(|i| i.data_version).is_some_and(|dv| dv < 1139)
+        && let Some(a) = legacy_achievements(ctx, uuid).await
+    {
+        return Ok(a);
+    }
     let layout = ctx.layout().await?;
     let path = fs::join(&[&layout.advancements, &format!("{uuid}.json")]);
     let raw: serde_json::Map<String, Value> = fs::read_json(&ctx.fs, &path).await.unwrap_or_default();

@@ -1,8 +1,9 @@
 //! Anvil region files (`r.<x>.<z>.mca`) → top-down map tiles (512×512 px, one pixel per block).
 //!
-//! Supports chunk formats from 1.13 up to 26.x: the `Level` wrapper and `Sections/Palette/BlockStates`
-//! of 1.13–1.17, the flattened `sections/block_states/biomes` of 1.18+, packed arrays with (pre-1.16)
-//! and without (1.16+) values spanning longs.
+//! Supports chunk formats from 1.8 up to 26.x: numeric `Blocks`/`Add`/`Data` arrays of 1.8–1.12
+//! (turned into 1.13.2 block states with the game's own table), the `Level` wrapper and
+//! `Sections/Palette/BlockStates` of 1.13–1.17, the flattened `sections/block_states/biomes` of
+//! 1.18+, packed arrays with (pre-1.16) and without (1.16+) values spanning longs.
 
 use crate::{
     mc::colors::ColorTable,
@@ -96,6 +97,10 @@ fn parse_sections(chunk: &Compound, data_version: i32) -> Vec<Section> {
     let list = chunk.get_list("sections").or_else(|| chunk.get_list("Sections"));
     for s in list.into_iter().flatten().filter_map(Tag::as_compound) {
         let y = s.get_i64("Y").unwrap_or(0) as i32;
+        if let Some(Tag::ByteArray(blocks)) = s.get("Blocks") {
+            out.push(legacy_section(y, blocks, s));
+            continue;
+        }
         let (palette, data) = if let Some(bs) = s.get_compound("block_states") {
             (palette_names(bs.get_list("palette")), bs.get("data"))
         } else {
@@ -129,6 +134,31 @@ fn parse_sections(chunk: &Compound, data_version: i32) -> Vec<Section> {
     }
     out.sort_by_key(|s| std::cmp::Reverse(s.y));
     out
+}
+
+/// A 1.8–1.12 section: block ids (8 bits, plus 4 from `Add`) and metadata (4 bits), yzx order.
+fn legacy_section(y: i32, blocks: &[i8], s: &Compound) -> Section {
+    let nibbles = |key: &str| match s.get(key) {
+        Some(Tag::ByteArray(a)) if a.len() >= 2048 => Some(a.clone()),
+        _ => None,
+    };
+    let (data, add) = (nibbles("Data"), nibbles("Add"));
+    let nibble = |a: &Option<Vec<i8>>, i: usize| a.as_ref().map(|a| ((a[i >> 1] as u8) >> ((i & 1) * 4)) & 15).unwrap_or(0);
+    let mut palette: Vec<String> = Vec::new();
+    let mut seen: std::collections::HashMap<u16, u16> = std::collections::HashMap::new();
+    let mut indices = Vec::with_capacity(4096);
+    for (i, &block) in blocks.iter().take(4096).enumerate() {
+        let id = (block as u8 as u16) | ((nibble(&add, i) as u16) << 8);
+        let meta = nibble(&data, i);
+        let key = (id << 4) | meta as u16;
+        let index = *seen.entry(key).or_insert_with(|| {
+            palette.push(crate::mc::legacy::block_state(id, meta).name.clone());
+            (palette.len() - 1) as u16
+        });
+        indices.push(index);
+    }
+    indices.resize(4096, 0);
+    Section { y, palette, indices, biome_palette: Vec::new(), biome_indices: Vec::new() }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

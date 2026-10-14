@@ -54,6 +54,9 @@ public final class BridgeServer {
     private final Set<SocketChannel> clients = ConcurrentHashMap.newKeySet();
     private volatile ServerSocketChannel server;
     private volatile boolean running;
+    /** junixsocket: accept and read poll instead of blocking in native code, so stop() can wait for them. */
+    private volatile boolean polling;
+    private final Set<Thread> threads = ConcurrentHashMap.newKeySet();
 
     public BridgeServer(Path root, Logger logger, JsonObject hello, Handler handler) {
         this.path = root.resolve(SOCKET_NAME).toAbsolutePath();
@@ -65,9 +68,13 @@ public final class BridgeServer {
     public void start() throws IOException {
         Files.deleteIfExists(path);
         server = openUnix(path);
+        // a thread blocked in junixsocket's native accept/read when the plugin unloads crashes the JVM
+        polling = server.getClass().getName().startsWith("org.newsclub.");
+        if (polling) server.configureBlocking(false);
         running = true;
         Thread accept = new Thread(this::acceptLoop, "CalagopusMcManager-bridge");
         accept.setDaemon(true);
+        threads.add(accept);
         accept.start();
         logger.info("Panel bridge listening on " + SOCKET_NAME);
     }
@@ -104,6 +111,8 @@ public final class BridgeServer {
 
     public void stop() {
         running = false;
+        // pollers notice `running` within a tick; wait for them before closing what they use
+        if (polling) awaitThreads();
         try {
             if (server != null) server.close();
         } catch (IOException ignored) {
@@ -115,23 +124,57 @@ public final class BridgeServer {
             }
         }
         workers.shutdownNow();
+        awaitThreads();
         try {
             Files.deleteIfExists(path);
         } catch (IOException ignored) {
         }
     }
 
-    private void acceptLoop() {
-        while (running) {
+    private void awaitThreads() {
+        long until = System.currentTimeMillis() + 2000;
+        for (Thread t : threads) {
+            if (t == Thread.currentThread()) continue;
             try {
-                SocketChannel client = server.accept();
-                clients.add(client);
-                Thread t = new Thread(() -> serve(client), "CalagopusMcManager-client");
-                t.setDaemon(true);
-                t.start();
-            } catch (IOException e) {
-                if (running) logger.log(Level.WARNING, "bridge accept failed", e);
+                t.join(Math.max(1, until - System.currentTimeMillis()));
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
             }
+        }
+    }
+
+    private void acceptLoop() {
+        try {
+            while (running) {
+                try {
+                    SocketChannel client = server.accept();
+                    if (client == null) {
+                        // polling (junixsocket): nobody yet
+                        Thread.sleep(100);
+                        continue;
+                    }
+                    client.configureBlocking(true);
+                    if (polling) client.socket().setSoTimeout(250);
+                    clients.add(client);
+                    Thread t = new Thread(() -> {
+                        try {
+                            serve(client);
+                        } finally {
+                            threads.remove(Thread.currentThread());
+                        }
+                    }, "CalagopusMcManager-client");
+                    t.setDaemon(true);
+                    threads.add(t);
+                    t.start();
+                } catch (IOException e) {
+                    if (running) logger.log(Level.WARNING, "bridge accept failed", e);
+                } catch (InterruptedException e) {
+                    return;
+                }
+            }
+        } finally {
+            threads.remove(Thread.currentThread());
         }
     }
 
@@ -158,7 +201,7 @@ public final class BridgeServer {
 
             BufferedReader in = new BufferedReader(new InputStreamReader(input, StandardCharsets.UTF_8), 65536);
             String line;
-            while (running && (line = readLine(in)) != null) {
+            while (running && (line = readLine(in, this)) != null) {
                 if (line.trim().isEmpty()) continue;
                 final String raw = line;
                 workers.submit(() -> {
@@ -234,15 +277,26 @@ public final class BridgeServer {
         };
     }
 
-    private static String readLine(BufferedReader in) throws IOException {
+    private static String readLine(BufferedReader in, BridgeServer bridge) throws IOException {
         StringBuilder sb = new StringBuilder();
         int c;
-        while ((c = in.read()) != -1) {
+        while ((c = read(in, bridge)) != -1) {
             if (c == '\n') return sb.toString();
             sb.append((char) c);
             if (sb.length() > MAX_LINE) throw new IOException("line too long");
         }
         return sb.length() > 0 ? sb.toString() : null;
+    }
+
+    /** One character; with a read timeout (polling) the wait just continues while the bridge runs. */
+    private static int read(BufferedReader in, BridgeServer bridge) throws IOException {
+        while (true) {
+            try {
+                return in.read();
+            } catch (java.net.SocketTimeoutException e) {
+                if (!bridge.running) return -1;
+            }
+        }
     }
 
     private static void write(OutputStream out, Object lock, JsonObject obj) throws IOException {

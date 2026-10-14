@@ -204,6 +204,33 @@ async fn is_velocity(ctx: &Ctx) -> bool {
     ctx.info(false).await.is_ok_and(|i| i.is_proxy && i.software.as_deref().is_some_and(|s| s.starts_with("VELOCITY")))
 }
 
+/// Before 1.14 `server.properties` keeps difficulty and game mode as numbers.
+fn numbered(key: &str) -> Option<&'static [&'static str]> {
+    match key {
+        "difficulty" => Some(DIFFICULTIES),
+        "gamemode" => Some(GAMEMODES),
+        _ => None,
+    }
+}
+
+/// "1" → "easy" for the numbered keys.
+fn by_name(key: &str, value: &str) -> String {
+    match (numbered(key), value.trim().parse::<usize>()) {
+        (Some(names), Ok(n)) if n < names.len() => names[n].to_string(),
+        _ => value.to_string(),
+    }
+}
+
+/// The value as the file writes it: a number where the file already uses numbers.
+fn as_file_value(key: &str, value: &str, current: Option<&String>) -> String {
+    match numbered(key) {
+        Some(names) if current.is_some_and(|c| c.trim().parse::<usize>().is_ok()) => {
+            names.iter().position(|n| *n == value).map(|i| i.to_string()).unwrap_or_else(|| value.to_string())
+        }
+        _ => value.to_string(),
+    }
+}
+
 pub async fn read(ctx: &Ctx) -> anyhow::Result<QuickSettings> {
     if is_velocity(ctx).await {
         let (properties, proxy) = crate::proxy_settings::read(ctx).await?;
@@ -214,7 +241,7 @@ pub async fn read(ctx: &Ctx) -> anyhow::Result<QuickSettings> {
     let props = world::parse_properties(&text);
     let properties = PROPERTIES
         .iter()
-        .filter_map(|(key, kind)| props.get(*key).map(|v| Property { key: key.to_string(), kind: *kind, value: v.clone() }))
+        .filter_map(|(key, kind)| props.get(*key).map(|v| Property { key: key.to_string(), kind: *kind, value: by_name(key, v) }))
         .collect();
 
     let (store, values) = load_rules(fs, &level_dir(&props)).await.unwrap_or((RuleStore::SavedData, IndexMap::new()));
@@ -345,7 +372,7 @@ pub async fn write(ctx: &Ctx, patch: &QuickPatch) -> anyhow::Result<QuickResult>
         for (key, value) in &patch.properties {
             let (_, kind) = PROPERTIES.iter().find(|(k, _)| k == key).ok_or_else(|| anyhow::anyhow!("{key}: not a quick setting"))?;
             let value = validate(*kind, value).map_err(|e| anyhow::anyhow!("{key}: {e}"))?;
-            if props.get(key) == Some(&value) {
+            if props.get(key).map(|v| by_name(key, v)).as_ref() == Some(&value) {
                 continue;
             }
             changes.insert(key.clone(), value);
@@ -371,7 +398,8 @@ pub async fn write(ctx: &Ctx, patch: &QuickPatch) -> anyhow::Result<QuickResult>
             }
         }
         if !changes.is_empty() {
-            fs.write("server.properties", set_properties(&text, &changes).into_bytes()).await?;
+            let file: IndexMap<String, String> = changes.iter().map(|(k, v)| (k.clone(), as_file_value(k, v, props.get(k)))).collect();
+            fs.write("server.properties", set_properties(&text, &file).into_bytes()).await?;
         }
     }
 

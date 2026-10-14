@@ -74,6 +74,10 @@ pub struct AssetStack {
 
 impl AssetStack {
     pub fn read(&self, path: &str) -> Option<Vec<u8>> {
+        self.read_file(path).or_else(|| super::sprites::legacy_sprite(self, path))
+    }
+
+    fn read_file(&self, path: &str) -> Option<Vec<u8>> {
         for (src, prefix) in self.sources.iter().zip(&self.prefixes) {
             if let Some(b) = src.read(&format!("{prefix}{path}")) {
                 return Some(b);

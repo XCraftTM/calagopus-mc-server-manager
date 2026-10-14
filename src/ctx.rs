@@ -231,6 +231,8 @@ impl Ctx {
         let version_overridden = overrides.minecraft_version.is_some();
         let software = overrides.software.or(software);
         let minecraft_version = overrides.minecraft_version.or(minecraft_version);
+        // 1.8 has no data version at all (and old worlds may not say): known releases before 1.13
+        let data_version = data_version.or_else(|| minecraft_version.as_deref().and_then(crate::mc::legacy::data_version_for));
         if software_overridden && let Some(sw) = &software {
             let (platform, _) = detect::platform_for(sw);
             if plugin.is_none() {
@@ -288,10 +290,15 @@ impl Ctx {
             anyhow::bail!("game assets are disabled by the administrator");
         }
         let info = self.info(false).await?;
-        let version = info
+        let mut version = info
             .minecraft_version
             .clone()
             .ok_or_else(|| anyhow::anyhow!("could not determine the minecraft version of this server"))?;
+        // before 1.13 the panel works with the data upgraded to 1.13.2 (see mc::legacy), and 1.13.2
+        // still has the old textures
+        if crate::mc::legacy::is_legacy_version(&version) {
+            version = crate::mc::legacy::ASSET_VERSION.to_string();
+        }
         let pack_url = info.properties.get("resource-pack").filter(|u| !u.trim().is_empty()).cloned();
         let pack_sha = info.properties.get("resource-pack-sha1").filter(|u| !u.trim().is_empty()).cloned();
         let pack = if self.settings.resource_packs { pack_url.as_deref().map(|u| (u, pack_sha.as_deref())) } else { None };

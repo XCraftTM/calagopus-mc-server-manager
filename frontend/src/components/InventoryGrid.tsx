@@ -63,10 +63,13 @@ export function PlayerInventory({
   selected,
   editable,
   center,
+  offhand = true,
   ...handlers
 }: {
   inventory: ItemView[];
   equipment: Equipment;
+  /** false before 1.9 */
+  offhand?: boolean;
   selected: number;
   editable: boolean;
   center?: ReactNode;
@@ -105,14 +108,16 @@ export function PlayerInventory({
         </div>
         <div className='mcm-inventory-center'>{center}</div>
         <div className='mcm-offhand'>
-          <ItemSlot
-            group='player'
-            slot='offhand'
-            item={equipment.offhand}
-            editable={editable}
-            placeholder={ARMOR_PLACEHOLDERS.offhand}
-            {...handlers}
-          />
+          {offhand && (
+            <ItemSlot
+              group='player'
+              slot='offhand'
+              item={equipment.offhand}
+              editable={editable}
+              placeholder={ARMOR_PLACEHOLDERS.offhand}
+              {...handlers}
+            />
+          )}
         </div>
       </div>
       <div className='mcm-grid mcm-main'>
