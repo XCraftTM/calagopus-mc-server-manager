@@ -573,9 +573,14 @@ pub async fn set_rules(ctx: &Ctx, world_id: &str, patch: &RulesPatch) -> anyhow:
             continue;
         }
         if worlds.running {
-            for (name, _, value) in &changes {
-                // vanilla keeps one set for the whole server
-                commands.push(if bukkit { format!("execute in {} run gamerule {name} {value}", live_key(target)) } else { format!("gamerule {name} {value}") });
+            // the helper sets them through the API (each Bukkit world has its own); else /gamerule
+            let rules: serde_json::Map<String, serde_json::Value> = changes.iter().map(|(n, _, v)| (n.clone(), serde_json::Value::String(v.clone()))).collect();
+            let via_helper = bukkit && ctx.bridge_optional("world.gamerules.set", json!({ "dimension": live_key(target), "rules": rules })).await?.is_some();
+            if !via_helper {
+                for (name, _, value) in &changes {
+                    // vanilla keeps one set for the whole server
+                    commands.push(if bukkit { format!("execute in {} run gamerule {name} {value}", live_key(target)) } else { format!("gamerule {name} {value}") });
+                }
             }
         } else {
             write(fs, &target.source, store, &saved, &changes).await?;
@@ -752,7 +757,9 @@ pub async fn datapack_action(ctx: &Ctx, id: &str, action: PackAction) -> anyhow:
     let enable = matches!(action, PackAction::Enable);
     if state.running {
         if !pack.pending && pack.enabled != enable {
-            ctx.console(vec![format!("datapack {} \"{id}\"", if enable { "enable" } else { "disable" })]).await?;
+            if ctx.bridge_optional("world.datapack", json!({ "id": id, "enable": enable })).await?.is_none() {
+                ctx.console(vec![format!("datapack {} \"{id}\"", if enable { "enable" } else { "disable" })]).await?;
+            }
             let mut overrides = PACK_OVERRIDES.lock();
             let list = overrides.entry(ctx.uuid()).or_default();
             list.retain(|(p, _, _)| p != id);

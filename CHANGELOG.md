@@ -3,6 +3,27 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+
+- The helper plugin runs on every Bukkit server from 1.8.8 to 26.x (Spigot, Paper and forks), on Java 8 and
+  newer: one jar, newer APIs only where the server has them, item NBT through Item-NBT-API before Paper's item
+  serialization, unix sockets through junixsocket before Java 16.
+
+### Changed
+
+- With the helper plugin, settings change through the Bukkit API instead of console commands: Quick Settings
+  (difficulty, default game mode, whitelist, PvP, max players, view and simulation distance, MOTD, spawn
+  protection, idle timeout, mob spawning), time, weather, world spawn and border, game rules (per world),
+  datapacks (Paper), kicking everyone before a world is recreated, chat messages, titles, op and whitelist.
+  Commands are left only as the fallback without the plugin.
+
+### Fixed
+
+- The helper plugin and Velocity plugin never answered requests on Java 16–20 (Paper 1.17–1.20.4 on Java 17):
+  reading and writing the panel's socket waited on each other.
+
 ## [0.5.1] - 2026-10-13
 
 ### Added

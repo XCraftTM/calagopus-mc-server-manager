@@ -4,10 +4,8 @@ import com.google.gson.JsonElement;
 import net.md_5.bungee.api.ChatColor;
 import net.md_5.bungee.api.chat.BaseComponent;
 import net.md_5.bungee.api.chat.ClickEvent;
-import net.md_5.bungee.api.chat.ComponentBuilder;
 import net.md_5.bungee.api.chat.HoverEvent;
 import net.md_5.bungee.api.chat.TextComponent;
-import net.md_5.bungee.api.chat.hover.content.Text;
 import net.md_5.bungee.chat.ComponentSerializer;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandExecutor;
@@ -34,30 +32,43 @@ final class PrivateChat implements CommandExecutor {
 
     /** "[Panel] Name → you: message [Reply]" */
     static BaseComponent[] toPlayer(String from, String message, JsonElement component) {
+        // only chat API that exists since 1.8: plain components joined with addExtra
         BaseComponent[] body;
         try {
             body = component != null ? ComponentSerializer.parse(component.toString()) : new BaseComponent[] {new TextComponent(message)};
         } catch (Throwable e) {
             body = new BaseComponent[] {new TextComponent(message)};
         }
-        for (BaseComponent c : body) if (c.getColorRaw() == null) c.setColor(ChatColor.WHITE);
+        TextComponent text = new TextComponent(body);
+        text.setColor(ChatColor.WHITE);
         TextComponent reply = new TextComponent(" [Reply]");
         reply.setColor(ChatColor.AQUA);
         reply.setClickEvent(new ClickEvent(ClickEvent.Action.SUGGEST_COMMAND, "/panelreply "));
-        reply.setHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT, new Text("Reply to " + from)));
-        return new ComponentBuilder("[Panel] ").color(ChatColor.AQUA)
-                .append(from + " → you: ", ComponentBuilder.FormatRetention.NONE).color(ChatColor.GRAY)
-                .append(body, ComponentBuilder.FormatRetention.NONE)
-                .append(reply, ComponentBuilder.FormatRetention.NONE)
-                .create();
+        reply.setHoverEvent(hover("Reply to " + from));
+        TextComponent tag = new TextComponent("[Panel] ");
+        tag.setColor(ChatColor.AQUA);
+        TextComponent who = new TextComponent(from + " → you: ");
+        who.setColor(ChatColor.GRAY);
+        TextComponent root = new TextComponent("");
+        root.addExtra(tag);
+        root.addExtra(who);
+        root.addExtra(text);
+        root.addExtra(reply);
+        return new BaseComponent[] {root};
+    }
+
+    @SuppressWarnings("deprecation")
+    private static HoverEvent hover(String text) {
+        return new HoverEvent(HoverEvent.Action.SHOW_TEXT, new BaseComponent[] {new TextComponent(text)});
     }
 
     @Override
     public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
-        if (!(sender instanceof Player p)) {
+        if (!(sender instanceof Player)) {
             sender.sendMessage("Only players can reply to the panel.");
             return true;
         }
+        Player p = (Player) sender;
         if (args.length == 0) {
             p.sendMessage(ChatColor.GRAY + "Usage: /" + label + " <message>");
             return true;
@@ -77,10 +88,17 @@ final class PrivateChat implements CommandExecutor {
         if (message.length() > 256) message = message.substring(0, 256);
         plugin.chat.add("private_in", p.getUniqueId(), p.getName(), message, null, null, null);
         plugin.getLogger().info(p.getName() + " -> [Panel]: " + message);
-        p.spigot().sendMessage(new ComponentBuilder("[Panel] ").color(ChatColor.AQUA)
-                .append("you → panel: ", ComponentBuilder.FormatRetention.NONE).color(ChatColor.GRAY)
-                .append(message, ComponentBuilder.FormatRetention.NONE).color(ChatColor.WHITE)
-                .create());
+        TextComponent tag = new TextComponent("[Panel] ");
+        tag.setColor(ChatColor.AQUA);
+        TextComponent who = new TextComponent("you → panel: ");
+        who.setColor(ChatColor.GRAY);
+        TextComponent text = new TextComponent(message);
+        text.setColor(ChatColor.WHITE);
+        TextComponent root = new TextComponent("");
+        root.addExtra(tag);
+        root.addExtra(who);
+        root.addExtra(text);
+        p.spigot().sendMessage(root);
         return true;
     }
 }

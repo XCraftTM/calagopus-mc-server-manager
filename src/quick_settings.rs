@@ -348,16 +348,27 @@ pub async fn write(ctx: &Ctx, patch: &QuickPatch) -> anyhow::Result<QuickResult>
             if props.get(key) == Some(&value) {
                 continue;
             }
-            if is_running {
-                match live_command(key, &value) {
-                    Some(cmd) => {
-                        commands.push(cmd);
-                        result.live.push(key.clone());
-                    }
-                    None => result.restart.push(key.clone()),
+            changes.insert(key.clone(), value);
+        }
+        if is_running && !changes.is_empty() {
+            // the helper applies what the Bukkit API can change live; else the few vanilla commands
+            let live: Option<Vec<String>> = ctx
+                .bridge_optional("server.settings", serde_json::json!({ "properties": changes }))
+                .await?
+                .map(|r| r["live"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default());
+            for (key, value) in &changes {
+                match &live {
+                    Some(live) if live.contains(key) => result.live.push(key.clone()),
+                    Some(_) => result.restart.push(key.clone()),
+                    None => match live_command(key, value) {
+                        Some(cmd) => {
+                            commands.push(cmd);
+                            result.live.push(key.clone());
+                        }
+                        None => result.restart.push(key.clone()),
+                    },
                 }
             }
-            changes.insert(key.clone(), value);
         }
         if !changes.is_empty() {
             fs.write("server.properties", set_properties(&text, &changes).into_bytes()).await?;
@@ -377,11 +388,15 @@ pub async fn write(ctx: &Ctx, patch: &QuickPatch) -> anyhow::Result<QuickResult>
             typed.push((rule_name(def, store).unwrap(), def, value));
         }
         if is_running {
-            // the running game would overwrite the files; `/gamerule` applies at once
-            for (name, _, value) in &typed {
-                commands.push(format!("gamerule {name} {value}"));
-                result.live.push(name.to_string());
+            // the running game would overwrite the files: the helper sets them through the API,
+            // else `/gamerule` applies at once
+            let rules: serde_json::Map<String, serde_json::Value> = typed.iter().map(|(n, _, v)| (n.to_string(), serde_json::Value::String(v.clone()))).collect();
+            if ctx.bridge_optional("world.gamerules.set", serde_json::json!({ "rules": rules })).await?.is_none() {
+                for (name, _, value) in &typed {
+                    commands.push(format!("gamerule {name} {value}"));
+                }
             }
+            result.live.extend(typed.iter().map(|(n, _, _)| n.to_string()));
         } else {
             write_rules(fs, &level, store, &typed).await?;
         }

@@ -30,7 +30,7 @@ public final class ModerationState {
     private void load() {
         try {
             if (!Files.exists(file)) return;
-            JsonObject o = JsonParser.parseString(Files.readString(file, StandardCharsets.UTF_8)).getAsJsonObject();
+            JsonObject o = JsonParser.parseString(new String(Files.readAllBytes(file), StandardCharsets.UTF_8)).getAsJsonObject();
             if (o.has("frozen")) o.getAsJsonArray("frozen").forEach(e -> frozen.add(UUID.fromString(e.getAsString())));
             if (o.has("muted")) o.getAsJsonObject("muted").entrySet().forEach(e -> muted.put(UUID.fromString(e.getKey()), e.getValue().getAsLong()));
         } catch (Exception e) {
@@ -48,7 +48,7 @@ public final class ModerationState {
             muted.forEach((u, until) -> m.addProperty(u.toString(), until));
             o.add("muted", m);
             Files.createDirectories(file.getParent());
-            Files.writeString(file, o.toString(), StandardCharsets.UTF_8);
+            Files.write(file, o.toString().getBytes(StandardCharsets.UTF_8));
         } catch (IOException e) {
             logger.log(Level.WARNING, "could not write state.json", e);
         }

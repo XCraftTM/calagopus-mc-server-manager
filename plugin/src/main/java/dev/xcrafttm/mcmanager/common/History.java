@@ -43,7 +43,7 @@ public final class History {
             try {
                 Files.createDirectories(dir);
                 Path file = dir.resolve(player + ".jsonl");
-                Files.writeString(file, line, StandardCharsets.UTF_8, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+                Files.write(file, line.getBytes(StandardCharsets.UTF_8), StandardOpenOption.CREATE, StandardOpenOption.APPEND);
                 if (Files.size(file) > MAX_BYTES) {
                     List<String> lines = Files.readAllLines(file, StandardCharsets.UTF_8);
                     List<String> keep = lines.subList(lines.size() / 2, lines.size());

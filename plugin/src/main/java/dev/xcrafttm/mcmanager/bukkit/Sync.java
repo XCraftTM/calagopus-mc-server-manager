@@ -1,5 +1,6 @@
 package dev.xcrafttm.mcmanager.bukkit;
 
+import dev.xcrafttm.mcmanager.bukkit.modern.Folia;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Entity;
 import org.bukkit.plugin.Plugin;
@@ -33,7 +34,7 @@ final class Sync {
         if (Bukkit.isPrimaryThread()) return task.call();
         if (FOLIA) {
             CompletableFuture<T> f = new CompletableFuture<>();
-            Bukkit.getGlobalRegionScheduler().execute(plugin, () -> complete(f, task));
+            Folia.global(plugin, () -> complete(f, task));
             return await(f);
         }
         return await(Bukkit.getScheduler().callSyncMethod(plugin, task));
@@ -43,7 +44,7 @@ final class Sync {
     static <T> T entity(Plugin plugin, Entity entity, Callable<T> task) throws Exception {
         if (FOLIA) {
             CompletableFuture<T> f = new CompletableFuture<>();
-            boolean scheduled = entity.getScheduler().execute(plugin, () -> complete(f, task), () -> f.completeExceptionally(new IllegalStateException("player left")), 1L);
+            boolean scheduled = Folia.entity(plugin, entity, () -> complete(f, task), () -> f.completeExceptionally(new IllegalStateException("player left")));
             if (!scheduled) throw new IllegalStateException("player is not online");
             return await(f);
         }
@@ -54,7 +55,7 @@ final class Sync {
     static <T> T region(Plugin plugin, org.bukkit.World world, int chunkX, int chunkZ, Callable<T> task) throws Exception {
         if (FOLIA) {
             CompletableFuture<T> f = new CompletableFuture<>();
-            Bukkit.getRegionScheduler().execute(plugin, world, chunkX, chunkZ, () -> complete(f, task));
+            Folia.region(plugin, world, chunkX, chunkZ, () -> complete(f, task));
             return await(f);
         }
         return global(plugin, task);
@@ -72,7 +73,7 @@ final class Sync {
         try {
             return f.get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
         } catch (java.util.concurrent.ExecutionException e) {
-            if (e.getCause() instanceof Exception ex) throw ex;
+            if (e.getCause() instanceof Exception) throw (Exception) e.getCause();
             throw e;
         } catch (java.util.concurrent.TimeoutException e) {
             throw new IllegalStateException("the server did not run the request in time (lagging?)");

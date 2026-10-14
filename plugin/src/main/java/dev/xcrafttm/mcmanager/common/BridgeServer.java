@@ -8,9 +8,10 @@ import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.lang.reflect.InvocationTargetException;
+import java.net.ProtocolFamily;
+import java.net.SocketAddress;
 import java.net.StandardProtocolFamily;
-import java.net.UnixDomainSocketAddress;
-import java.nio.channels.Channels;
 import java.nio.channels.ServerSocketChannel;
 import java.nio.channels.SocketChannel;
 import java.nio.charset.StandardCharsets;
@@ -63,13 +64,42 @@ public final class BridgeServer {
 
     public void start() throws IOException {
         Files.deleteIfExists(path);
-        server = ServerSocketChannel.open(StandardProtocolFamily.UNIX);
-        server.bind(UnixDomainSocketAddress.of(path));
+        server = openUnix(path);
         running = true;
         Thread accept = new Thread(this::acceptLoop, "CalagopusMcManager-bridge");
         accept.setDaemon(true);
         accept.start();
         logger.info("Panel bridge listening on " + SOCKET_NAME);
+    }
+
+    /** The JDK's unix sockets on Java 16+, junixsocket on older Java (1.8–1.16 servers often run Java 8). */
+    private static ServerSocketChannel openUnix(Path path) throws IOException {
+        Class<?> addressType;
+        try {
+            addressType = Class.forName("java.net.UnixDomainSocketAddress");
+        } catch (ClassNotFoundException e) {
+            // by name: builds that only run on Java 16+ (the helper mods) leave junixsocket out
+            try {
+                return (ServerSocketChannel) Class.forName("dev.xcrafttm.mcmanager.common.LegacyUnixSocket").getDeclaredMethod("open", Path.class).invoke(null, path);
+            } catch (InvocationTargetException x) {
+                if (x.getCause() instanceof IOException) throw (IOException) x.getCause();
+                throw new IOException(x.getCause());
+            } catch (ReflectiveOperationException | LinkageError x) {
+                throw new IOException("unix sockets need Java 16+ or junixsocket", x);
+            }
+        }
+        try {
+            Object address = addressType.getMethod("of", Path.class).invoke(null, path);
+            ProtocolFamily unix = StandardProtocolFamily.valueOf("UNIX");
+            ServerSocketChannel s = (ServerSocketChannel) ServerSocketChannel.class.getMethod("open", ProtocolFamily.class).invoke(null, unix);
+            s.bind((SocketAddress) address);
+            return s;
+        } catch (InvocationTargetException e) {
+            if (e.getCause() instanceof IOException) throw (IOException) e.getCause();
+            throw new IOException(e.getCause());
+        } catch (ReflectiveOperationException e) {
+            throw new IOException(e);
+        }
     }
 
     public void stop() {
@@ -105,18 +135,31 @@ public final class BridgeServer {
         }
     }
 
-    private void serve(SocketChannel client) {
-        try (client) {
-            OutputStream out = Channels.newOutputStream(client);
+    private void serve(SocketChannel channel) {
+        try (SocketChannel client = channel) {
+            // Channels.newInputStream/newOutputStream share one lock between a blocked read and a
+            // write (until Java 21), so a reply would wait for the panel's next request: read and
+            // write the channel directly instead (junixsocket: the socket's own streams)
+            java.io.InputStream input;
+            OutputStream out;
+            try {
+                java.net.Socket socket = client.socket();
+                input = socket.getInputStream();
+                out = socket.getOutputStream();
+            } catch (UnsupportedOperationException e) {
+                input = inputOf(client);
+                out = outputOf(client);
+            }
+            final OutputStream output = out;
             Object writeLock = new Object();
             JsonObject greeting = new JsonObject();
             greeting.add("hello", hello);
             write(out, writeLock, greeting);
 
-            BufferedReader in = new BufferedReader(new InputStreamReader(Channels.newInputStream(client), StandardCharsets.UTF_8), 65536);
+            BufferedReader in = new BufferedReader(new InputStreamReader(input, StandardCharsets.UTF_8), 65536);
             String line;
             while (running && (line = readLine(in)) != null) {
-                if (line.isBlank()) continue;
+                if (line.trim().isEmpty()) continue;
                 final String raw = line;
                 workers.submit(() -> {
                     JsonObject response = new JsonObject();
@@ -136,15 +179,59 @@ public final class BridgeServer {
                         response.addProperty("error", message);
                     }
                     try {
-                        write(out, writeLock, response);
+                        write(output, writeLock, response);
                     } catch (IOException ignored) {
+                        // the panel went away
+                    } catch (Throwable e) {
+                        // the answer couldn't be serialized: say so instead of leaving the panel waiting
+                        logger.log(Level.WARNING, "bridge response failed", e);
+                        JsonObject error = new JsonObject();
+                        if (response.has("id")) error.add("id", response.get("id"));
+                        error.addProperty("ok", false);
+                        error.addProperty("error", "response failed: " + e);
+                        try {
+                            write(output, writeLock, error);
+                        } catch (Throwable ignored) {
+                        }
                     }
                 });
             }
         } catch (IOException ignored) {
         } finally {
-            clients.remove(client);
+            clients.remove(channel);
         }
+    }
+
+    private static java.io.InputStream inputOf(SocketChannel channel) {
+        return new java.io.InputStream() {
+            @Override
+            public int read() throws IOException {
+                byte[] one = new byte[1];
+                return read(one, 0, 1) < 0 ? -1 : one[0] & 0xff;
+            }
+
+            @Override
+            public int read(byte[] b, int off, int len) throws IOException {
+                if (len == 0) return 0;
+                int n = channel.read(java.nio.ByteBuffer.wrap(b, off, len));
+                return n;
+            }
+        };
+    }
+
+    private static OutputStream outputOf(SocketChannel channel) {
+        return new OutputStream() {
+            @Override
+            public void write(int b) throws IOException {
+                write(new byte[] {(byte) b}, 0, 1);
+            }
+
+            @Override
+            public void write(byte[] b, int off, int len) throws IOException {
+                java.nio.ByteBuffer buf = java.nio.ByteBuffer.wrap(b, off, len);
+                while (buf.hasRemaining()) channel.write(buf);
+            }
+        };
     }
 
     private static String readLine(BufferedReader in) throws IOException {

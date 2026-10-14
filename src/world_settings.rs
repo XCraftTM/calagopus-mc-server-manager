@@ -54,7 +54,7 @@ pub struct WorldState {
     pub icon: bool,
 }
 
-#[derive(Deserialize, Clone, Debug, utoipa::ToSchema)]
+#[derive(Serialize, Deserialize, Clone, Debug, utoipa::ToSchema)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum WorldAction {
     /// `day`, `noon`, `night`, `midnight` or ticks (0–23999).
@@ -289,6 +289,10 @@ fn coord(v: f64) -> String {
 
 pub async fn apply(ctx: &Ctx, action: &WorldAction) -> anyhow::Result<WorldResult> {
     if running(ctx).await {
+        // the helper changes the main world through the API
+        if ctx.bridge_optional("world.settings", serde_json::json!({ "action": action })).await?.is_some() {
+            return Ok(WorldResult { live: true });
+        }
         // 1.21.11+ (maybe a bit earlier) reads durations as ticks unless they carry a unit
         let time_unit = ctx.info(false).await.ok().and_then(|i| i.data_version).is_some_and(|dv| dv >= 4671);
         let mut commands = Vec::new();

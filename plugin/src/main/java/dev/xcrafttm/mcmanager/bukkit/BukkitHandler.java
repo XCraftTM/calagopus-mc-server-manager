@@ -4,22 +4,22 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonNull;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import dev.xcrafttm.mcmanager.bukkit.modern.Modern;
 import dev.xcrafttm.mcmanager.common.BridgeServer;
 import org.bukkit.BanList;
 import org.bukkit.Bukkit;
 import org.bukkit.GameMode;
 import org.bukkit.Location;
-import org.bukkit.NamespacedKey;
 import org.bukkit.OfflinePlayer;
 import org.bukkit.World;
-import org.bukkit.attribute.Attribute;
-import org.bukkit.attribute.AttributeInstance;
-import org.bukkit.attribute.AttributeModifier;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.PlayerInventory;
 import org.bukkit.potion.PotionEffect;
 import org.bukkit.potion.PotionEffectType;
+import org.bukkit.scheduler.BukkitRunnable;
+import net.md_5.bungee.api.chat.BaseComponent;
 
 import java.lang.reflect.Method;
 import java.net.InetSocketAddress;
@@ -28,43 +28,90 @@ import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
+import java.util.concurrent.Callable;
 
 final class BukkitHandler implements BridgeServer.Handler {
     private final McManagerBukkit plugin;
+    private final Control control;
     private volatile long lastSave;
 
     BukkitHandler(McManagerBukkit plugin) {
         this.plugin = plugin;
+        this.control = new Control(plugin);
     }
 
     @Override
     public JsonElement handle(String type, JsonObject req) throws Exception {
-        return switch (type) {
-            case "ping" -> new JsonObject();
-            case "info" -> Sync.global(plugin, this::info);
-            case "players" -> Sync.global(plugin, this::players);
-            case "player" -> withPlayer(req, this::player);
-            case "player.update" -> withPlayer(req, p -> update(p, req.getAsJsonObject("patch")));
-            case "player.inventory" -> withPlayer(req, p -> inventory(p, req.getAsJsonArray("ops")));
-            case "player.save" -> save(req);
-            case "player.load" -> withPlayer(req, this::load);
-            case "player.action" -> action(req);
-            case "chat.history" -> plugin.chat.since(req.has("since") ? req.get("since").getAsLong() : 0);
-            case "chat.send" -> chatSend(req);
-            case "chat.private" -> chatPrivate(req);
-            case "luckperms.lookup" -> dev.xcrafttm.mcmanager.common.LuckPermsLookup.lookup(req.getAsJsonArray("uuids"), getClass().getClassLoader());
-            case "world.surface" -> surface(req);
-            case "world.gamerules" -> gameRules(req);
-            case "world.list" -> plugin.worlds.list();
-            case "world.create" -> plugin.worlds.create(req);
-            case "world.unload" -> plugin.worlds.unload(req);
-            case "world.delete" -> plugin.worlds.delete(req);
-            case "world.recreate" -> plugin.worlds.recreate(req);
-            case "world.pregenerate" -> pregenerate(req);
-            case "world.pregenerate.status" -> pregenStatus();
-            case "registry.enchantments" -> Sync.global(plugin, this::enchantments);
-            default -> throw new IllegalArgumentException("unknown request type " + type);
-        };
+        switch (type) {
+            case "ping":
+                return new JsonObject();
+            case "info":
+                return Sync.global(plugin, this::info);
+            case "players":
+                return Sync.global(plugin, this::players);
+            case "player":
+                return withPlayer(req, this::player);
+            case "player.update":
+                return withPlayer(req, p -> update(p, req.getAsJsonObject("patch")));
+            case "player.inventory":
+                return withPlayer(req, p -> inventory(p, req.getAsJsonArray("ops")));
+            case "player.save":
+                return save(req);
+            case "player.load":
+                return withPlayer(req, this::load);
+            case "player.action":
+                return action(req);
+            case "chat.history":
+                return plugin.chat.since(req.has("since") ? req.get("since").getAsLong() : 0);
+            case "chat.send":
+                return chatSend(req);
+            case "chat.private":
+                return chatPrivate(req);
+            case "luckperms.lookup":
+                return dev.xcrafttm.mcmanager.common.LuckPermsLookup.lookup(req.getAsJsonArray("uuids"), getClass().getClassLoader());
+            case "world.surface":
+                return surface(req);
+            case "world.gamerules":
+                return gameRules(req);
+            case "world.list":
+                return plugin.worlds.list();
+            case "world.create":
+                return plugin.worlds.create(req);
+            case "world.unload":
+                return plugin.worlds.unload(req);
+            case "world.delete":
+                return plugin.worlds.delete(req);
+            case "world.recreate":
+                return plugin.worlds.recreate(req);
+            case "world.pregenerate":
+                return pregenerate(req);
+            case "world.pregenerate.status":
+                return pregenStatus();
+            case "server.settings":
+                return control.serverSettings(req);
+            case "server.kick_all":
+                return control.kickAll(req);
+            case "world.settings":
+                return control.worldSettings(req);
+            case "world.gamerules.set":
+                return control.setGameRules(req);
+            case "world.datapack":
+                return control.datapack(req);
+            case "registry.enchantments":
+                return Sync.global(plugin, this::enchantments);
+            default:
+                throw new IllegalArgumentException("unknown request type " + type);
+        }
+    }
+
+    /** Newer API: its value, or the fallback where the server doesn't have it. */
+    static <T> T optional(Callable<T> call, T fallback) {
+        try {
+            T v = call.call();
+            return v != null ? v : fallback;
+        } catch (Throwable e) {
+            return fallback;
+        }
     }
 
     interface PlayerTask {
@@ -85,20 +132,19 @@ final class BukkitHandler implements BridgeServer.Handler {
         String main = worlds.isEmpty() ? "world" : worlds.get(0).getName();
         String name = world.getName();
         if (name.equals(main) || name.equals(main + "_nether") || name.equals(main + "_the_end")) {
-            return switch (world.getEnvironment()) {
-                case NETHER -> "minecraft:the_nether";
-                case THE_END -> "minecraft:the_end";
-                default -> "minecraft:overworld";
-            };
+            switch (world.getEnvironment()) {
+                case NETHER:
+                    return "minecraft:the_nether";
+                case THE_END:
+                    return "minecraft:the_end";
+                default:
+                    return "minecraft:overworld";
+            }
         }
         // extra worlds: the key (26.x stores them as dimensions/<ns>/<key>); the panel maps it onto
         // `bukkit:<folder>` for worlds kept in their own folder
-        try {
-            NamespacedKey key = world.getKey();
-            if (key != null) return key.toString();
-        } catch (Throwable ignored) {
-        }
-        return "bukkit:" + name;
+        String key = optional(() -> Modern.worldKey(world), null);
+        return key != null ? key : "bukkit:" + name;
     }
 
     static World worldFor(String dimension) {
@@ -107,6 +153,8 @@ final class BukkitHandler implements BridgeServer.Handler {
         for (World w : Bukkit.getWorlds()) {
             if (dimension(w).equals(dimension)) return w;
         }
+        // the panel names extra worlds minecraft:<folder> (servers without world keys call them bukkit:<name>)
+        if (dimension.startsWith("minecraft:")) return Bukkit.getWorld(dimension.substring(10));
         return null;
     }
 
@@ -201,12 +249,34 @@ final class BukkitHandler implements BridgeServer.Handler {
     }
 
     private static String skin(Player p) {
-        try {
-            java.net.URL url = p.getPlayerProfile().getTextures().getSkin();
-            return url == null ? null : url.toString();
-        } catch (Throwable e) {
-            return null;
+        String url = optional(() -> Modern.skin(p), null);
+        return url != null ? url : optional(() -> legacySkin(p), null);
+    }
+
+    /** Before 1.18.1: the textures property of the server's GameProfile (authlib). */
+    private static String legacySkin(Player p) throws Exception {
+        Object profile = p.getClass().getMethod("getProfile").invoke(p);
+        Object properties = profile.getClass().getMethod("getProperties").invoke(profile);
+        for (Object property : (Iterable<?>) properties.getClass().getMethod("get", Object.class).invoke(properties, "textures")) {
+            String value;
+            try {
+                value = (String) property.getClass().getMethod("value").invoke(property);
+            } catch (NoSuchMethodException e) {
+                value = (String) property.getClass().getMethod("getValue").invoke(property);
+            }
+            JsonObject textures = JsonParser.parseString(new String(java.util.Base64.getDecoder().decode(value), java.nio.charset.StandardCharsets.UTF_8))
+                    .getAsJsonObject().getAsJsonObject("textures");
+            if (textures != null && textures.has("SKIN")) return textures.getAsJsonObject("SKIN").get("url").getAsString();
         }
+        return null;
+    }
+
+    /** Player#getPing (Spigot 1.17+), else the server's own field (1.8–1.16). */
+    private static int ping(Player p) {
+        return optional(() -> (Integer) p.getClass().getMethod("getPing").invoke(p), optional(() -> {
+            Object handle = p.getClass().getMethod("getHandle").invoke(p);
+            return handle.getClass().getField("ping").getInt(handle);
+        }, 0));
     }
 
     private static String brand(Player p) {
@@ -237,7 +307,7 @@ final class BukkitHandler implements BridgeServer.Handler {
         o.addProperty("xp_level", p.getLevel());
         o.addProperty("op", p.isOp());
         o.addProperty("whitelisted", p.isWhitelisted());
-        o.addProperty("ping", p.getPing());
+        o.addProperty("ping", ping(p));
         o.addProperty("frozen", plugin.state.isFrozen(p.getUniqueId()));
         o.addProperty("muted", plugin.state.isMuted(p.getUniqueId()));
         String skin = skin(p);
@@ -258,17 +328,19 @@ final class BukkitHandler implements BridgeServer.Handler {
 
     private JsonObject player(Player p) {
         JsonObject o = summary(p);
-        o.addProperty("absorption", p.getAbsorptionAmount());
+        Double absorption = optional(() -> Modern.absorption(p), null);
+        if (absorption != null) o.addProperty("absorption", absorption);
         o.addProperty("saturation", p.getSaturation());
         o.addProperty("exhaustion", p.getExhaustion());
         o.addProperty("xp_progress", p.getExp());
         o.addProperty("xp_total", p.getTotalExperience());
-        if (p.getPreviousGameMode() != null) o.addProperty("previous_gamemode", p.getPreviousGameMode().name().toLowerCase(Locale.ROOT));
+        String previous = optional(() -> Modern.previousGameMode(p), null);
+        if (previous != null) o.addProperty("previous_gamemode", previous);
         JsonObject abilities = new JsonObject();
         abilities.addProperty("flying", p.isFlying());
         abilities.addProperty("may_fly", p.getAllowFlight());
         abilities.addProperty("instabuild", p.getGameMode() == GameMode.CREATIVE);
-        abilities.addProperty("invulnerable", p.isInvulnerable() || p.getGameMode() == GameMode.CREATIVE || p.getGameMode() == GameMode.SPECTATOR);
+        abilities.addProperty("invulnerable", optional(() -> Modern.invulnerable(p), false) || p.getGameMode() == GameMode.CREATIVE || p.getGameMode() == GameMode.SPECTATOR);
         abilities.addProperty("may_build", p.getGameMode() == GameMode.SURVIVAL || p.getGameMode() == GameMode.CREATIVE);
         abilities.addProperty("walk_speed", p.getWalkSpeed() / 2f);
         abilities.addProperty("fly_speed", p.getFlySpeed() / 2f);
@@ -276,11 +348,16 @@ final class BukkitHandler implements BridgeServer.Handler {
         o.addProperty("air", p.getRemainingAir());
         o.addProperty("fire", p.getFireTicks());
         o.addProperty("on_ground", p.isOnGround());
-        o.addProperty("gliding", p.isGliding());
+        o.addProperty("gliding", optional(() -> Modern.gliding(p), false));
         o.addProperty("selected_slot", p.getInventory().getHeldItemSlot());
         o.addProperty("first_played", p.getFirstPlayed());
         o.addProperty("last_played", System.currentTimeMillis());
-        o.addProperty("locale", p.getLocale());
+        String locale = optional(() -> Modern.locale(p), optional(() -> {
+            // 1.8–1.11: Player.Spigot#getLocale
+            Object spigot = p.spigot();
+            return (String) spigot.getClass().getMethod("getLocale").invoke(spigot);
+        }, null));
+        if (locale != null) o.addProperty("locale", locale);
         String brand = brand(p);
         if (brand != null) o.addProperty("client_brand", brand);
         InetSocketAddress addr = p.getAddress();
@@ -289,12 +366,12 @@ final class BukkitHandler implements BridgeServer.Handler {
         JsonArray effects = new JsonArray();
         for (PotionEffect e : p.getActivePotionEffects()) {
             JsonObject j = new JsonObject();
-            j.addProperty("id", e.getType().getKey().toString());
+            j.addProperty("id", effectId(e.getType()));
             j.addProperty("amplifier", e.getAmplifier());
             j.addProperty("duration", e.getDuration());
             j.addProperty("ambient", e.isAmbient());
             j.addProperty("show_particles", e.hasParticles());
-            j.addProperty("show_icon", e.hasIcon());
+            j.addProperty("show_icon", optional(() -> Modern.effectIcon(e), e.hasParticles()));
             effects.add(j);
         }
         o.add("effects", effects);
@@ -306,16 +383,12 @@ final class BukkitHandler implements BridgeServer.Handler {
         } catch (Throwable ignored) {
         }
         o.add("respawn", bed == null ? JsonNull.INSTANCE : location(bed));
-        Location death = null;
-        try {
-            death = p.getLastDeathLocation();
-        } catch (Throwable ignored) {
-        }
+        Location death = optional(() -> Modern.lastDeath(p), null);
         o.add("last_death", death == null ? JsonNull.INSTANCE : location(death));
 
         PlayerInventory inv = p.getInventory();
         JsonArray items = new JsonArray();
-        ItemStack[] storage = inv.getStorageContents();
+        ItemStack[] storage = optional(() -> Modern.storage(p), inv.getContents());
         for (int i = 0; i < storage.length && i < 36; i++) {
             JsonObject j = Items.toJson(storage[i], i);
             if (j != null) items.add(j);
@@ -326,7 +399,7 @@ final class BukkitHandler implements BridgeServer.Handler {
         put(eq, "chest", inv.getChestplate());
         put(eq, "legs", inv.getLeggings());
         put(eq, "feet", inv.getBoots());
-        put(eq, "offhand", inv.getItemInOffHand());
+        put(eq, "offhand", optional(() -> Modern.offhand(p), null));
         o.add("equipment", eq);
         JsonArray ender = new JsonArray();
         ItemStack[] ec = p.getEnderChest().getContents();
@@ -335,10 +408,8 @@ final class BukkitHandler implements BridgeServer.Handler {
             if (j != null) ender.add(j);
         }
         o.add("ender_chest", ender);
-        try {
-            o.addProperty("recipe_count", p.getDiscoveredRecipes().size());
-        } catch (Throwable ignored) {
-        }
+        Integer recipes = optional(() -> Modern.recipeCount(p), null);
+        if (recipes != null) o.addProperty("recipe_count", recipes);
         return o;
     }
 
@@ -359,24 +430,19 @@ final class BukkitHandler implements BridgeServer.Handler {
 
     private static JsonArray attributes(Player p) {
         JsonArray out = new JsonArray();
+        if (!Version.atLeast(1, 9)) return out;
         try {
-            for (Attribute a : org.bukkit.Registry.ATTRIBUTE) {
-                AttributeInstance inst = p.getAttribute(a);
-                if (inst == null) continue;
+            for (Modern.AttributeValue a : Modern.attributes(p)) {
                 JsonObject j = new JsonObject();
-                j.addProperty("id", a.getKey().toString().replace("generic.", "").replace("player.", ""));
-                j.addProperty("base", inst.getBaseValue());
-                j.addProperty("value", inst.getValue());
+                j.addProperty("id", a.id);
+                j.addProperty("base", a.base);
+                j.addProperty("value", a.value);
                 JsonArray mods = new JsonArray();
-                for (AttributeModifier m : inst.getModifiers()) {
+                for (String[] m : a.modifiers) {
                     JsonObject mj = new JsonObject();
-                    mj.addProperty("id", m.getName());
-                    mj.addProperty("amount", m.getAmount());
-                    mj.addProperty("operation", switch (m.getOperation()) {
-                        case ADD_SCALAR -> "add_multiplied_base";
-                        case MULTIPLY_SCALAR_1 -> "add_multiplied_total";
-                        default -> "add_value";
-                    });
+                    mj.addProperty("id", m[0]);
+                    mj.addProperty("amount", Double.parseDouble(m[1]));
+                    mj.addProperty("operation", m[2]);
                     mods.add(mj);
                 }
                 j.add("modifiers", mods);
@@ -386,6 +452,13 @@ final class BukkitHandler implements BridgeServer.Handler {
             // attribute API differs between versions; the panel shows saved values instead
         }
         return out;
+    }
+
+    /** "minecraft:strength", from the key (1.18+) or Bukkit's old name. */
+    @SuppressWarnings("deprecation")
+    static String effectId(PotionEffectType type) {
+        String key = optional(() -> Modern.key(type), null);
+        return key != null ? key : Legacy.effectId(type.getName());
     }
 
     // ---------------------------------------------------------------- edits
@@ -398,7 +471,13 @@ final class BukkitHandler implements BridgeServer.Handler {
         if (has(patch, "saturation")) p.setSaturation(patch.get("saturation").getAsFloat());
         if (has(patch, "xp_level")) p.setLevel(patch.get("xp_level").getAsInt());
         if (has(patch, "xp_progress")) p.setExp(Math.max(0f, Math.min(0.9999f, patch.get("xp_progress").getAsFloat())));
-        if (has(patch, "absorption")) p.setAbsorptionAmount(patch.get("absorption").getAsDouble());
+        if (has(patch, "absorption")) {
+            double v = patch.get("absorption").getAsDouble();
+            optional(() -> {
+                Modern.setAbsorption(p, v);
+                return null;
+            }, null);
+        }
         if (has(patch, "fire")) p.setFireTicks(patch.get("fire").getAsInt());
         if (has(patch, "air")) p.setRemainingAir(patch.get("air").getAsInt());
         if (has(patch, "may_fly")) p.setAllowFlight(patch.get("may_fly").getAsBoolean());
@@ -407,7 +486,13 @@ final class BukkitHandler implements BridgeServer.Handler {
             if (fly) p.setAllowFlight(true);
             p.setFlying(fly);
         }
-        if (has(patch, "invulnerable")) p.setInvulnerable(patch.get("invulnerable").getAsBoolean());
+        if (has(patch, "invulnerable")) {
+            boolean v = patch.get("invulnerable").getAsBoolean();
+            optional(() -> {
+                Modern.setInvulnerable(p, v);
+                return null;
+            }, null);
+        }
         if (has(patch, "walk_speed")) p.setWalkSpeed(Math.max(-1f, Math.min(1f, patch.get("walk_speed").getAsFloat() * 2f)));
         if (has(patch, "fly_speed")) p.setFlySpeed(Math.max(-1f, Math.min(1f, patch.get("fly_speed").getAsFloat() * 2f)));
         if (has(patch, "selected_slot")) p.getInventory().setHeldItemSlot(patch.get("selected_slot").getAsInt());
@@ -417,10 +502,14 @@ final class BukkitHandler implements BridgeServer.Handler {
                 JsonObject e = el.getAsJsonObject();
                 PotionEffectType type = effect(e.get("id").getAsString());
                 int duration = e.has("duration") ? e.get("duration").getAsInt() : 600;
-                p.addPotionEffect(new PotionEffect(type, duration, e.has("amplifier") ? e.get("amplifier").getAsInt() : 0,
-                        e.has("ambient") && e.get("ambient").getAsBoolean(),
-                        !e.has("show_particles") || e.get("show_particles").getAsBoolean(),
-                        !e.has("show_icon") || e.get("show_icon").getAsBoolean()));
+                int amplifier = e.has("amplifier") ? e.get("amplifier").getAsInt() : 0;
+                boolean ambient = e.has("ambient") && e.get("ambient").getAsBoolean();
+                boolean particles = !e.has("show_particles") || e.get("show_particles").getAsBoolean();
+                boolean icon = !e.has("show_icon") || e.get("show_icon").getAsBoolean();
+                PotionEffect effect = Version.atLeast(1, 14)
+                        ? optional(() -> Modern.effect(type, duration, amplifier, ambient, particles, icon), null)
+                        : null;
+                p.addPotionEffect(effect != null ? effect : new PotionEffect(type, duration, amplifier, ambient, particles));
             }
         }
         if (has(patch, "location")) {
@@ -440,79 +529,117 @@ final class BukkitHandler implements BridgeServer.Handler {
 
     @SuppressWarnings("deprecation")
     static PotionEffectType effect(String id) {
-        NamespacedKey key = NamespacedKey.fromString(id.toLowerCase(Locale.ROOT));
-        PotionEffectType type = key == null ? null : PotionEffectType.getByKey(key);
+        PotionEffectType type = optional(() -> Modern.effectByKey(id), null);
+        if (type == null) type = PotionEffectType.getByName(Legacy.effectName(id));
         if (type == null) throw new IllegalArgumentException("unknown effect " + id);
         return type;
     }
 
     private void teleport(Player p, Location target) {
-        if (Sync.FOLIA) p.teleportAsync(target);
+        if (Sync.FOLIA) Modern.teleportAsync(p, target);
         else p.teleport(target);
+    }
+
+    private static void requireOffhand() {
+        if (!Version.atLeast(1, 9)) throw new IllegalArgumentException("there is no off-hand before 1.9");
     }
 
     private void setSlot(Player p, String slot, ItemStack item) {
         PlayerInventory inv = p.getInventory();
         String[] parts = slot.split(":", 2);
         switch (parts[0]) {
-            case "inv" -> inv.setItem(Integer.parseInt(parts[1]), item);
-            case "ender" -> p.getEnderChest().setItem(Integer.parseInt(parts[1]), item);
-            case "offhand" -> inv.setItemInOffHand(item);
-            case "armor" -> {
+            case "inv":
+                inv.setItem(Integer.parseInt(parts[1]), item);
+                return;
+            case "ender":
+                p.getEnderChest().setItem(Integer.parseInt(parts[1]), item);
+                return;
+            case "offhand":
+                requireOffhand();
+                Modern.setOffhand(p, item);
+                return;
+            case "armor":
                 switch (parts[1]) {
-                    case "head" -> inv.setHelmet(item);
-                    case "chest" -> inv.setChestplate(item);
-                    case "legs" -> inv.setLeggings(item);
-                    case "feet" -> inv.setBoots(item);
-                    default -> throw new IllegalArgumentException("bad slot " + slot);
+                    case "head":
+                        inv.setHelmet(item);
+                        return;
+                    case "chest":
+                        inv.setChestplate(item);
+                        return;
+                    case "legs":
+                        inv.setLeggings(item);
+                        return;
+                    case "feet":
+                        inv.setBoots(item);
+                        return;
+                    default:
+                        throw new IllegalArgumentException("bad slot " + slot);
                 }
-            }
-            default -> throw new IllegalArgumentException("bad slot " + slot);
+            default:
+                throw new IllegalArgumentException("bad slot " + slot);
         }
     }
 
     private ItemStack getSlot(Player p, String slot) {
         PlayerInventory inv = p.getInventory();
         String[] parts = slot.split(":", 2);
-        return switch (parts[0]) {
-            case "inv" -> inv.getItem(Integer.parseInt(parts[1]));
-            case "ender" -> p.getEnderChest().getItem(Integer.parseInt(parts[1]));
-            case "offhand" -> inv.getItemInOffHand();
-            case "armor" -> switch (parts[1]) {
-                case "head" -> inv.getHelmet();
-                case "chest" -> inv.getChestplate();
-                case "legs" -> inv.getLeggings();
-                case "feet" -> inv.getBoots();
-                default -> throw new IllegalArgumentException("bad slot " + slot);
-            };
-            default -> throw new IllegalArgumentException("bad slot " + slot);
-        };
+        switch (parts[0]) {
+            case "inv":
+                return inv.getItem(Integer.parseInt(parts[1]));
+            case "ender":
+                return p.getEnderChest().getItem(Integer.parseInt(parts[1]));
+            case "offhand":
+                requireOffhand();
+                return Modern.offhand(p);
+            case "armor":
+                switch (parts[1]) {
+                    case "head":
+                        return inv.getHelmet();
+                    case "chest":
+                        return inv.getChestplate();
+                    case "legs":
+                        return inv.getLeggings();
+                    case "feet":
+                        return inv.getBoots();
+                    default:
+                        throw new IllegalArgumentException("bad slot " + slot);
+                }
+            default:
+                throw new IllegalArgumentException("bad slot " + slot);
+        }
     }
 
     private JsonElement inventory(Player p, JsonArray ops) {
         for (JsonElement el : ops) {
             JsonObject op = el.getAsJsonObject();
             switch (op.get("op").getAsString()) {
-                case "set" -> setSlot(p, op.get("slot").getAsString(), Items.fromJson(op.get("item")));
-                case "move" -> {
+                case "set":
+                    setSlot(p, op.get("slot").getAsString(), Items.fromJson(op.get("item")));
+                    break;
+                case "move": {
                     String from = op.get("from").getAsString(), to = op.get("to").getAsString();
                     ItemStack a = getSlot(p, from), b = getSlot(p, to);
                     a = a == null ? null : a.clone();
                     b = b == null ? null : b.clone();
                     setSlot(p, to, a);
                     setSlot(p, from, b);
+                    break;
                 }
-                case "clear" -> {
+                case "clear": {
                     String target = op.get("target").getAsString();
                     PlayerInventory inv = p.getInventory();
-                    if (target.equals("inventory") || target.equals("all")) inv.setStorageContents(new ItemStack[inv.getStorageContents().length]);
+                    if (target.equals("inventory") || target.equals("all")) {
+                        for (int i = 0; i < 36; i++) inv.setItem(i, null);
+                    }
                     if (target.equals("armor") || target.equals("all")) {
                         inv.setArmorContents(new ItemStack[4]);
-                        inv.setItemInOffHand(null);
+                        if (Version.atLeast(1, 9)) Modern.setOffhand(p, null);
                     }
                     if (target.equals("ender") || target.equals("all")) p.getEnderChest().clear();
+                    break;
                 }
-                default -> throw new IllegalArgumentException("unknown inventory op");
+                default:
+                    throw new IllegalArgumentException("unknown inventory op");
             }
         }
         p.updateInventory();
@@ -567,7 +694,7 @@ final class BukkitHandler implements BridgeServer.Handler {
     private JsonElement chatSend(JsonObject req) throws Exception {
         String name = req.get("name").getAsString();
         String message = req.get("message").getAsString();
-        if (message.isBlank() || message.length() > 256 || name.length() > 64) throw new IllegalArgumentException("invalid message");
+        if (message.trim().isEmpty() || message.length() > 256 || name.length() > 64) throw new IllegalArgumentException("invalid message");
         // the first element of a JSON text array is the parent of the others: keep it empty so the
         // tag's aqua doesn't spill into the message, which defaults to white
         JsonArray text = new JsonArray();
@@ -590,8 +717,11 @@ final class BukkitHandler implements BridgeServer.Handler {
         }
         if (!body.has("color")) body.addProperty("color", "white");
         text.add(body);
-        // nobody online: "No player was found" would be the only effect
-        Sync.global(plugin, () -> Bukkit.getOnlinePlayers().isEmpty() || Bukkit.dispatchCommand(Bukkit.getConsoleSender(), "minecraft:tellraw @a " + text));
+        BaseComponent[] line = Control.components(text);
+        Sync.global(plugin, () -> {
+            for (Player p : Bukkit.getOnlinePlayers()) p.spigot().sendMessage(line);
+            return null;
+        });
         plugin.getLogger().info("[Panel] <" + name + "> " + message);
         plugin.chat.add("panel", null, name, message, req.has("component") && req.get("component").isJsonObject() ? req.get("component") : null);
         return new JsonObject();
@@ -602,7 +732,7 @@ final class BukkitHandler implements BridgeServer.Handler {
         UUID uuid = UUID.fromString(req.get("uuid").getAsString());
         String name = req.get("name").getAsString();
         String message = req.get("message").getAsString();
-        if (message.isBlank() || message.length() > 256 || name.length() > 64) throw new IllegalArgumentException("invalid message");
+        if (message.trim().isEmpty() || message.length() > 256 || name.length() > 64) throw new IllegalArgumentException("invalid message");
         JsonElement component = req.has("component") && req.get("component").isJsonObject() ? req.get("component") : null;
         Player p = Bukkit.getPlayer(uuid);
         if (p == null || !p.isOnline()) throw new IllegalStateException("player is not online");
@@ -636,21 +766,29 @@ final class BukkitHandler implements BridgeServer.Handler {
     // ---------------------------------------------------------------- registries
 
     /** Every enchantment the server knows (vanilla, datapacks and plugins), with its name where the API has it. */
+    @SuppressWarnings("deprecation")
     private JsonElement enchantments() {
         JsonArray out = new JsonArray();
-        for (org.bukkit.enchantments.Enchantment e : org.bukkit.Registry.ENCHANTMENT) {
-            JsonObject o = new JsonObject();
-            o.addProperty("id", e.getKey().toString());
-            o.addProperty("max_level", e.getMaxLevel());
-            try {
-                // Paper 1.21+: the name from the enchantment's definition
-                Object description = e.getClass().getMethod("description").invoke(e);
-                String json = net.kyori.adventure.text.serializer.gson.GsonComponentSerializer.gson()
-                        .serialize((net.kyori.adventure.text.Component) description);
-                o.add("name", com.google.gson.JsonParser.parseString(json));
-            } catch (Throwable ignored) {
+        if (Version.atLeast(1, 13)) {
+            for (Modern.EnchantmentInfo e : Modern.enchantments()) {
+                JsonObject o = new JsonObject();
+                o.addProperty("id", e.id);
+                o.addProperty("max_level", e.maxLevel);
+                if (e.nameJson != null) {
+                    try {
+                        o.add("name", JsonParser.parseString(e.nameJson));
+                    } catch (Throwable ignored) {
+                    }
+                }
+                out.add(o);
             }
-            out.add(o);
+        } else {
+            for (org.bukkit.enchantments.Enchantment e : org.bukkit.enchantments.Enchantment.values()) {
+                JsonObject o = new JsonObject();
+                o.addProperty("id", Legacy.enchantmentId(e.getName()));
+                o.addProperty("max_level", e.getMaxLevel());
+                out.add(o);
+            }
         }
         JsonObject r = new JsonObject();
         r.add("enchantments", out);
@@ -666,7 +804,8 @@ final class BukkitHandler implements BridgeServer.Handler {
         int x = req.get("x").getAsInt(), z = req.get("z").getAsInt();
         return Sync.region(plugin, w, x >> 4, z >> 4, () -> {
             JsonObject r = new JsonObject();
-            if (!w.isChunkGenerated(x >> 4, z >> 4)) {
+            boolean generated = Version.atLeast(1, 13, 1) ? Modern.chunkGenerated(w, x >> 4, z >> 4) : w.loadChunk(x >> 4, z >> 4, false);
+            if (!generated) {
                 r.add("y", JsonNull.INSTANCE);
                 return r;
             }
@@ -674,7 +813,8 @@ final class BukkitHandler implements BridgeServer.Handler {
             if (w.getEnvironment() == World.Environment.NETHER) {
                 // below the bedrock roof: the highest spot with two free blocks above solid ground
                 y = Integer.MIN_VALUE;
-                for (int i = 120; i > w.getMinHeight(); i--) {
+                int min = Version.atLeast(1, 17) ? Modern.minHeight(w) : 0;
+                for (int i = 120; i > min; i--) {
                     if (w.getBlockAt(x, i, z).isEmpty() && w.getBlockAt(x, i + 1, z).isEmpty()
                             && w.getBlockAt(x, i - 1, z).getType().isSolid()) {
                         y = i;
@@ -733,17 +873,20 @@ final class BukkitHandler implements BridgeServer.Handler {
             for (int i = 0; i < 8; i++) nextAsyncChunk(w, queue);
         } else {
             // Spigot: a few chunks per tick on the main thread
-            Bukkit.getScheduler().runTaskTimer(plugin, task -> {
-                for (int i = 0; i < 4 && !queue.isEmpty(); i++) {
-                    int[] c = queue.poll();
-                    w.loadChunk(c[0], c[1], true);
-                    pregenDone.incrementAndGet();
+            new BukkitRunnable() {
+                @Override
+                public void run() {
+                    for (int i = 0; i < 4 && !queue.isEmpty(); i++) {
+                        int[] c = queue.poll();
+                        w.loadChunk(c[0], c[1], true);
+                        pregenDone.incrementAndGet();
+                    }
+                    if (queue.isEmpty()) {
+                        cancel();
+                        finishPregen(w);
+                    }
                 }
-                if (queue.isEmpty()) {
-                    task.cancel();
-                    finishPregen(w);
-                }
-            }, 1L, 1L);
+            }.runTaskTimer(plugin, 1L, 1L);
         }
         return pregenStatus();
     }
@@ -766,7 +909,7 @@ final class BukkitHandler implements BridgeServer.Handler {
             if (pregenDone.get() >= pregenTotal && pregenRunning) finishPregen(w);
             return;
         }
-        w.getChunkAtAsync(c[0], c[1], true).whenComplete((chunk, err) -> {
+        Modern.chunkAsync(w, c[0], c[1]).whenComplete((chunk, err) -> {
             if (err != null && pregenError == null) pregenError = String.valueOf(err.getMessage());
             pregenDone.incrementAndGet();
             nextAsyncChunk(w, queue);
@@ -801,7 +944,7 @@ final class BukkitHandler implements BridgeServer.Handler {
         String name = offline.getName() != null ? offline.getName() : (has(req, "name") ? req.get("name").getAsString() : null);
 
         switch (action) {
-            case "ban" -> {
+            case "ban": {
                 if (name == null) throw new IllegalArgumentException("player has no known name");
                 Date expires = has(a, "duration_minutes") ? new Date(System.currentTimeMillis() + a.get("duration_minutes").getAsLong() * 60_000L) : null;
                 final String n = name;
@@ -812,7 +955,7 @@ final class BukkitHandler implements BridgeServer.Handler {
                     return new JsonObject();
                 });
             }
-            case "unban" -> {
+            case "unban": {
                 if (name == null) throw new IllegalArgumentException("player has no known name");
                 final String n = name;
                 return Sync.global(plugin, () -> {
@@ -820,46 +963,36 @@ final class BukkitHandler implements BridgeServer.Handler {
                     return new JsonObject();
                 });
             }
-            case "op", "deop", "whitelist_add", "whitelist_remove" -> {
+            case "op":
+            case "deop":
+            case "whitelist_add":
+            case "whitelist_remove": {
                 final String n = name;
                 return Sync.global(plugin, () -> {
-                    // the vanilla commands write proper profiles (with names) into ops.json / whitelist.json;
-                    // the OfflinePlayer API only knows the name of players in the server's profile cache
-                    if (n != null && n.matches("[A-Za-z0-9_]{1,16}")) {
-                        String cmd = switch (action) {
-                            case "op" -> "minecraft:op " + n;
-                            case "deop" -> "minecraft:deop " + n;
-                            case "whitelist_add" -> "minecraft:whitelist add " + n;
-                            default -> "minecraft:whitelist remove " + n;
-                        };
-                        Bukkit.dispatchCommand(Bukkit.getConsoleSender(), cmd);
-                    } else if (action.startsWith("whitelist")) {
-                        offline.setWhitelisted(action.equals("whitelist_add"));
-                    } else {
-                        offline.setOp(action.equals("op"));
-                    }
+                    Control.permission(offline, action, n);
                     return new JsonObject();
                 });
             }
-            case "freeze" -> {
+            case "freeze":
                 plugin.state.setFrozen(uuid, a.get("enabled").getAsBoolean());
                 return new JsonObject();
-            }
-            case "mute" -> {
+            case "mute": {
                 boolean enabled = a.get("enabled").getAsBoolean();
                 long until = enabled && has(a, "minutes") ? System.currentTimeMillis() + a.get("minutes").getAsLong() * 60_000L : (enabled ? Long.MAX_VALUE : 0);
                 plugin.state.setMuted(uuid, until);
                 return new JsonObject();
             }
-            default -> {
-            }
+            default:
+                break;
         }
 
         if (online == null) throw new IllegalStateException("player is not online");
         return Sync.entity(plugin, online, () -> {
             switch (action) {
-                case "kick" -> kick(online, reason == null ? "Kicked by an operator." : reason);
-                case "ban_ip" -> {
+                case "kick":
+                    kick(online, reason == null ? "Kicked by an operator." : reason);
+                    break;
+                case "ban_ip": {
                     InetSocketAddress addr = online.getAddress();
                     if (addr == null) throw new IllegalStateException("player has no address");
                     String ip = addr.getAddress().getHostAddress();
@@ -868,37 +1001,40 @@ final class BukkitHandler implements BridgeServer.Handler {
                         return null;
                     });
                     kick(online, reason == null ? "You are banned from this server." : reason);
+                    break;
                 }
-                case "message" -> tellraw(online, "tellraw", a.get("message").toString());
-                case "title" -> {
-                    if (has(a, "fade_in") || has(a, "stay") || has(a, "fade_out")) {
-                        int in = has(a, "fade_in") ? a.get("fade_in").getAsInt() : 10;
-                        int stay = has(a, "stay") ? a.get("stay").getAsInt() : 70;
-                        int out = has(a, "fade_out") ? a.get("fade_out").getAsInt() : 20;
-                        String times = "minecraft:title " + online.getName() + " times " + in + " " + stay + " " + out;
-                        Sync.global(plugin, () -> Bukkit.dispatchCommand(Bukkit.getConsoleSender(), times));
-                    }
-                    if (has(a, "subtitle")) tellraw(online, "title %s subtitle", a.get("subtitle").toString());
-                    tellraw(online, "title %s title", a.get("title").toString());
-                }
-                case "kill" -> online.setHealth(0);
-                case "heal" -> {
+                case "message":
+                    Control.message(online, a.get("message"));
+                    break;
+                case "title":
+                    Control.title(online, a.get("title"), has(a, "subtitle") ? a.get("subtitle") : null,
+                            has(a, "fade_in") ? a.get("fade_in").getAsInt() : 10,
+                            has(a, "stay") ? a.get("stay").getAsInt() : 70,
+                            has(a, "fade_out") ? a.get("fade_out").getAsInt() : 20);
+                    break;
+                case "kill":
+                    online.setHealth(0);
+                    break;
+                case "heal":
                     online.setHealth(online.getMaxHealth());
                     online.setFireTicks(0);
-                }
-                case "feed" -> {
+                    break;
+                case "feed":
                     online.setFoodLevel(20);
                     online.setSaturation(20f);
-                }
-                case "clear_effects" -> {
+                    break;
+                case "clear_effects":
                     for (PotionEffect e : online.getActivePotionEffects()) online.removePotionEffect(e.getType());
-                }
-                case "strike" -> online.getWorld().strikeLightning(online.getLocation());
-                case "teleport_to_spawn" -> {
+                    break;
+                case "strike":
+                    online.getWorld().strikeLightning(online.getLocation());
+                    break;
+                case "teleport_to_spawn": {
                     Location bed = online.getBedSpawnLocation();
                     teleport(online, bed != null ? bed : Bukkit.getWorlds().get(0).getSpawnLocation());
+                    break;
                 }
-                case "teleport_to_player" -> {
+                case "teleport_to_player": {
                     String target = a.get("target").getAsString();
                     Player t;
                     try {
@@ -908,8 +1044,10 @@ final class BukkitHandler implements BridgeServer.Handler {
                     }
                     if (t == null) throw new IllegalArgumentException("target player is not online");
                     teleport(online, t.getLocation());
+                    break;
                 }
-                default -> throw new IllegalArgumentException("unsupported action " + action);
+                default:
+                    throw new IllegalArgumentException("unsupported action " + action);
             }
             return new JsonObject();
         });
@@ -918,14 +1056,6 @@ final class BukkitHandler implements BridgeServer.Handler {
     @SuppressWarnings("deprecation")
     private static void kick(Player p, String reason) {
         p.kickPlayer(reason);
-    }
-
-    /** JSON text goes through the vanilla commands, so components work on Spigot and Paper alike. */
-    private void tellraw(Player p, String command, String json) throws Exception {
-        // namespaced, so plugins that replace the vanilla command can't break it
-        if (!command.startsWith("minecraft:")) command = "minecraft:" + command;
-        String cmd = command.contains("%s") ? String.format(command, p.getName()) + " " + json : command + " " + p.getName() + " " + json;
-        Sync.global(plugin, () -> Bukkit.dispatchCommand(Bukkit.getConsoleSender(), cmd));
     }
 
     static List<String> names(List<Player> players) {

@@ -6,8 +6,8 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import dev.xcrafttm.mcmanager.bukkit.modern.Modern;
 import org.bukkit.Bukkit;
-import org.bukkit.NamespacedKey;
 import org.bukkit.World;
 import org.bukkit.WorldCreator;
 import org.bukkit.WorldType;
@@ -45,7 +45,7 @@ final class WorldManager {
 
     private synchronized JsonObject saved() {
         try {
-            if (Files.exists(file)) return JsonParser.parseString(Files.readString(file, StandardCharsets.UTF_8)).getAsJsonObject();
+            if (Files.exists(file)) return JsonParser.parseString(new String(Files.readAllBytes(file), StandardCharsets.UTF_8)).getAsJsonObject();
         } catch (Exception e) {
             plugin.getLogger().log(Level.WARNING, "Could not read worlds.json", e);
         }
@@ -55,7 +55,7 @@ final class WorldManager {
     private synchronized void save(JsonObject worlds) {
         try {
             Files.createDirectories(file.getParent());
-            Files.writeString(file, GSON.toJson(worlds), StandardCharsets.UTF_8);
+            Files.write(file, GSON.toJson(worlds).getBytes(StandardCharsets.UTF_8));
         } catch (IOException e) {
             plugin.getLogger().log(Level.WARNING, "Could not write worlds.json", e);
         }
@@ -74,7 +74,7 @@ final class WorldManager {
 
     /** Loads the worlds made by the panel (at startup). */
     void loadSaved() {
-        for (var e : saved().entrySet()) {
+        for (java.util.Map.Entry<String, JsonElement> e : saved().entrySet()) {
             if (Bukkit.getWorld(e.getKey()) != null) continue;
             try {
                 Bukkit.createWorld(creator(e.getKey(), e.getValue().getAsJsonObject()));
@@ -112,8 +112,7 @@ final class WorldManager {
         Path mainFolder = main.getWorldFolder().toPath().toAbsolutePath().normalize();
         Path f = w.getWorldFolder().toPath().toAbsolutePath().normalize();
         if (!w.equals(main) && (f.equals(mainFolder) || f.equals(root))) {
-            NamespacedKey k = w.getKey();
-            f = mainFolder.resolve("dimensions").resolve(k.getNamespace()).resolve(k.getKey()).normalize();
+            f = Modern.dimensionFolder(mainFolder, w);
         }
         return f;
     }

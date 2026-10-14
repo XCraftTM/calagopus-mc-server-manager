@@ -8,7 +8,6 @@ import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.entity.PlayerDeathEvent;
 import org.bukkit.event.player.AsyncPlayerChatEvent;
-import org.bukkit.event.player.PlayerAdvancementDoneEvent;
 import org.bukkit.event.player.PlayerChangedWorldEvent;
 import org.bukkit.event.player.PlayerCommandPreprocessEvent;
 import org.bukkit.event.player.PlayerGameModeChangeEvent;
@@ -86,13 +85,11 @@ final class Events implements Listener {
         plugin.history.record(p.getUniqueId(), "death", d);
     }
 
-    @EventHandler(priority = EventPriority.MONITOR)
-    public void onAdvancement(PlayerAdvancementDoneEvent e) {
-        String key = e.getAdvancement().getKey().toString();
-        if (key.contains(":recipes/")) return;
+    /** From {@link dev.xcrafttm.mcmanager.bukkit.modern.AdvancementListener} (1.12+). */
+    void onAdvancement(Player p, String key) {
         JsonObject d = new JsonObject();
         d.addProperty("advancement", key);
-        plugin.history.record(e.getPlayer().getUniqueId(), "advancement", d);
+        plugin.history.record(p.getUniqueId(), "advancement", d);
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)

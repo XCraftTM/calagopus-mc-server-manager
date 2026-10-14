@@ -59,6 +59,17 @@ impl Ctx {
         bridge::request(&self.client, self.server.uuid, kind, params, self.timeout()).await
     }
 
+    /// The helper's answer, or `None` without a helper (or with an older one that doesn't know
+    /// `kind`): the caller then falls back to console commands. Errors the helper reports stay errors.
+    pub async fn bridge_optional(&self, kind: &str, params: Value) -> anyhow::Result<Option<Value>> {
+        match self.bridge(kind, params).await {
+            Ok(v) => Ok(Some(v)),
+            Err(BridgeError::Remote(m)) if m.contains("unknown request type") => Ok(None),
+            Err(BridgeError::Remote(m)) => Err(anyhow::anyhow!(m)),
+            Err(_) => Ok(None),
+        }
+    }
+
     pub async fn hello(&self) -> Result<Hello, BridgeError> {
         bridge::hello(&self.client, self.server.uuid, Duration::from_secs(4).min(self.timeout())).await
     }

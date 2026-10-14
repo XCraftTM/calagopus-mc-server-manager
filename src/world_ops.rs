@@ -190,7 +190,9 @@ async fn run(ctx: Ctx, plan: Plan, message: String) {
         let was_running = crate::quick_settings::running(&ctx).await;
         if was_running {
             set_step(server, "kicking");
-            let _ = ctx.console(vec![format!("kick @a {message}")]).await;
+            if !matches!(ctx.bridge_optional("server.kick_all", serde_json::json!({ "message": message })).await, Ok(Some(_))) {
+                let _ = ctx.console(vec![format!("kick @a {message}")]).await;
+            }
             tokio::time::sleep(Duration::from_secs(1)).await;
             set_step(server, "stopping");
             power(&ctx, wings_api::ServerPowerAction::Stop).await?;

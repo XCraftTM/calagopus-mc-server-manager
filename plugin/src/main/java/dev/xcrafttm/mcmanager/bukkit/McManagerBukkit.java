@@ -2,17 +2,22 @@ package dev.xcrafttm.mcmanager.bukkit;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
+import dev.xcrafttm.mcmanager.bukkit.modern.AdvancementListener;
+import dev.xcrafttm.mcmanager.bukkit.modern.Modern;
 import dev.xcrafttm.mcmanager.common.BridgeServer;
 import dev.xcrafttm.mcmanager.common.ChatLog;
 import dev.xcrafttm.mcmanager.common.History;
 import dev.xcrafttm.mcmanager.common.ModerationState;
+import de.tr7zw.changeme.nbtapi.utils.MinecraftVersion;
 import org.bukkit.Bukkit;
+import org.bukkit.command.PluginCommand;
 import org.bukkit.plugin.java.JavaPlugin;
 
 import java.nio.file.Path;
 import java.util.logging.Level;
 
 public final class McManagerBukkit extends JavaPlugin {
+    private static final String SOCKET_HINT = "unix sockets: the JDK on Java 16+, junixsocket on Linux x86_64/aarch64 before";
     long startedAt = System.currentTimeMillis();
     BridgeServer bridge;
     History history;
@@ -29,18 +34,22 @@ public final class McManagerBukkit extends JavaPlugin {
         }
     }
 
-    @SuppressWarnings("deprecation")
+    /** 1.13+; older servers have none (the panel derives it from the version). */
     static Integer dataVersion() {
-        try {
-            return Bukkit.getUnsafe().getDataVersion();
-        } catch (Throwable e) {
-            return null;
-        }
+        return Version.atLeast(1, 13) ? BukkitHandler.optional(Modern::dataVersion, null) : null;
     }
 
     @Override
     public void onEnable() {
         startedAt = System.currentTimeMillis();
+        // the bundled Item-NBT-API: no update checks or statistics of its own
+        try {
+            MinecraftVersion.disableUpdateCheck();
+            MinecraftVersion.disableBStats();
+            MinecraftVersion.disablePackageWarning();
+            MinecraftVersion.replaceLogger(getLogger());
+        } catch (Throwable ignored) {
+        }
         Path data = getDataFolder().toPath();
         history = new History(data, getLogger());
         state = new ModerationState(data, getLogger());
@@ -68,10 +77,18 @@ public final class McManagerBukkit extends JavaPlugin {
         try {
             bridge.start();
         } catch (Throwable e) {
-            getLogger().log(Level.SEVERE, "Could not open the panel bridge socket. Unix domain sockets need Java 16+ on Linux.", e);
+            getLogger().log(Level.SEVERE, "Could not open the panel bridge socket (" + SOCKET_HINT + ").", e);
         }
-        Bukkit.getPluginManager().registerEvents(new Events(this), this);
-        var reply = getCommand("panelreply");
+        Events events = new Events(this);
+        Bukkit.getPluginManager().registerEvents(events, this);
+        if (Version.atLeast(1, 12)) {
+            try {
+                Bukkit.getPluginManager().registerEvents(new AdvancementListener(events::onAdvancement), this);
+            } catch (Throwable e) {
+                getLogger().fine("advancements are not available: " + e);
+            }
+        }
+        PluginCommand reply = getCommand("panelreply");
         if (reply != null) reply.setExecutor(new PrivateChat(this));
     }
 

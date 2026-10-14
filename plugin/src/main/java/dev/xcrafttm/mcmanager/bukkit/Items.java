@@ -2,21 +2,28 @@ package dev.xcrafttm.mcmanager.bukkit;
 
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
+import de.tr7zw.changeme.nbtapi.NBT;
+import de.tr7zw.changeme.nbtapi.iface.ReadWriteNBT;
+import dev.xcrafttm.mcmanager.bukkit.modern.Modern;
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.lang.reflect.Method;
 import java.util.Base64;
 
 /**
- * Item stacks ⇄ JSON. On Paper (and forks) the full NBT is transferred with
- * {@code serializeAsBytes}/{@code deserializeBytes}; on plain Spigot the item is described by its
- * id plus the component (or legacy NBT) string.
+ * Item stacks ⇄ JSON. The full NBT (gzipped, base64) goes both ways: through Paper's
+ * {@code serializeAsBytes}/{@code deserializeBytes} where it exists, otherwise through
+ * Item-NBT-API (Spigot and every version down to 1.8.8). As a last resort the item is described
+ * by its id plus the component (or legacy NBT) string.
  */
 final class Items {
     private static final boolean PAPER_BYTES = hasMethod(ItemStack.class, "serializeAsBytes");
+    private static volatile boolean nbtApi = true;
     private static final Method COMPONENT_STRING = method(ItemMeta.class, "getAsComponentString");
     private static final Method META_STRING = method(ItemMeta.class, "getAsString");
     private static final Method CREATE_FROM_STRING = method(Bukkit.getItemFactory().getClass(), "createItemStack", String.class);
@@ -45,15 +52,33 @@ final class Items {
         JsonObject o = new JsonObject();
         if (slot != null) o.addProperty("slot", slot);
         o.addProperty("count", item.getAmount());
+        byte[] nbt = null;
         if (PAPER_BYTES) {
             try {
-                o.addProperty("nbt", Base64.getEncoder().encodeToString(item.serializeAsBytes()));
-                return o;
+                nbt = Modern.itemBytes(item);
             } catch (Throwable ignored) {
-                // fall through to the string form
             }
         }
-        String id = item.getType().getKey().toString();
+        if (nbt == null && nbtApi) {
+            try {
+                ReadWriteNBT tag = NBT.itemStackToNBT(item);
+                ByteArrayOutputStream out = new ByteArrayOutputStream();
+                tag.writeCompound(out);
+                nbt = out.toByteArray();
+            } catch (Throwable e) {
+                nbtApi = false;
+            }
+        }
+        if (nbt != null) {
+            o.addProperty("nbt", Base64.getEncoder().encodeToString(nbt));
+            return o;
+        }
+        String id;
+        try {
+            id = Modern.materialKey(item);
+        } catch (Throwable e) {
+            id = "minecraft:" + item.getType().name().toLowerCase(java.util.Locale.ROOT);
+        }
         String extra = "";
         if (item.hasItemMeta()) {
             try {
@@ -72,11 +97,22 @@ final class Items {
         if (el == null || el.isJsonNull()) return null;
         JsonObject o = el.getAsJsonObject();
         int count = o.has("count") ? o.get("count").getAsInt() : 1;
-        if (PAPER_BYTES && o.has("nbt")) {
-            try {
-                return ItemStack.deserializeBytes(Base64.getDecoder().decode(o.get("nbt").getAsString()));
-            } catch (Throwable ignored) {
-                // fall back to the command string
+        if (o.has("nbt")) {
+            byte[] bytes = Base64.getDecoder().decode(o.get("nbt").getAsString());
+            if (PAPER_BYTES) {
+                try {
+                    return Modern.itemFromBytes(bytes);
+                } catch (Throwable ignored) {
+                    // try the next way
+                }
+            }
+            if (nbtApi) {
+                try {
+                    ItemStack stack = NBT.itemStackFromNBT(NBT.readNBT(new ByteArrayInputStream(bytes)));
+                    if (stack != null) return stack;
+                } catch (Throwable ignored) {
+                    // fall back to the command string
+                }
             }
         }
         if (!o.has("item")) throw new IllegalArgumentException("item has no data");
@@ -92,6 +128,7 @@ final class Items {
         // last resort: id only
         String id = spec.split("[\\[{]", 2)[0];
         Material material = Material.matchMaterial(id);
+        if (material == null) material = Material.matchMaterial(id.replaceFirst("^minecraft:", ""));
         if (material == null) throw new IllegalArgumentException("unknown item " + id);
         return new ItemStack(material, count);
     }

@@ -24,6 +24,8 @@ sourceSets.main.java {
     srcDir '../common/src/main/java'
     srcDir '../../plugin/src/main/java'
     include 'dev/xcrafttm/mcmanager/common/**'
+    // junixsocket is only for Java 8–15 Bukkit servers
+    exclude 'dev/xcrafttm/mcmanager/common/LegacyUnixSocket.java'
     include 'dev/xcrafttm/mcmanager/mod/**'
     include 'dev/xcrafttm/mcmanager/neoforge/**'
 }
