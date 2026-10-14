@@ -1,43 +1,115 @@
 #!/usr/bin/env bash
-# Builds the helper mod for every loader and Minecraft line and bundles the jars into the extension
-# (src/assets/mods/<loader>-<line>.jar plus the generated src/assets/mods/mods.rs).
+# Builds the helper mod for every loader and Minecraft version and bundles the jars into the extension
+# (src/assets/mods/<loader>-<version>.jar plus the generated src/assets/mods/mods.rs).
 # Gradle runs on a Java 25 JDK (NeoForge recompiles Minecraft in Gradle's own JVM, so a JRE is not enough).
-#   usage: scripts/build-mods.sh [loader ...]     (default: all)
+#   usage: scripts/build-mods.sh [loader[:version] ...]     (default: everything)
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="$ROOT/src/assets/mods"
 JAVA_HOME="${JAVA_HOME_25:-$(ls -d "$HOME"/.gradle/jdks/*-25-* 2>/dev/null | grep -v '\.lock$' | head -1)}"
 export JAVA_HOME
 
-# loader → "minecraft version for the build" per line
-declare -A BUILDS=(
-  [fabric]="26.1.2 26.2 26.3"
-  [neoforge]="26.1.2 26.2 26.3"
-  [forge]="26.1.2 26.2 26.3"
+# loader, the version a jar is built against, and the versions it serves (inclusive). Every version
+# from 1.20.1 on has a jar; before that the lines people actually run. forge-legacy (ForgeGradle 6,
+# reobfuscated) builds the Forge versions that still run with SRG names (up to 1.20.4),
+# neoforge-legacy (NeoGradle) NeoForge 1.20.2, which ModDevGradle doesn't support.
+MATRIX=(
+  "fabric 1.16.5 1.16.2 1.16.5"
+  "fabric 1.17.1 1.17 1.17.1"
+  "fabric 1.18.2 1.18.2 1.18.2"
+  "fabric 1.19.2 1.19.1 1.19.2"
+  "fabric 1.19.4 1.19.4 1.19.4"
+  "fabric 1.20.1 1.20 1.20.1"
+  "fabric 1.20.2 1.20.2 1.20.2"
+  "fabric 1.20.4 1.20.3 1.20.4"
+  "fabric 1.20.6 1.20.5 1.20.6"
+  "fabric 1.21.1 1.21 1.21.1"
+  "fabric 1.21.3 1.21.2 1.21.3"
+  "fabric 1.21.4 1.21.4 1.21.4"
+  "fabric 1.21.5 1.21.5 1.21.5"
+  "fabric 1.21.8 1.21.6 1.21.8"
+  "fabric 1.21.10 1.21.9 1.21.10"
+  "fabric 1.21.11 1.21.11 1.21.11"
+  "fabric 26.1.2 26.1 26.1.99"
+  "fabric 26.2 26.2 26.2.99"
+  "fabric 26.3 26.3 26.3.99"
+  "neoforge-legacy 1.20.2 1.20.2 1.20.2"
+  "neoforge 1.20.4 1.20.3 1.20.4"
+  "neoforge 1.20.6 1.20.5 1.20.6"
+  "neoforge 1.21.1 1.21 1.21.1"
+  "neoforge 1.21.3 1.21.2 1.21.3"
+  "neoforge 1.21.4 1.21.4 1.21.4"
+  "neoforge 1.21.5 1.21.5 1.21.5"
+  "neoforge 1.21.8 1.21.6 1.21.8"
+  "neoforge 1.21.10 1.21.9 1.21.10"
+  "neoforge 1.21.11 1.21.11 1.21.11"
+  "neoforge 26.1.2 26.1 26.1.99"
+  "neoforge 26.2 26.2 26.2.99"
+  "neoforge 26.3 26.3 26.3.99"
+  "forge-legacy 1.16.5 1.16.5 1.16.5"
+  "forge-legacy 1.18.2 1.18.2 1.18.2"
+  "forge-legacy 1.19.2 1.19.2 1.19.2"
+  "forge-legacy 1.20.1 1.20.1 1.20.1"
+  "forge-legacy 1.20.2 1.20.2 1.20.2"
+  "forge-legacy 1.20.4 1.20.4 1.20.4"
+  "forge 1.20.6 1.20.6 1.20.6"
+  "forge 1.21 1.21 1.21"
+  "forge 1.21.1 1.21.1 1.21.1"
+  "forge 1.21.3 1.21.3 1.21.3"
+  "forge 1.21.4 1.21.4 1.21.4"
+  "forge 1.21.5 1.21.5 1.21.5"
+  "forge 1.21.6 1.21.6 1.21.6"
+  "forge 1.21.7 1.21.7 1.21.7"
+  "forge 1.21.8 1.21.8 1.21.8"
+  "forge 1.21.9 1.21.9 1.21.9"
+  "forge 1.21.10 1.21.10 1.21.10"
+  "forge 1.21.11 1.21.11 1.21.11"
+  "forge 26.1.2 26.1.2 26.1.2"
+  "forge 26.2 26.2 26.2.99"
+  "forge 26.3 26.3 26.3.99"
 )
-LOADERS=("${@:-fabric neoforge forge}")
-mkdir -p "$OUT"
-for loader in ${LOADERS[@]}; do
-  dir="$ROOT/mod/$loader"
-  [ -d "$dir" ] || { echo "skip $loader (no project)"; continue; }
-  for mc in ${BUILDS[$loader]}; do
-    line="$(echo "$mc" | cut -d. -f1-2)"
-    echo "== $loader $mc"
-    (cd "$dir" && nice -n 15 ./gradlew --no-daemon -q clean build -Pminecraft_version="$mc")
-    cp "$dir/build/libs/CalagopusMcManager-$loader-$mc.jar" "$OUT/$loader-$line.jar"
-  done
-  (cd "$dir" && ./gradlew --stop >/dev/null 2>&1 || true)
-done
 
-# the list the extension compiles in
+wanted() {
+  local loader=$1 version=$2
+  [ $# -gt 2 ] || return 0
+  shift 2
+  for w in "$@"; do
+    [ "$w" = "$loader" ] || [ "$w" = "$loader:$version" ] && return 0
+  done
+  return 1
+}
+
+mkdir -p "$OUT"
+built=()
+for row in "${MATRIX[@]}"; do
+  read -r loader mc min max <<< "$row"
+  wanted "$loader" "$mc" "$@" || continue
+  dir="$ROOT/mod/$loader"
+  platform="${loader%-legacy}"
+  # Gradle 8 (ForgeGradle 6) doesn't run on Java 25
+  java_home="$JAVA_HOME"
+  case $loader in *-legacy) java_home="${JAVA_HOME_21:-/usr/lib/jvm/java-21-openjdk-amd64}" ;; esac
+  case $loader in
+    fabric) range=">=$min <=$max" ;;
+    # Maven ranges: a single version is [x], not [x,x]
+    *) if [ "$min" = "$max" ]; then range="[$min]"; else range="[$min,$max]"; fi ;;
+  esac
+  echo "== $loader $mc ($min – $max)"
+  (cd "$dir" && JAVA_HOME="$java_home" nice -n 15 ./gradlew --no-daemon -q clean build -Pminecraft_version="$mc" -Pminecraft_range="$range")
+  cp "$dir/build/libs/CalagopusMcManager-$platform-$mc.jar" "$OUT/$platform-$mc.jar"
+  built+=("$loader")
+done
+for loader in $(printf '%s\n' "${built[@]}" | sort -u); do (cd "$ROOT/mod/$loader" && JAVA_HOME="$(case $loader in *-legacy) echo /usr/lib/jvm/java-21-openjdk-amd64 ;; *) echo "$JAVA_HOME" ;; esac)" ./gradlew --stop >/dev/null 2>&1 || true); done
+
+# the list the extension compiles in: every jar of the matrix that exists
 {
   echo "// Generated by scripts/build-mods.sh: the helper mod jars bundled with the extension."
   echo "pub static MODS: &[ModJar] = &["
-  for jar in $(ls "$OUT"/*.jar 2>/dev/null | sort); do
-    name="$(basename "$jar" .jar)"
-    loader="${name%%-*}"
-    line="${name#*-}"
-    echo "    ModJar { platform: \"$loader\", minecraft: \"$line\", bytes: include_bytes!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/src/assets/mods/$name.jar\")) },"
+  for row in "${MATRIX[@]}"; do
+    read -r loader mc min max <<< "$row"
+    platform="${loader%-legacy}"
+    [ -f "$OUT/$platform-$mc.jar" ] || continue
+    echo "    ModJar { platform: \"$platform\", minecraft: \"$mc\", min: \"$min\", max: \"$max\", bytes: include_bytes!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/src/assets/mods/$platform-$mc.jar\")) },"
   done
   echo "];"
 } > "$OUT/mods.rs"

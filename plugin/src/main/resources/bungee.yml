@@ -1,0 +1,6 @@
+name: CalagopusMcManager
+version: '${version}'
+main: dev.xcrafttm.mcmanager.bungee.McManagerBungee
+author: XCraftTM
+description: Live data and remote management for the Calagopus Minecraft Server Manager extension.
+softDepends: [LuckPerms]

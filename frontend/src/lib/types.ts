@@ -378,7 +378,7 @@ export interface ServerInfo {
   version_overridden: boolean;
   data_version: number | null;
   is_proxy: boolean;
-  plugin_platform: 'bukkit' | 'velocity' | 'fabric' | 'forge' | 'neoforge' | 'none';
+  plugin_platform: 'bukkit' | 'velocity' | 'bungee' | 'fabric' | 'forge' | 'neoforge' | 'none';
   layout: WorldLayout | null;
   plugin_installed: boolean;
   plugin: Hello | null;

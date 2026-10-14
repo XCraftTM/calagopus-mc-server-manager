@@ -23,8 +23,8 @@ public final class FabricEntry implements DedicatedServerModInitializer {
         String platform = FabricLoader.getInstance().isModLoaded("quilt_loader") ? "quilt" : "fabric";
         handler = new ModHandler(server, platform, LOGGER);
         try {
-            var mod = FabricLoader.getInstance().getModContainer("calagopus_mcmanager").orElseThrow();
-            Path jar = mod.getOrigin().getPaths().getFirst();
+            net.fabricmc.loader.api.ModContainer mod = FabricLoader.getInstance().getModContainer("calagopus_mcmanager").orElseThrow(IllegalStateException::new);
+            Path jar = mod.getOrigin().getPaths().get(0);
             handler.start(jar, mod.getMetadata().getVersion().getFriendlyString());
         } catch (Exception e) {
             LOGGER.log(Level.WARNING, "Could not start the panel bridge", e);

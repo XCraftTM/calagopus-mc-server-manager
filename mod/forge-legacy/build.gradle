@@ -1,0 +1,84 @@
+// Forge versions that still run with obfuscated (SRG) names: ForgeGradle 6 compiles against
+// Mojang's names and reobfuscates the jar. Same sources as ../forge (see ../preprocess.gradle).
+plugins {
+    id 'java'
+    id 'net.minecraftforge.gradle' version '[6.0.54,6.2)'
+}
+
+// keep in sync with the extension's Cargo.toml version
+version = (file('../../Cargo.toml').text =~ /(?m)^version\s*=\s*"([^"]+)"/)[0][1]
+group = 'dev.xcrafttm.mcmanager'
+
+apply from: '../preprocess.gradle'
+def mc = project.minecraft_version
+def at = { String v -> ppCompareVersions(mc, v) >= 0 }
+
+def FORGE = ['1.16.5': '36.2.42', '1.18.2': '40.3.12', '1.19.2': '43.5.2', '1.19.4': '45.4.5',
+             '1.20.1': '47.4.28', '1.20.2': '48.1.0', '1.20.4': '49.2.12']
+def forgeMajor = FORGE[mc].split('\\.')[0]
+def javaRelease = at('1.18') ? 17 : at('1.17') ? 16 : 8
+def range = project.hasProperty('minecraft_range') ? project.minecraft_range : "[${mc}]"
+// 1.16 servers may run Java 8–15 (no unix sockets in the JDK): junixsocket goes into the jar
+def legacyJava = !at('1.17')
+
+java.toolchain.languageVersion = JavaLanguageVersion.of(javaRelease)
+
+minecraft {
+    mappings channel: 'official', version: mc
+}
+
+repositories {
+    mavenCentral()
+}
+
+configurations { bundled { transitive = false } }
+
+dependencies {
+    minecraft "net.minecraftforge:forge:${mc}-${FORGE[mc]}"
+    if (legacyJava) {
+        ['junixsocket-common', 'junixsocket-native-common'].each {
+            implementation "com.kohlschutter.junixsocket:${it}:2.11.1"
+            bundled "com.kohlschutter.junixsocket:${it}:2.11.1"
+        }
+    }
+}
+
+ext.ppMinecraft = mc
+ext.ppLoader = 'forge'
+// Forge 1.16.5 renamed only methods and fields to Mojang's names; classes keep their MCP names
+def renameFile = file("classes-${mc}.json")
+if (renameFile.exists()) ext.ppClassRenames = new groovy.json.JsonSlurper().parse(renameFile)
+preprocessSources(['../common/src/main/java', '../../plugin/src/main/java', '../forge/src/main/java'],
+        ['dev/xcrafttm/mcmanager/common/**', 'dev/xcrafttm/mcmanager/mod/**', 'dev/xcrafttm/mcmanager/forge/**'],
+        legacyJava ? [] : ['dev/xcrafttm/mcmanager/common/LegacyUnixSocket.java'])
+
+sourceSets.main.resources.srcDirs = ['../forge/src/main/resources']
+
+processResources {
+    // the data pack format of the version (see ../preprocess.gradle)
+    def packMeta = ppPackMeta(project.minecraft_version)
+    inputs.property 'pack', packMeta
+    exclude 'pack.mcmeta'
+    doLast { new File(destinationDir, 'pack.mcmeta').text = packMeta }
+
+    def v = project.version
+    inputs.property 'version', v
+    inputs.property 'range', range
+    inputs.property 'forge', forgeMajor
+    filesMatching('META-INF/mods.toml') { expand 'version': v, 'range': range, 'forge': forgeMajor }
+}
+
+tasks.withType(JavaCompile).configureEach { it.options.encoding = 'UTF-8' }
+// the toolchain already is the target Java; Java 8's javac has no --release
+if (javaRelease > 8) tasks.named('compileJava') { options.release = javaRelease }
+
+jar {
+    archiveFileName = "CalagopusMcManager-forge-${mc}.jar"
+    // junixsocket's classes as they are (its native library binds to their names), Linux natives only
+    from({ configurations.bundled.collect { zipTree(it) } }) {
+        exclude 'META-INF/versions/**', 'META-INF/native-image/**', 'META-INF/*.SF', 'META-INF/*.DSA', 'META-INF/*.RSA', 'module-info.class'
+        exclude { e -> e.path.startsWith('lib/') && !e.path.startsWith('lib/amd64-Linux-') && !e.path.startsWith('lib/aarch64-Linux-') }
+    }
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+    finalizedBy 'reobfJar'
+}

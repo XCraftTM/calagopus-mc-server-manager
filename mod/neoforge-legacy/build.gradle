@@ -1,0 +1,51 @@
+// NeoForge 1.20.2, which ModDevGradle doesn't support: NeoGradle (Gradle 8). Same sources and
+// resources as ../neoforge (see ../preprocess.gradle).
+plugins {
+    id 'java'
+    id 'net.neoforged.gradle.userdev' version '7.0.192'
+}
+
+// keep in sync with the extension's Cargo.toml version
+version = (file('../../Cargo.toml').text =~ /(?m)^version\s*=\s*"([^"]+)"/)[0][1]
+group = 'dev.xcrafttm.mcmanager'
+
+apply from: '../preprocess.gradle'
+def mc = project.minecraft_version
+def NEOFORGE = ['1.20.2': '20.2.93']
+def range = project.hasProperty('minecraft_range') ? project.minecraft_range : "[${mc}]"
+
+java.toolchain.languageVersion = JavaLanguageVersion.of(17)
+
+dependencies {
+    implementation "net.neoforged:neoforge:${NEOFORGE[mc]}"
+}
+
+ext.ppMinecraft = mc
+ext.ppLoader = 'neoforge'
+preprocessSources(['../common/src/main/java', '../../plugin/src/main/java', '../neoforge/src/main/java'],
+        ['dev/xcrafttm/mcmanager/common/**', 'dev/xcrafttm/mcmanager/mod/**', 'dev/xcrafttm/mcmanager/neoforge/**'],
+        ['dev/xcrafttm/mcmanager/common/LegacyUnixSocket.java'])
+
+sourceSets.main.resources.srcDirs = ['../neoforge/src/main/resources']
+
+processResources {
+    // the data pack format of the version (see ../preprocess.gradle)
+    def packMeta = ppPackMeta(mc)
+    inputs.property 'pack', packMeta
+    exclude 'pack.mcmeta'
+    doLast { new File(destinationDir, 'pack.mcmeta').text = packMeta }
+    def v = project.version
+    inputs.property 'version', v
+    inputs.property 'range', range
+    // before 1.20.5: mods.toml with `mandatory`
+    filesMatching('META-INF/neoforge.mods.toml') {
+        expand 'version': v, 'range': range, 'required': 'mandatory = true'
+        path = 'META-INF/mods.toml'
+    }
+}
+
+tasks.withType(JavaCompile).configureEach { it.options.release = 17; it.options.encoding = 'UTF-8' }
+
+jar {
+    archiveFileName = "CalagopusMcManager-neoforge-${mc}.jar"
+}

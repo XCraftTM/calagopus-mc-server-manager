@@ -1,7 +1,6 @@
 package dev.xcrafttm.mcmanager.common;
 
 import com.google.gson.JsonObject;
-import com.google.gson.JsonParser;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -30,7 +29,7 @@ public final class ModerationState {
     private void load() {
         try {
             if (!Files.exists(file)) return;
-            JsonObject o = JsonParser.parseString(new String(Files.readAllBytes(file), StandardCharsets.UTF_8)).getAsJsonObject();
+            JsonObject o = Json.parse(new String(Files.readAllBytes(file), StandardCharsets.UTF_8)).getAsJsonObject();
             if (o.has("frozen")) o.getAsJsonArray("frozen").forEach(e -> frozen.add(UUID.fromString(e.getAsString())));
             if (o.has("muted")) o.getAsJsonObject("muted").entrySet().forEach(e -> muted.put(UUID.fromString(e.getKey()), e.getValue().getAsLong()));
         } catch (Exception e) {

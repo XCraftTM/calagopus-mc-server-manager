@@ -35,7 +35,7 @@ public final class History {
     }
 
     public void record(UUID player, String type, JsonObject data) {
-        JsonObject event = data != null ? data.deepCopy() : new JsonObject();
+        JsonObject event = data != null ? Json.copy(data) : new JsonObject();
         event.addProperty("t", System.currentTimeMillis());
         event.addProperty("type", type);
         String line = event + "\n";

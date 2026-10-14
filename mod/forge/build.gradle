@@ -7,11 +7,21 @@ plugins {
 version = (file('../../Cargo.toml').text =~ /(?m)^version\s*=\s*"([^"]+)"/)[0][1]
 group = 'dev.xcrafttm.mcmanager'
 
-// the Forge build each Minecraft version is compiled against
-def FORGE = ['26.1.2': '64.1.4', '26.2': '65.1.4', '26.3': '66.0.11']
+apply from: '../preprocess.gradle'
 def mc = project.minecraft_version
-def line = mc.split('\\.').take(2).join('.')
+def at = { String v -> ppCompareVersions(mc, v) >= 0 }
+
+// the Forge build each Minecraft version is compiled against (Forge has one major per version)
+def FORGE = [
+    '1.20.1': '47.4.28', '1.20.2': '48.1.0', '1.20.4': '49.2.12', '1.20.6': '50.2.13',
+    '1.21': '51.0.33', '1.21.1': '52.1.19', '1.21.3': '53.1.15', '1.21.4': '54.1.21', '1.21.5': '55.1.17',
+    '1.21.6': '56.0.9', '1.21.7': '57.0.3', '1.21.8': '58.1.25', '1.21.9': '59.0.5', '1.21.10': '60.1.17',
+    '1.21.11': '61.2.3', '26.1.2': '64.1.4', '26.2': '65.1.4', '26.3': '66.0.11',
+]
 def forgeMajor = FORGE[mc].split('\\.')[0]
+def javaRelease = at('26') ? 25 : at('1.20.5') ? 21 : 17
+// the Minecraft versions one jar serves (the panel picks by the same ranges)
+def range = project.hasProperty('minecraft_range') ? project.minecraft_range : "[${mc}]"
 
 java.toolchain.languageVersion = JavaLanguageVersion.of(25)
 
@@ -26,25 +36,28 @@ dependencies {
     implementation minecraft.dependency("net.minecraftforge:forge:${mc}-${FORGE[mc]}")
 }
 
-sourceSets.main.java {
-    srcDir '../common/src/main/java'
-    srcDir '../../plugin/src/main/java'
-    include 'dev/xcrafttm/mcmanager/common/**'
-    // junixsocket is only for Java 8–15 Bukkit servers
-    exclude 'dev/xcrafttm/mcmanager/common/LegacyUnixSocket.java'
-    include 'dev/xcrafttm/mcmanager/mod/**'
-    include 'dev/xcrafttm/mcmanager/forge/**'
-}
+// one source for every version (see ../preprocess.gradle)
+ext.ppMinecraft = mc
+ext.ppLoader = 'forge'
+preprocessSources(['../common/src/main/java', '../../plugin/src/main/java', 'src/main/java'],
+        ['dev/xcrafttm/mcmanager/common/**', 'dev/xcrafttm/mcmanager/mod/**', 'dev/xcrafttm/mcmanager/forge/**'],
+        ['dev/xcrafttm/mcmanager/common/LegacyUnixSocket.java'])
 
 processResources {
+    // the data pack format of the version (see ../preprocess.gradle)
+    def packMeta = ppPackMeta(project.minecraft_version)
+    inputs.property 'pack', packMeta
+    exclude 'pack.mcmeta'
+    doLast { new File(destinationDir, 'pack.mcmeta').text = packMeta }
+
     def v = project.version
     inputs.property 'version', v
-    inputs.property 'line', line
+    inputs.property 'range', range
     inputs.property 'forge', forgeMajor
-    filesMatching('META-INF/mods.toml') { expand 'version': v, 'line': line, 'forge': forgeMajor }
+    filesMatching('META-INF/mods.toml') { expand 'version': v, 'range': range, 'forge': forgeMajor }
 }
 
-tasks.withType(JavaCompile).configureEach { it.options.release = 25; it.options.encoding = 'UTF-8' }
+tasks.withType(JavaCompile).configureEach { it.options.release = javaRelease; it.options.encoding = 'UTF-8' }
 
 jar {
     archiveFileName = "CalagopusMcManager-forge-${mc}.jar"

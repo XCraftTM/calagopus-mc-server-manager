@@ -12,6 +12,7 @@ use shared::{
 use std::sync::Arc;
 
 mod bridge;
+mod bungee_settings;
 mod chat;
 pub mod content;
 mod ctx;

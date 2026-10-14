@@ -29,12 +29,14 @@ pub enum PluginPlatform {
     /// Spigot, Paper and forks (incl. Folia).
     Bukkit,
     Velocity,
+    /// BungeeCord and Waterfall.
+    Bungee,
     /// Fabric and Quilt (the helper mod).
     Fabric,
     Forge,
     #[serde(rename = "neoforge")]
     NeoForge,
-    /// Vanilla, BungeeCord, ... (offline data only)
+    /// Vanilla, ... (offline data only)
     None,
 }
 
@@ -47,6 +49,7 @@ impl PluginPlatform {
     pub fn from_hello(platform: &str) -> Self {
         match platform {
             "velocity" => PluginPlatform::Velocity,
+            "bungee" => PluginPlatform::Bungee,
             "fabric" | "quilt" => PluginPlatform::Fabric,
             "forge" => PluginPlatform::Forge,
             "neoforge" => PluginPlatform::NeoForge,
@@ -120,7 +123,7 @@ pub fn platform_for(software: &str) -> (PluginPlatform, bool) {
         "PAPER" | "PUFFERFISH" | "SPIGOT" | "FOLIA" | "PURPUR" | "LEAVES" | "CANVAS" | "ASPAPER" | "DIVINEMC" | "LEAF"
         | "PLUTO" | "MOHIST" | "ARCLIGHT" | "MAGMA" | "YOUER" | "BUKKIT" | "CRAFTBUKKIT" => (PluginPlatform::Bukkit, false),
         "VELOCITY" | "VELOCITY_CTD" => (PluginPlatform::Velocity, true),
-        "BUNGEECORD" | "WATERFALL" => (PluginPlatform::None, true),
+        "BUNGEECORD" | "WATERFALL" => (PluginPlatform::Bungee, true),
         "FABRIC" | "QUILT" => (PluginPlatform::Fabric, false),
         "FORGE" => (PluginPlatform::Forge, false),
         "NEOFORGE" => (PluginPlatform::NeoForge, false),

@@ -9,5 +9,5 @@
   "environment": "server",
   "entrypoints": { "server": ["dev.xcrafttm.mcmanager.fabric.FabricEntry"] },
   "mixins": ["calagopus_mcmanager.mixins.json"],
-  "depends": { "fabricloader": ">=0.16", "minecraft": "~${minecraft}", "java": ">=25" }
+  "depends": { "fabricloader": ">=0.14", "minecraft": "${range}", "java": ">=${java}" }
 }

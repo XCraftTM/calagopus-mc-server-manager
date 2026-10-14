@@ -38,7 +38,7 @@ public final class ChatLog {
         if (uuid != null) m.addProperty("uuid", uuid.toString());
         m.addProperty("name", name);
         m.addProperty("message", message);
-        if (component != null) m.add("component", component.deepCopy());
+        if (component != null) m.add("component", Json.copy(component));
         if (target != null) m.addProperty("target", target.toString());
         if (targetName != null) m.addProperty("target_name", targetName);
         messages.addLast(m);
@@ -49,7 +49,7 @@ public final class ChatLog {
     public synchronized JsonObject since(long since) {
         JsonArray out = new JsonArray();
         for (JsonObject m : messages) {
-            if (m.get("id").getAsLong() > since) out.add(m.deepCopy());
+            if (m.get("id").getAsLong() > since) out.add(Json.copy(m));
         }
         JsonObject r = new JsonObject();
         r.add("messages", out);

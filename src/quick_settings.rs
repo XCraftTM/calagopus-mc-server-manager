@@ -204,6 +204,10 @@ async fn is_velocity(ctx: &Ctx) -> bool {
     ctx.info(false).await.is_ok_and(|i| i.is_proxy && i.software.as_deref().is_some_and(|s| s.starts_with("VELOCITY")))
 }
 
+async fn is_bungee(ctx: &Ctx) -> bool {
+    ctx.info(false).await.is_ok_and(|i| i.is_proxy && i.plugin_platform == crate::detect::PluginPlatform::Bungee)
+}
+
 /// Before 1.14 `server.properties` keeps difficulty and game mode as numbers.
 fn numbered(key: &str) -> Option<&'static [&'static str]> {
     match key {
@@ -234,6 +238,10 @@ fn as_file_value(key: &str, value: &str, current: Option<&String>) -> String {
 pub async fn read(ctx: &Ctx) -> anyhow::Result<QuickSettings> {
     if is_velocity(ctx).await {
         let (properties, proxy) = crate::proxy_settings::read(ctx).await?;
+        return Ok(QuickSettings { running: running(ctx).await, properties, game_rules: Vec::new(), proxy: Some(proxy) });
+    }
+    if is_bungee(ctx).await {
+        let (properties, proxy) = crate::bungee_settings::read(ctx).await?;
         return Ok(QuickSettings { running: running(ctx).await, properties, game_rules: Vec::new(), proxy: Some(proxy) });
     }
     let fs: &dyn ServerFs = &ctx.fs;
@@ -360,6 +368,9 @@ pub async fn write(ctx: &Ctx, patch: &QuickPatch) -> anyhow::Result<QuickResult>
     let is_running = running(ctx).await;
     if is_velocity(ctx).await {
         return crate::proxy_settings::write(ctx, &patch.properties, &patch.proxy, is_running).await;
+    }
+    if is_bungee(ctx).await {
+        return crate::bungee_settings::write(ctx, &patch.properties, &patch.proxy, is_running).await;
     }
     let mut result = QuickResult::default();
     let mut commands = Vec::new();

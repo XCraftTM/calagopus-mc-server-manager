@@ -21,11 +21,12 @@ repositories {
  * One jar for every server from 1.8.8 to the newest:
  * - main (common + Bukkit) is Java 8 bytecode, compiled against a recent Paper API; anything newer
  *   than 1.8.8 is only reached through version checks or reflection (see `compatCheck`)
- * - velocity is Java 17 (Velocity 3 itself needs 17)
+ * - velocity is Java 17 (Velocity 3 itself needs 17), bungee (BungeeCord, Waterfall) Java 8
  * - Gson is bundled (1.8 ships Gson 2.2.4), Item-NBT-API reads item NBT on servers without Paper's
  *   item serialization, junixsocket opens the panel's unix socket on Java < 16
  */
 val velocity: SourceSet by sourceSets.creating
+val bungee: SourceSet by sourceSets.creating
 
 java {
     // the APIs we compile against are newer than the Java 8 we target; they are compile-only
@@ -43,6 +44,10 @@ dependencies {
     "velocityCompileOnly"("com.velocitypowered:velocity-api:3.3.0-SNAPSHOT")
     "velocityImplementation"(sourceSets.main.get().output)
     "velocityImplementation"("com.google.code.gson:gson:2.14.0")
+
+    "bungeeCompileOnly"("net.md-5:bungeecord-api:1.21-R0.1-SNAPSHOT")
+    "bungeeImplementation"(sourceSets.main.get().output)
+    "bungeeImplementation"("com.google.code.gson:gson:2.14.0")
 
     legacyApi("org.spigotmc:spigot-api:1.8.8-R0.1-SNAPSHOT") {
         isTransitive = false
@@ -62,6 +67,9 @@ tasks.compileJava {
 }
 tasks.named<JavaCompile>("compileVelocityJava") {
     options.release.set(17)
+}
+tasks.named<JavaCompile>("compileBungeeJava") {
+    options.release.set(8)
 }
 
 /*
@@ -90,7 +98,7 @@ tasks.check {
 tasks.processResources {
     val v = project.version.toString()
     inputs.property("version", v)
-    filesMatching(listOf("plugin.yml", "velocity-plugin.json")) {
+    filesMatching(listOf("plugin.yml", "bungee.yml", "velocity-plugin.json")) {
         expand("version" to v)
     }
 }
@@ -98,6 +106,7 @@ tasks.processResources {
 tasks.shadowJar {
     archiveFileName.set("CalagopusMcManager.jar")
     from(velocity.output)
+    from(bungee.output)
     configurations = listOf(project.configurations.runtimeClasspath.get())
     relocate("com.google.gson", "dev.xcrafttm.mcmanager.lib.gson")
     relocate("de.tr7zw.changeme.nbtapi", "dev.xcrafttm.mcmanager.lib.nbtapi")

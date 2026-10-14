@@ -2,52 +2,48 @@ package dev.xcrafttm.mcmanager.mod;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
+import com.google.gson.JsonNull;
 import com.google.gson.JsonObject;
-import com.google.gson.JsonParser;
-import com.mojang.serialization.JsonOps;
-import dev.xcrafttm.mcmanager.common.BridgeServer;
-import dev.xcrafttm.mcmanager.common.ChatLog;
 import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.arguments.StringArgumentType;
+import com.mojang.brigadier.tree.LiteralCommandNode;
+import dev.xcrafttm.mcmanager.common.BridgeServer;
+import dev.xcrafttm.mcmanager.common.ChatLog;
+import dev.xcrafttm.mcmanager.common.Json;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
 import net.minecraft.core.BlockPos;
-import net.minecraft.core.Holder;
-import net.minecraft.core.registries.Registries;
 import net.minecraft.network.chat.Component;
-import net.minecraft.network.chat.ComponentSerialization;
-import net.minecraft.resources.RegistryOps;
-import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.server.players.NameAndId;
-import net.minecraft.server.players.PlayerList;
-import net.minecraft.util.ProblemReporter;
-import net.minecraft.world.effect.MobEffect;
+import net.minecraft.world.Difficulty;
 import net.minecraft.world.effect.MobEffectInstance;
-import net.minecraft.world.entity.Relative;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.border.WorldBorder;
 import net.minecraft.world.level.levelgen.Heightmap;
-import net.minecraft.world.level.storage.TagValueInput;
 
-import java.lang.reflect.Method;
 import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.util.ArrayList;
+import java.util.Date;
+import java.util.List;
 import java.util.Locale;
-import java.util.Optional;
-import java.util.Set;
+import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 import java.util.logging.Logger;
 
 /**
- * The helper mod's side of the panel protocol, the same for Fabric (and Quilt), Forge and NeoForge.
+ * The helper mod's side of the panel protocol, the same for Fabric (and Quilt), Forge and NeoForge
+ * and every Minecraft version: what differs between versions lives in {@link Game} (one source,
+ * `//#if MC ...` blocks resolved by the build).
  *
- * It keeps to what the server's own classes offer: the player list, saving and loading players
- * (the panel edits player files and inventories itself, between a save and a load), actions through
- * the game's commands, chat, world info and registries.
+ * Everything goes through the server's own Java API: the player list, saving and loading players
+ * (the panel edits player files and inventories itself, between a save and a load), bans, ops and
+ * the whitelist, titles, server settings, world settings, game rules and datapacks, chat.
  */
 public final class ModHandler {
     private final MinecraftServer server;
@@ -75,17 +71,15 @@ public final class ModHandler {
         } catch (Exception ignored) {
         }
         hello.addProperty("platform", platform);
-        hello.addProperty("software", switch (platform) {
-            case "neoforge" -> "NeoForge";
-            default -> platform.substring(0, 1).toUpperCase(Locale.ROOT) + platform.substring(1);
-        });
+        hello.addProperty("software", platform.equals("neoforge") ? "NeoForge" : platform.substring(0, 1).toUpperCase(Locale.ROOT) + platform.substring(1));
         hello.addProperty("software_version", server.getServerVersion());
         hello.addProperty("minecraft_version", server.getServerVersion());
+        hello.addProperty("data_version", Game.dataVersion());
         JsonArray caps = new JsonArray();
-        for (String c : new String[] {"players", "actions", "chat", "private_chat", "save", "load", "update", "surface", "registry"}) caps.add(c);
+        for (String c : new String[] {"players", "actions", "chat", "private_chat", "save", "load", "update", "surface", "registry", "settings"}) caps.add(c);
         hello.add("capabilities", caps);
         // the server folder (where the panel connects)
-        Path root = Path.of("").toAbsolutePath();
+        Path root = Paths.get("").toAbsolutePath();
         bridge = new BridgeServer(root, logger, hello, this::handle);
         try {
             bridge.start();
@@ -100,43 +94,81 @@ public final class ModHandler {
 
     /** A player's chat line (after other mods could cancel it). */
     public void onChat(ServerPlayer player, String message) {
-        chat.add("player", player.getUUID(), player.getGameProfile().name(), message);
+        chat.add("player", player.getUUID(), Game.name(player), message);
     }
 
     // ---------------------------------------------------------------- dispatch
 
-    /** Runs on the server thread and waits for the result. */
+    /**
+     * Runs on the server thread and waits for the result. Through {@link java.util.concurrent.Executor#execute}
+     * (the server is one), which every version has under the same name; requests come from the
+     * bridge's own threads, never the server thread.
+     */
     private <T> T sync(Supplier<T> task) throws Exception {
-        if (server.isSameThread()) return task.get();
-        return server.submit(task).get(10, TimeUnit.SECONDS);
+        java.util.concurrent.CompletableFuture<T> f = new java.util.concurrent.CompletableFuture<>();
+        ((java.util.concurrent.Executor) server).execute(() -> {
+            try {
+                f.complete(task.get());
+            } catch (Throwable e) {
+                f.completeExceptionally(e);
+            }
+        });
+        try {
+            return f.get(10, TimeUnit.SECONDS);
+        } catch (java.util.concurrent.ExecutionException e) {
+            if (e.getCause() instanceof Exception) throw (Exception) e.getCause();
+            throw e;
+        } catch (java.util.concurrent.TimeoutException e) {
+            throw new IllegalStateException("the server did not run the request in time (lagging?)");
+        }
     }
 
     private JsonElement handle(String type, JsonObject req) throws Exception {
-        return switch (type) {
-            case "ping" -> new JsonObject();
-            case "info" -> sync(this::info);
-            case "players" -> sync(this::players);
-            case "player.save" -> sync(() -> save(req));
-            case "player.load" -> sync(() -> load(req));
-            case "player.update" -> sync(() -> update(req));
-            case "player.action" -> sync(() -> action(req));
-            case "chat.history" -> chat.since(req.has("since") ? req.get("since").getAsLong() : 0);
-            case "chat.send" -> sync(() -> chatSend(req));
-            case "chat.private" -> sync(() -> chatPrivate(req));
+        switch (type) {
+            case "ping":
+                return new JsonObject();
+            case "info":
+                return sync(this::info);
+            case "players":
+                return sync(this::players);
+            case "player.save":
+                return sync(() -> save(req));
+            case "player.load":
+                return sync(() -> load(req));
+            case "player.update":
+                return sync(() -> update(req));
+            case "player.action":
+                return sync(() -> action(req));
+            case "chat.history":
+                return chat.since(req.has("since") ? req.get("since").getAsLong() : 0);
+            case "chat.send":
+                return sync(() -> chatSend(req));
+            case "chat.private":
+                return sync(() -> chatPrivate(req));
             // off the server thread: offline users load from LuckPerms' storage
-            case "luckperms.lookup" -> dev.xcrafttm.mcmanager.common.LuckPermsLookup.lookup(req.getAsJsonArray("uuids"), getClass().getClassLoader());
-            case "world.surface" -> sync(() -> surface(req));
-            case "registry.enchantments" -> sync(this::enchantments);
+            case "luckperms.lookup":
+                return dev.xcrafttm.mcmanager.common.LuckPermsLookup.lookup(req.getAsJsonArray("uuids"), getClass().getClassLoader());
+            case "world.surface":
+                return sync(() -> surface(req));
+            case "registry.enchantments":
+                return sync(() -> Game.enchantments(server));
+            case "server.settings":
+                return sync(() -> serverSettings(req));
+            case "server.kick_all":
+                return sync(() -> kickAll(req));
+            case "world.settings":
+                return sync(() -> worldSettings(req));
+            case "world.gamerules.set":
+                return sync(() -> setGameRules(req));
+            case "world.datapack":
+                return datapack(req);
             // live inventories and the full player view come from the player file (saved first)
-            default -> throw new IllegalArgumentException("not supported by the helper mod: " + type);
-        };
+            default:
+                throw new IllegalArgumentException("not supported by the helper mod: " + type);
+        }
     }
 
     // ---------------------------------------------------------------- info
-
-    private static String dimension(ServerLevel level) {
-        return level.dimension().identifier().toString();
-    }
 
     private JsonObject serverInfo() {
         JsonObject s = new JsonObject();
@@ -147,7 +179,7 @@ public final class ModHandler {
         s.addProperty("online_players", server.getPlayerCount());
         s.addProperty("motd", server.getMotd());
         s.addProperty("uptime_ms", System.currentTimeMillis() - startedAt);
-        double mspt = server.getAverageTickTimeNanos() / 1_000_000.0;
+        double mspt = Game.mspt(server);
         s.addProperty("mspt", Math.round(mspt * 100.0) / 100.0);
         double tps = Math.min(20.0, mspt <= 0 ? 20.0 : 1000.0 / mspt);
         JsonArray t = new JsonArray();
@@ -164,12 +196,12 @@ public final class ModHandler {
         JsonArray worlds = new JsonArray();
         for (ServerLevel level : server.getAllLevels()) {
             JsonObject j = new JsonObject();
-            j.addProperty("name", dimension(level));
-            j.addProperty("dimension", dimension(level));
+            j.addProperty("name", Game.dimension(level));
+            j.addProperty("dimension", Game.dimension(level));
             j.addProperty("players", level.players().size());
             j.addProperty("storm", level.isRaining());
             j.addProperty("thunder", level.isThundering());
-            BlockPos spawn = level.getRespawnData().pos();
+            BlockPos spawn = Game.spawn(level);
             JsonArray pos = new JsonArray();
             pos.add(spawn.getX());
             pos.add(spawn.getY());
@@ -180,10 +212,10 @@ public final class ModHandler {
             border.addProperty("center_x", b.getCenterX());
             border.addProperty("center_z", b.getCenterZ());
             border.addProperty("size", b.getSize());
-            border.addProperty("damage_per_block", b.getDamagePerBlock());
-            border.addProperty("safe_zone", b.getSafeZone());
-            border.addProperty("warning_blocks", b.getWarningBlocks());
-            border.addProperty("warning_time", b.getWarningTime());
+            border.addProperty("damage_per_block", Game.borderDamage(b));
+            border.addProperty("safe_zone", Game.borderSafeZone(b));
+            border.addProperty("warning_blocks", Game.borderWarningBlocks(b));
+            border.addProperty("warning_time", Game.borderWarningTime(b));
             j.add("border", border);
             worlds.add(j);
         }
@@ -194,28 +226,26 @@ public final class ModHandler {
     private JsonObject summary(ServerPlayer p) {
         JsonObject o = new JsonObject();
         o.addProperty("uuid", p.getUUID().toString());
-        o.addProperty("name", p.getGameProfile().name());
+        o.addProperty("name", Game.name(p));
         o.addProperty("display_name", p.getDisplayName().getString());
-        ServerLevel level = p.level();
-        o.addProperty("world", dimension(level));
-        o.addProperty("dimension", dimension(level));
+        ServerLevel level = Game.level(p);
+        o.addProperty("world", Game.dimension(level));
+        o.addProperty("dimension", Game.dimension(level));
         JsonArray pos = new JsonArray();
         pos.add(p.getX());
         pos.add(p.getY());
         pos.add(p.getZ());
         o.add("pos", pos);
-        o.addProperty("yaw", p.getYRot());
-        o.addProperty("pitch", p.getXRot());
+        o.addProperty("yaw", Game.yaw(p));
+        o.addProperty("pitch", Game.pitch(p));
         o.addProperty("gamemode", p.gameMode.getGameModeForPlayer().getName());
         o.addProperty("health", p.getHealth());
         o.addProperty("max_health", p.getMaxHealth());
         o.addProperty("food", p.getFoodData().getFoodLevel());
         o.addProperty("xp_level", p.experienceLevel);
-        NameAndId id = new NameAndId(p.getGameProfile());
-        PlayerList list = server.getPlayerList();
-        o.addProperty("op", list.isOp(id));
-        o.addProperty("whitelisted", list.getWhiteList().isWhiteListed(id));
-        o.addProperty("ping", p.connection.latency());
+        o.addProperty("op", Game.isOp(server, p));
+        o.addProperty("whitelisted", Game.isWhitelisted(server, p));
+        o.addProperty("ping", Game.latency(p));
         return o;
     }
 
@@ -236,21 +266,6 @@ public final class ModHandler {
 
     // ---------------------------------------------------------------- save / load / update
 
-    private static Method saveMethod;
-
-    /** PlayerList#save is protected: the same as when the server saves players. */
-    private void savePlayer(ServerPlayer p) {
-        try {
-            if (saveMethod == null) {
-                saveMethod = PlayerList.class.getDeclaredMethod("save", ServerPlayer.class);
-                saveMethod.setAccessible(true);
-            }
-            saveMethod.invoke(server.getPlayerList(), p);
-        } catch (ReflectiveOperationException e) {
-            throw new IllegalStateException("could not save the player: " + e);
-        }
-    }
-
     private JsonElement save(JsonObject req) {
         ServerPlayer p = server.getPlayerList().getPlayer(UUID.fromString(req.get("uuid").getAsString()));
         if (p == null) return new JsonObject();
@@ -258,21 +273,19 @@ public final class ModHandler {
         // reads save at most every 2 s; edits (force) always save
         if (!force && System.currentTimeMillis() - lastSave < 2000) return new JsonObject();
         lastSave = System.currentTimeMillis();
-        savePlayer(p);
+        Game.savePlayer(server, p);
         return new JsonObject();
     }
 
     /** Applies the player file to the online player (after the panel edited it) and sends the client what changed. */
     private JsonElement load(JsonObject req) {
         ServerPlayer p = player(req);
-        Optional<net.minecraft.nbt.CompoundTag> tag = server.getPlayerList().loadPlayerData(new NameAndId(p.getGameProfile()));
-        if (tag.isEmpty()) throw new IllegalStateException("the player has no saved data");
-        p.load(TagValueInput.create(ProblemReporter.DISCARDING, server.registryAccess(), tag.get()));
-        p.connection.teleport(p.getX(), p.getY(), p.getZ(), p.getYRot(), p.getXRot());
+        Game.loadPlayer(server, p);
+        Game.teleport(p, Game.level(p), p.getX(), p.getY(), p.getZ(), Game.yaw(p), Game.pitch(p));
         server.getPlayerList().sendAllPlayerInfo(p);
-        server.getPlayerList().sendActivePlayerEffects(p);
+        Game.sendEffects(server, p);
         p.onUpdateAbilities();
-        p.inventoryMenu.sendAllDataToRemote();
+        Game.syncInventory(p);
         return new JsonObject();
     }
 
@@ -287,7 +300,7 @@ public final class ModHandler {
         if (has(patch, "gamemode")) p.setGameMode(GameType.byName(patch.get("gamemode").getAsString()));
         if (has(patch, "health")) p.setHealth((float) Math.max(0, Math.min(p.getMaxHealth(), patch.get("health").getAsDouble())));
         if (has(patch, "food")) p.getFoodData().setFoodLevel(patch.get("food").getAsInt());
-        if (has(patch, "saturation")) p.getFoodData().setSaturation(patch.get("saturation").getAsFloat());
+        if (has(patch, "saturation")) Game.setSaturation(p, patch.get("saturation").getAsFloat());
         if (has(patch, "xp_level")) p.setExperienceLevels(patch.get("xp_level").getAsInt());
         if (has(patch, "xp_progress")) {
             p.experienceProgress = Math.max(0f, Math.min(0.9999f, patch.get("xp_progress").getAsFloat()));
@@ -298,50 +311,49 @@ public final class ModHandler {
         if (has(patch, "air")) p.setAirSupply(patch.get("air").getAsInt());
         boolean abilities = false;
         if (has(patch, "may_fly")) {
-            p.getAbilities().mayfly = patch.get("may_fly").getAsBoolean();
-            if (!p.getAbilities().mayfly) p.getAbilities().flying = false;
+            Game.abilities(p).mayfly = patch.get("may_fly").getAsBoolean();
+            if (!Game.abilities(p).mayfly) Game.abilities(p).flying = false;
             abilities = true;
         }
         if (has(patch, "flying")) {
             boolean fly = patch.get("flying").getAsBoolean();
-            if (fly) p.getAbilities().mayfly = true;
-            p.getAbilities().flying = fly;
+            if (fly) Game.abilities(p).mayfly = true;
+            Game.abilities(p).flying = fly;
             abilities = true;
         }
         if (has(patch, "invulnerable")) {
-            p.getAbilities().invulnerable = patch.get("invulnerable").getAsBoolean();
+            Game.abilities(p).invulnerable = patch.get("invulnerable").getAsBoolean();
             abilities = true;
         }
         if (has(patch, "walk_speed")) {
-            p.getAbilities().setWalkingSpeed(patch.get("walk_speed").getAsFloat());
+            Game.setSpeed(p, false, patch.get("walk_speed").getAsFloat());
             abilities = true;
         }
         if (has(patch, "fly_speed")) {
-            p.getAbilities().setFlyingSpeed(patch.get("fly_speed").getAsFloat());
+            Game.setSpeed(p, true, patch.get("fly_speed").getAsFloat());
             abilities = true;
         }
         if (abilities) p.onUpdateAbilities();
         if (has(patch, "effects")) {
             p.removeAllEffects();
-            var registry = server.registryAccess().lookupOrThrow(Registries.MOB_EFFECT);
             for (JsonElement el : patch.getAsJsonArray("effects")) {
                 JsonObject e = el.getAsJsonObject();
-                ResourceKey<MobEffect> key = ResourceKey.create(Registries.MOB_EFFECT, net.minecraft.resources.Identifier.parse(e.get("id").getAsString()));
-                Holder<MobEffect> effect = registry.get(key).orElseThrow(() -> new IllegalArgumentException("unknown effect " + e.get("id").getAsString()));
                 int duration = has(e, "duration") ? e.get("duration").getAsInt() : 600;
                 int amplifier = has(e, "amplifier") ? e.get("amplifier").getAsInt() : 0;
                 boolean ambient = has(e, "ambient") && e.get("ambient").getAsBoolean();
                 boolean particles = !has(e, "show_particles") || e.get("show_particles").getAsBoolean();
                 boolean icon = !has(e, "show_icon") || e.get("show_icon").getAsBoolean();
-                p.addEffect(new MobEffectInstance(effect, duration, amplifier, ambient, particles, icon));
+                MobEffectInstance effect = Game.effect(server, e.get("id").getAsString(), duration, amplifier, ambient, particles, icon);
+                if (effect == null) throw new IllegalArgumentException("unknown effect " + e.get("id").getAsString());
+                p.addEffect(effect);
             }
         }
         if (has(patch, "location")) {
             JsonObject l = patch.getAsJsonObject("location");
-            ServerLevel target = has(l, "dimension") ? level(l.get("dimension").getAsString()) : p.level();
+            ServerLevel target = has(l, "dimension") ? level(l.get("dimension").getAsString()) : Game.level(p);
             if (target == null) throw new IllegalArgumentException("unknown dimension");
-            float yaw = has(l, "yaw") ? l.get("yaw").getAsFloat() : p.getYRot();
-            p.teleportTo(target, l.get("x").getAsDouble(), l.get("y").getAsDouble(), l.get("z").getAsDouble(), Set.<Relative>of(), yaw, p.getXRot(), true);
+            float yaw = has(l, "yaw") ? l.get("yaw").getAsFloat() : Game.yaw(p);
+            Game.teleport(p, target, l.get("x").getAsDouble(), l.get("y").getAsDouble(), l.get("z").getAsDouble(), yaw, Game.pitch(p));
         }
         if (has(patch, "selected_slot")) {
             // the inventory's selected slot follows the client; leave it to the file round trip
@@ -351,71 +363,254 @@ public final class ModHandler {
     }
 
     private ServerLevel level(String dimension) {
-        for (ServerLevel l : server.getAllLevels()) if (dimension(l).equals(dimension)) return l;
+        if (dimension == null) return server.overworld();
+        for (ServerLevel l : server.getAllLevels()) if (Game.dimension(l).equals(dimension)) return l;
         return null;
     }
 
-    // ---------------------------------------------------------------- actions (the game's commands)
+    // ---------------------------------------------------------------- actions
 
-    private void command(String cmd) {
-        server.getCommands().performPrefixedCommand(server.createCommandSourceStack(), cmd);
-    }
-
-    private static String quoted(String reason) {
-        return reason == null ? "" : reason.replace('\n', ' ').replace('\r', ' ');
+    private static Component reasonOr(String reason, String fallback) {
+        return Game.literal(reason == null ? fallback : reason.replace('\n', ' ').replace('\r', ' '));
     }
 
     private JsonElement action(JsonObject req) {
         JsonObject a = req.getAsJsonObject("action");
         String kind = a.get("action").getAsString();
         String name = has(req, "name") ? req.get("name").getAsString() : null;
-        ServerPlayer online = has(req, "uuid") ? server.getPlayerList().getPlayer(UUID.fromString(req.get("uuid").getAsString())) : null;
-        if (online != null) name = online.getGameProfile().name();
-        if (name == null || !name.matches("[A-Za-z0-9_]{1,16}")) throw new IllegalArgumentException("player has no valid name");
+        UUID uuid = has(req, "uuid") ? UUID.fromString(req.get("uuid").getAsString()) : null;
+        ServerPlayer online = uuid != null ? server.getPlayerList().getPlayer(uuid) : null;
+        if (online != null) name = Game.name(online);
         String reason = has(a, "reason") ? a.get("reason").getAsString() : null;
         switch (kind) {
-            case "kick" -> command("kick " + name + " " + quoted(reason));
-            case "ban" -> command("ban " + name + " " + quoted(reason));
-            case "unban" -> command("pardon " + name);
-            case "ban_ip" -> command("ban-ip " + name + " " + quoted(reason));
-            case "op" -> command("op " + name);
-            case "deop" -> command("deop " + name);
-            case "whitelist_add" -> command("whitelist add " + name);
-            case "whitelist_remove" -> command("whitelist remove " + name);
-            case "message" -> command("tellraw " + name + " " + a.get("message"));
-            case "title" -> {
-                if (has(a, "fade_in") || has(a, "stay") || has(a, "fade_out")) {
-                    command("title " + name + " times " + (has(a, "fade_in") ? a.get("fade_in").getAsInt() : 10) + " "
-                            + (has(a, "stay") ? a.get("stay").getAsInt() : 70) + " " + (has(a, "fade_out") ? a.get("fade_out").getAsInt() : 20));
-                }
-                if (has(a, "subtitle")) command("title " + name + " subtitle " + a.get("subtitle"));
-                command("title " + name + " title " + a.get("title"));
+            case "kick":
+                requireOnline(online).connection.disconnect(reasonOr(reason, "Kicked by an operator."));
+                break;
+            case "ban": {
+                Date expires = has(a, "duration_minutes") ? new Date(System.currentTimeMillis() + a.get("duration_minutes").getAsLong() * 60_000L) : null;
+                Game.ban(server, uuid, name, reason == null ? "Banned by an operator." : reason, expires);
+                if (online != null) online.connection.disconnect(reasonOr(reason, "You are banned from this server."));
+                break;
             }
-            case "kill" -> command("kill " + name);
-            case "heal" -> {
-                if (online == null) throw new IllegalStateException("player is not online");
-                online.setHealth(online.getMaxHealth());
+            case "unban":
+                Game.unban(server, uuid, name);
+                break;
+            case "ban_ip": {
+                ServerPlayer p = requireOnline(online);
+                String ip = p.getIpAddress();
+                server.getPlayerList().getIpBans().add(new net.minecraft.server.players.IpBanListEntry(ip, null, "Panel", null, reason == null ? "Banned by an operator." : reason));
+                p.connection.disconnect(reasonOr(reason, "You are banned from this server."));
+                break;
             }
-            case "feed" -> {
-                if (online == null) throw new IllegalStateException("player is not online");
-                online.getFoodData().setFoodLevel(20);
-                online.getFoodData().setSaturation(20f);
+            case "op":
+            case "deop":
+            case "whitelist_add":
+            case "whitelist_remove":
+                Game.permission(server, kind, uuid, name);
+                break;
+            case "message":
+                Game.send(requireOnline(online), Game.component(server, a.get("message")));
+                break;
+            case "title": {
+                ServerPlayer p = requireOnline(online);
+                int in = has(a, "fade_in") ? a.get("fade_in").getAsInt() : 10;
+                int stay = has(a, "stay") ? a.get("stay").getAsInt() : 70;
+                int out = has(a, "fade_out") ? a.get("fade_out").getAsInt() : 20;
+                Game.title(p, Game.component(server, a.get("title")), has(a, "subtitle") ? Game.component(server, a.get("subtitle")) : null, in, stay, out);
+                break;
             }
-            case "clear_effects" -> command("effect clear " + name);
-            case "strike" -> command("execute at " + name + " run summon minecraft:lightning_bolt ~ ~ ~");
-            case "teleport_to_player" -> {
+            case "kill":
+                Game.kill(requireOnline(online));
+                break;
+            case "heal": {
+                ServerPlayer p = requireOnline(online);
+                p.setHealth(p.getMaxHealth());
+                p.clearFire();
+                break;
+            }
+            case "feed": {
+                ServerPlayer p = requireOnline(online);
+                p.getFoodData().setFoodLevel(20);
+                Game.setSaturation(p, 20f);
+                break;
+            }
+            case "clear_effects":
+                requireOnline(online).removeAllEffects();
+                break;
+            case "strike":
+                Game.strike(requireOnline(online));
+                break;
+            case "teleport_to_player": {
+                ServerPlayer p = requireOnline(online);
                 ServerPlayer target = server.getPlayerList().getPlayer(UUID.fromString(a.get("target").getAsString()));
                 if (target == null) throw new IllegalStateException("the target is not online");
-                command("tp " + name + " " + target.getGameProfile().name());
+                Game.teleport(p, Game.level(target), target.getX(), target.getY(), target.getZ(), Game.yaw(target), Game.pitch(target));
+                break;
             }
-            case "teleport_to_spawn" -> {
-                if (online == null) throw new IllegalStateException("player is not online");
+            case "teleport_to_spawn": {
+                ServerPlayer p = requireOnline(online);
                 ServerLevel overworld = server.overworld();
-                BlockPos spawn = overworld.getRespawnData().pos();
-                online.teleportTo(overworld, spawn.getX() + 0.5, spawn.getY(), spawn.getZ() + 0.5, Set.<Relative>of(), online.getYRot(), online.getXRot(), true);
+                BlockPos spawn = Game.spawn(overworld);
+                Game.teleport(p, overworld, spawn.getX() + 0.5, spawn.getY(), spawn.getZ() + 0.5, Game.yaw(p), Game.pitch(p));
+                break;
             }
-            default -> throw new IllegalArgumentException("not supported by the helper mod: " + kind);
+            default:
+                throw new IllegalArgumentException("not supported by the helper mod: " + kind);
         }
+        return new JsonObject();
+    }
+
+    private static ServerPlayer requireOnline(ServerPlayer p) {
+        if (p == null) throw new IllegalStateException("player is not online");
+        return p;
+    }
+
+    // ---------------------------------------------------------------- server and worlds
+
+    private JsonElement serverSettings(JsonObject req) {
+        JsonArray live = new JsonArray();
+        for (Map.Entry<String, JsonElement> e : req.getAsJsonObject("properties").entrySet()) {
+            String v = e.getValue().getAsString();
+            boolean done;
+            switch (e.getKey()) {
+                case "difficulty":
+                    server.setDifficulty(Difficulty.byName(v), true);
+                    done = true;
+                    break;
+                case "gamemode":
+                    server.setDefaultGameType(GameType.byName(v));
+                    done = true;
+                    break;
+                case "white-list":
+                    Game.setWhitelist(server, Boolean.parseBoolean(v));
+                    done = true;
+                    break;
+                case "enforce-whitelist":
+                    server.setEnforceWhitelist(Boolean.parseBoolean(v));
+                    done = true;
+                    break;
+                case "motd":
+                    server.setMotd(v);
+                    done = true;
+                    break;
+                case "view-distance":
+                    server.getPlayerList().setViewDistance(Integer.parseInt(v));
+                    done = true;
+                    break;
+                case "simulation-distance":
+                    done = Game.setSimulationDistance(server, Integer.parseInt(v));
+                    break;
+                case "player-idle-timeout":
+                    server.setPlayerIdleTimeout(Integer.parseInt(v));
+                    done = true;
+                    break;
+                case "pvp":
+                    done = Game.setPvp(server, Boolean.parseBoolean(v));
+                    break;
+                default:
+                    // read at startup only
+                    done = false;
+            }
+            if (done) live.add(e.getKey());
+        }
+        JsonObject r = new JsonObject();
+        r.add("live", live);
+        return r;
+    }
+
+    private JsonElement kickAll(JsonObject req) {
+        String message = has(req, "message") ? req.get("message").getAsString() : "The server is restarting.";
+        for (ServerPlayer p : new ArrayList<>(server.getPlayerList().getPlayers())) p.connection.disconnect(Game.literal(message));
+        return new JsonObject();
+    }
+
+    private JsonElement worldSettings(JsonObject req) {
+        ServerLevel level = level(has(req, "dimension") ? req.get("dimension").getAsString() : null);
+        if (level == null) throw new IllegalArgumentException("unknown world");
+        JsonObject a = req.getAsJsonObject("action");
+        switch (a.get("action").getAsString()) {
+            case "time":
+                Game.setTime(server, level, time(a.get("value").getAsString()));
+                break;
+            case "weather": {
+                String v = a.get("value").getAsString();
+                // like /weather: a random 5–15 minutes
+                int ticks = (300 + (int) (Math.random() * 600)) * 20;
+                Game.setWeather(server, level, v, ticks);
+                break;
+            }
+            case "spawn":
+                Game.setSpawn(level, new BlockPos(a.get("x").getAsInt(), a.get("y").getAsInt(), a.get("z").getAsInt()));
+                break;
+            case "border": {
+                WorldBorder b = level.getWorldBorder();
+                if (has(a, "center_x") || has(a, "center_z")) {
+                    b.setCenter(has(a, "center_x") ? a.get("center_x").getAsDouble() : b.getCenterX(), has(a, "center_z") ? a.get("center_z").getAsDouble() : b.getCenterZ());
+                }
+                if (has(a, "size")) {
+                    long seconds = has(a, "seconds") ? a.get("seconds").getAsLong() : 0;
+                    if (seconds > 0) Game.borderLerp(level, b, a.get("size").getAsDouble(), seconds);
+                    else b.setSize(a.get("size").getAsDouble());
+                }
+                if (has(a, "damage_per_block")) Game.setBorderDamage(b, a.get("damage_per_block").getAsDouble());
+                if (has(a, "safe_zone")) Game.setBorderSafeZone(b, a.get("safe_zone").getAsDouble());
+                if (has(a, "warning_blocks")) Game.setBorderWarningBlocks(b, a.get("warning_blocks").getAsInt());
+                if (has(a, "warning_time")) Game.setBorderWarningTime(b, a.get("warning_time").getAsInt());
+                break;
+            }
+            default:
+                throw new IllegalArgumentException("unknown world action");
+        }
+        return new JsonObject();
+    }
+
+    private static long time(String v) {
+        switch (v) {
+            case "day":
+                return 1000;
+            case "noon":
+                return 6000;
+            case "night":
+                return 13000;
+            case "midnight":
+                return 18000;
+            default:
+                return Long.parseLong(v);
+        }
+    }
+
+    /** Vanilla keeps one set of game rules for the whole server. */
+    private JsonElement setGameRules(JsonObject req) {
+        JsonArray applied = new JsonArray();
+        for (Map.Entry<String, JsonElement> e : req.getAsJsonObject("rules").entrySet()) {
+            String name = e.getKey().startsWith("minecraft:") ? e.getKey().substring(10) : e.getKey();
+            if (!Game.setGameRule(server, name, e.getValue().getAsString())) {
+                throw new IllegalArgumentException("the server doesn't accept " + e.getKey() + " = " + e.getValue().getAsString());
+            }
+            applied.add(e.getKey());
+        }
+        JsonObject r = new JsonObject();
+        r.add("applied", applied);
+        return r;
+    }
+
+    /** Turns a datapack on or off and reloads, like /datapack. */
+    private JsonElement datapack(JsonObject req) throws Exception {
+        String id = req.get("id").getAsString();
+        boolean enable = req.get("enable").getAsBoolean();
+        java.util.concurrent.CompletableFuture<Void> reload = sync(() -> {
+            net.minecraft.server.packs.repository.PackRepository repo = server.getPackRepository();
+            repo.reload();
+            List<String> selected = new ArrayList<>(repo.getSelectedIds());
+            if (enable) {
+                if (repo.getPack(id) == null) throw new IllegalArgumentException("unknown datapack " + id);
+                if (!selected.contains(id)) selected.add(id);
+            } else {
+                selected.remove(id);
+            }
+            return server.reloadResources(selected);
+        });
+        reload.get(60, TimeUnit.SECONDS);
         return new JsonObject();
     }
 
@@ -424,39 +619,23 @@ public final class ModHandler {
     private JsonElement chatSend(JsonObject req) {
         String name = req.get("name").getAsString();
         String message = req.get("message").getAsString();
-        if (message.isBlank() || message.length() > 256 || name.length() > 64) throw new IllegalArgumentException("invalid message");
+        if (message.trim().isEmpty() || message.length() > 256 || name.length() > 64) throw new IllegalArgumentException("invalid message");
         JsonArray text = new JsonArray();
         text.add("");
-        JsonObject tag = new JsonObject();
-        tag.addProperty("text", "[Panel] ");
-        tag.addProperty("color", "aqua");
-        text.add(tag);
-        JsonObject who = new JsonObject();
-        who.addProperty("text", "<" + name + "> ");
-        who.addProperty("color", "white");
-        text.add(who);
+        text.add(text("[Panel] ", "aqua"));
+        text.add(text("<" + name + "> ", "white"));
         JsonObject body;
         if (req.has("component") && req.get("component").isJsonObject()) {
-            body = req.get("component").getAsJsonObject().deepCopy();
+            body = Json.copy(req.get("component").getAsJsonObject());
         } else {
-            body = new JsonObject();
-            body.addProperty("text", message);
+            body = text(message, "white");
         }
         if (!body.has("color")) body.addProperty("color", "white");
         text.add(body);
-        Component line = ComponentSerialization.CODEC
-                .parse(RegistryOps.create(JsonOps.INSTANCE, server.registryAccess()), text)
-                .getOrThrow(IllegalArgumentException::new);
-        server.getPlayerList().broadcastSystemMessage(line, false);
+        Game.broadcast(server, Game.component(server, text));
         logger.info("[Panel] <" + name + "> " + message);
         chat.add("panel", null, name, message, req.has("component") && req.get("component").isJsonObject() ? req.get("component") : null);
         return new JsonObject();
-    }
-
-    private Component component(JsonElement json) {
-        return ComponentSerialization.CODEC
-                .parse(RegistryOps.create(JsonOps.INSTANCE, server.registryAccess()), json)
-                .getOrThrow(IllegalArgumentException::new);
     }
 
     private static JsonObject text(String text, String color) {
@@ -471,47 +650,38 @@ public final class ModHandler {
         UUID uuid = UUID.fromString(req.get("uuid").getAsString());
         String name = req.get("name").getAsString();
         String message = req.get("message").getAsString();
-        if (message.isBlank() || message.length() > 256 || name.length() > 64) throw new IllegalArgumentException("invalid message");
+        if (message.trim().isEmpty() || message.length() > 256 || name.length() > 64) throw new IllegalArgumentException("invalid message");
         ServerPlayer p = server.getPlayerList().getPlayer(uuid);
         if (p == null) throw new IllegalStateException("player is not online");
         JsonElement given = req.has("component") && req.get("component").isJsonObject() ? req.get("component") : null;
-        JsonObject body = given != null ? given.getAsJsonObject().deepCopy() : text(message, "white");
+        JsonObject body = given != null ? Json.copy(given.getAsJsonObject()) : text(message, "white");
         if (!body.has("color")) body.addProperty("color", "white");
-        JsonObject reply = text(" [Reply]", "aqua");
-        JsonObject click = new JsonObject();
-        click.addProperty("action", "suggest_command");
-        click.addProperty("command", "/panelreply ");
-        reply.add("click_event", click);
-        JsonObject hover = new JsonObject();
-        hover.addProperty("action", "show_text");
-        hover.addProperty("value", "Reply to " + name);
-        reply.add("hover_event", hover);
         JsonArray line = new JsonArray();
         line.add("");
         line.add(text("[Panel] ", "aqua"));
         line.add(text(name + " → you: ", "gray"));
         line.add(body);
-        line.add(reply);
-        p.sendSystemMessage(component(line));
-        logger.info("[Panel] " + name + " -> " + p.getGameProfile().name() + ": " + message);
-        chat.add("private_out", null, name, message, given, uuid, p.getGameProfile().name());
+        line.add(Game.replyButton(name));
+        Game.send(p, Game.component(server, line));
+        logger.info("[Panel] " + name + " -> " + Game.name(p) + ": " + message);
+        chat.add("private_out", null, name, message, given, uuid, Game.name(p));
         return new JsonObject();
     }
 
-    private final java.util.Map<UUID, Long> lastReply = new java.util.concurrent.ConcurrentHashMap<>();
+    private final Map<UUID, Long> lastReply = new ConcurrentHashMap<>();
 
     /** /panelreply <message>: a player answering the panel. */
     private void reply(ServerPlayer p, String raw) {
         long now = System.currentTimeMillis();
         Long before = lastReply.put(p.getUUID(), now);
         if (before != null && now - before < 1500) {
-            p.sendSystemMessage(component(text("Slow down a little.", "red")));
+            Game.send(p, Game.component(server, text("Slow down a little.", "red")));
             return;
         }
         String message = raw.replaceAll("§.", "").replaceAll("\\p{Cntrl}", "").trim();
         if (message.isEmpty()) return;
         if (message.length() > 256) message = message.substring(0, 256);
-        String name = p.getGameProfile().name();
+        String name = Game.name(p);
         chat.add("private_in", p.getUUID(), name, message, null, null, null);
         logger.info(name + " -> [Panel]: " + message);
         JsonArray line = new JsonArray();
@@ -519,7 +689,7 @@ public final class ModHandler {
         line.add(text("[Panel] ", "aqua"));
         line.add(text("you → panel: ", "gray"));
         line.add(text(message, "white"));
-        p.sendSystemMessage(component(line));
+        Game.send(p, Game.component(server, line));
     }
 
     /**
@@ -527,10 +697,10 @@ public final class ModHandler {
      * server builds its commands (start and /reload); the handler may not exist yet at that point.
      */
     public static void registerCommands(CommandDispatcher<CommandSourceStack> dispatcher, Supplier<ModHandler> handler) {
-        var node = dispatcher.register(Commands.literal("panelreply")
+        LiteralCommandNode<CommandSourceStack> node = dispatcher.register(Commands.literal("panelreply")
                 .then(Commands.argument("message", StringArgumentType.greedyString()).executes(c -> {
                     ModHandler h = handler.get();
-                    ServerPlayer p = c.getSource().getPlayer();
+                    ServerPlayer p = Game.sourcePlayer(c.getSource());
                     if (h == null || p == null) return 0;
                     h.reply(p, StringArgumentType.getString(c, "message"));
                     return 1;
@@ -541,32 +711,16 @@ public final class ModHandler {
     // ---------------------------------------------------------------- world, registries
 
     private JsonElement surface(JsonObject req) {
-        ServerLevel l = has(req, "dimension") ? level(req.get("dimension").getAsString()) : server.overworld();
+        ServerLevel l = level(has(req, "dimension") ? req.get("dimension").getAsString() : null);
         if (l == null) throw new IllegalArgumentException("unknown dimension");
         int x = req.get("x").getAsInt(), z = req.get("z").getAsInt();
         JsonObject r = new JsonObject();
         if (l.getChunkSource().getChunkNow(x >> 4, z >> 4) == null && !l.hasChunk(x >> 4, z >> 4)) {
-            r.add("y", com.google.gson.JsonNull.INSTANCE);
+            r.add("y", JsonNull.INSTANCE);
             return r;
         }
         r.addProperty("y", l.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, x, z));
         return r;
     }
 
-    private JsonElement enchantments() {
-        JsonArray out = new JsonArray();
-        var registry = server.registryAccess().lookupOrThrow(Registries.ENCHANTMENT);
-        var ops = RegistryOps.create(JsonOps.INSTANCE, server.registryAccess());
-        registry.listElements().forEach(holder -> {
-            JsonObject o = new JsonObject();
-            o.addProperty("id", holder.key().identifier().toString());
-            var e = holder.value();
-            o.addProperty("max_level", e.getMaxLevel());
-            ComponentSerialization.CODEC.encodeStart(ops, e.description()).result().ifPresent(json -> o.add("name", json));
-            out.add(o);
-        });
-        JsonObject r = new JsonObject();
-        r.add("enchantments", out);
-        return r;
-    }
 }

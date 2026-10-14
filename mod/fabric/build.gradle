@@ -1,40 +1,88 @@
 plugins {
-    id 'net.fabricmc.fabric-loom' version "${loom_version}"
+    // obfuscated versions (up to 1.21.11) are remapped from Mojang's mappings; 26.x is not obfuscated
+    id 'fabric-loom' version "${loom_version}" apply false
+    id 'net.fabricmc.fabric-loom' version "${loom_version}" apply false
 }
 
 // keep in sync with the extension's Cargo.toml version
 version = (file('../../Cargo.toml').text =~ /(?m)^version\s*=\s*"([^"]+)"/)[0][1]
 group = 'dev.xcrafttm.mcmanager'
 
+apply from: '../preprocess.gradle'
+def mc = project.minecraft_version
+def at = { String v -> ppCompareVersions(mc, v) >= 0 }
+def obfuscated = !at('26')
+apply plugin: obfuscated ? 'fabric-loom' : 'net.fabricmc.fabric-loom'
+
+// the bytecode each line's servers run
+def javaRelease = at('26') ? 25 : at('1.20.5') ? 21 : at('1.18') ? 17 : at('1.17') ? 16 : 8
+// the Minecraft versions one jar serves (the panel picks by the same ranges)
+def range = project.hasProperty('minecraft_range') ? project.minecraft_range : "~${mc}"
+
 java {
     toolchain { languageVersion = JavaLanguageVersion.of(25) }
 }
 
-sourceSets.main.java {
-    srcDir '../common/src/main/java'
-    srcDir '../../plugin/src/main/java'
-    include 'dev/xcrafttm/mcmanager/common/**'
-    // junixsocket is only for Java 8–15 Bukkit servers
-    exclude 'dev/xcrafttm/mcmanager/common/LegacyUnixSocket.java'
-    include 'dev/xcrafttm/mcmanager/mod/**'
-    include 'dev/xcrafttm/mcmanager/fabric/**'
+if (obfuscated) {
+    // compile against the server jar only: what the client alone has (FoodData#setSaturation in
+    // 1.16, ...) fails to compile instead of failing on the server
+    loom { serverOnlyMinecraftJar() }
 }
 
+// one source for every version (see ../preprocess.gradle)
+ext.ppMinecraft = mc
+ext.ppLoader = 'fabric'
+// 1.16 servers may run Java 8–15 (no unix sockets in the JDK): junixsocket goes into the jar
+def legacyJava = !at('1.17')
+preprocessSources(['../common/src/main/java', '../../plugin/src/main/java', 'src/main/java'],
+        ['dev/xcrafttm/mcmanager/common/**', 'dev/xcrafttm/mcmanager/mod/**', 'dev/xcrafttm/mcmanager/fabric/**'],
+        legacyJava ? [] : ['dev/xcrafttm/mcmanager/common/LegacyUnixSocket.java'])
+
+repositories {
+    mavenCentral()
+}
+
+// junixsocket's classes go into the jar as they are (its native library binds to their names):
+// the Java 8 classes and the Linux natives, like the plugin
+configurations { bundled { transitive = false } }
+
 dependencies {
-    minecraft "com.mojang:minecraft:${project.minecraft_version}"
-    implementation "net.fabricmc:fabric-loader:${project.loader_version}"
+    minecraft "com.mojang:minecraft:${mc}"
+    if (obfuscated) mappings loom.officialMojangMappings()
+    if (legacyJava) {
+        ['junixsocket-common', 'junixsocket-native-common'].each {
+            implementation "com.kohlschutter.junixsocket:${it}:2.11.1"
+            bundled "com.kohlschutter.junixsocket:${it}:2.11.1"
+        }
+    }
+    if (obfuscated) modImplementation "net.fabricmc:fabric-loader:${project.loader_version}"
+    else implementation "net.fabricmc:fabric-loader:${project.loader_version}"
 }
 
 processResources {
     def v = project.version
-    def mc = project.minecraft_version
     inputs.property 'version', v
-    inputs.property 'mc', mc
-    filesMatching('fabric.mod.json') { expand 'version': v, 'minecraft': mc.split('\\.').take(2).join('.') }
+    inputs.property 'range', range
+    inputs.property 'java', javaRelease
+    filesMatching('fabric.mod.json') { expand 'version': v, 'range': range, 'java': javaRelease }
+    // Mixin knows compatibility levels up to Java 21
+    filesMatching('calagopus_mcmanager.mixins.json') { expand 'java': Math.min(javaRelease, 21) }
 }
 
-tasks.withType(JavaCompile).configureEach { it.options.release = 25; it.options.encoding = 'UTF-8' }
+tasks.withType(JavaCompile).configureEach { it.options.release = javaRelease; it.options.encoding = 'UTF-8' }
 
 jar {
-    archiveFileName = "CalagopusMcManager-fabric-${project.minecraft_version}.jar"
+    from({ configurations.bundled.collect { zipTree(it) } }) {
+        exclude 'META-INF/versions/**', 'META-INF/native-image/**', 'META-INF/*.SF', 'META-INF/*.DSA', 'META-INF/*.RSA', 'module-info.class'
+        exclude { e -> e.path.startsWith('lib/') && !e.path.startsWith('lib/amd64-Linux-') && !e.path.startsWith('lib/aarch64-Linux-') }
+    }
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+}
+
+// obfuscated versions: the remapped jar is the release, the plain one only for development
+if (obfuscated) {
+    jar { archiveFileName = "CalagopusMcManager-fabric-${mc}-dev.jar" }
+    remapJar { archiveFileName = "CalagopusMcManager-fabric-${mc}.jar" }
+} else {
+    jar { archiveFileName = "CalagopusMcManager-fabric-${mc}.jar" }
 }

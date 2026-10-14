@@ -21,6 +21,6 @@ side = "SERVER"
 [[dependencies.calagopus_mcmanager]]
 modId = "minecraft"
 mandatory = true
-versionRange = "[${line},${line}.99)"
+versionRange = "${range}"
 ordering = "NONE"
 side = "SERVER"

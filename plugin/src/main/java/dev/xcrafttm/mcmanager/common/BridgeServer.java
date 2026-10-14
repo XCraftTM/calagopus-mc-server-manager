@@ -2,7 +2,6 @@ package dev.xcrafttm.mcmanager.common;
 
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
-import com.google.gson.JsonParser;
 
 import java.io.BufferedReader;
 import java.io.IOException;
@@ -207,7 +206,7 @@ public final class BridgeServer {
                 workers.submit(() -> {
                     JsonObject response = new JsonObject();
                     try {
-                        JsonObject request = JsonParser.parseString(raw).getAsJsonObject();
+                        JsonObject request = Json.parse(raw).getAsJsonObject();
                         if (request.has("id")) response.add("id", request.get("id"));
                         String type = request.has("type") ? request.get("type").getAsString() : "";
                         JsonElement data = handler.handle(type, request);

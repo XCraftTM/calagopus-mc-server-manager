@@ -13,6 +13,6 @@ displayTest = "IGNORE_ALL_VERSION"
 
 [[dependencies.calagopus_mcmanager]]
 modId = "minecraft"
-type = "required"
-versionRange = "[${line},${line}.99)"
+${required}
+versionRange = "${range}"
 side = "SERVER"

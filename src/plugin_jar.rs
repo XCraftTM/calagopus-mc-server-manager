@@ -23,8 +23,11 @@ pub fn sha256() -> &'static str {
 pub struct ModJar {
     /// `fabric` (also Quilt), `forge`, `neoforge`
     pub platform: &'static str,
-    /// Minecraft line, `26.1`
+    /// The Minecraft version it was built against
     pub minecraft: &'static str,
+    /// The Minecraft versions it serves (inclusive)
+    pub min: &'static str,
+    pub max: &'static str,
     pub bytes: &'static [u8],
 }
 
@@ -42,22 +45,37 @@ fn platform_name(p: &PluginPlatform) -> Option<&'static str> {
     })
 }
 
-/// `26.1.2` → `26.1`
-pub fn minecraft_line(version: &str) -> String {
-    version.split('.').take(2).collect::<Vec<_>>().join(".")
+/// `1.20.4` → [1, 20, 4] (snapshots and suffixes count as the release before them)
+fn version_key(version: &str) -> [u32; 3] {
+    let mut out = [0; 3];
+    for (i, part) in version.split(['.', '-', ' ', '+']).take(3).enumerate() {
+        match part.parse() {
+            Ok(n) => out[i] = n,
+            Err(_) => break,
+        }
+    }
+    out
 }
 
 /// The helper mod for this loader and Minecraft version, if one is bundled.
 pub fn mod_jar(platform: &PluginPlatform, minecraft: Option<&str>) -> Option<&'static ModJar> {
-    let name = platform_name(platform)?;
-    let line = minecraft_line(minecraft?);
-    bundled::MODS.iter().find(|m| m.platform == name && m.minecraft == line)
+    let mut name = platform_name(platform)?;
+    let v = version_key(minecraft?);
+    // NeoForge for 1.20.1 is the Forge fork it started as and runs Forge's mods
+    if name == "neoforge" && v < version_key("1.20.2") {
+        name = "forge";
+    }
+    bundled::MODS.iter().find(|m| m.platform == name && version_key(m.min) <= v && v <= version_key(m.max))
 }
 
-/// Lines a loader has a helper mod for (for messages).
-pub fn mod_lines(platform: &PluginPlatform) -> Vec<&'static str> {
+/// The versions a loader has a helper mod for (for messages): `1.20.3–1.20.4`, `1.21.11`.
+pub fn mod_lines(platform: &PluginPlatform) -> Vec<String> {
     let Some(name) = platform_name(platform) else { return Vec::new() };
-    bundled::MODS.iter().filter(|m| m.platform == name).map(|m| m.minecraft).collect()
+    bundled::MODS
+        .iter()
+        .filter(|m| m.platform == name)
+        .map(|m| if m.min == m.max { m.min.to_string() } else { format!("{}–{}", m.min, m.max) })
+        .collect()
 }
 
 /// What this server would get: (file name, bytes, SHA-256).
@@ -65,7 +83,7 @@ pub fn bundled_for(info: &ServerInfo) -> Option<(String, &'static [u8], String)>
     use sha2::Digest;
     if info.plugin_platform.is_mod() {
         let m = mod_jar(&info.plugin_platform, info.minecraft_version.as_deref())?;
-        Some((format!("CalagopusMcManager-{}.jar", m.platform), m.bytes, hex::encode(sha2::Sha256::digest(m.bytes))))
+        Some((format!("CalagopusMcManager-{}-{}.jar", m.platform, m.minecraft), m.bytes, hex::encode(sha2::Sha256::digest(m.bytes))))
     } else if info.plugin_platform != PluginPlatform::None {
         Some((FILE_NAME.to_string(), JAR, sha256().to_string()))
     } else {
@@ -76,7 +94,7 @@ pub fn bundled_for(info: &ServerInfo) -> Option<(String, &'static [u8], String)>
 pub async fn install(ctx: &Ctx, info: &ServerInfo) -> anyhow::Result<String> {
     if info.plugin_platform == PluginPlatform::None {
         anyhow::bail!(
-            "the helper runs on Spigot, Paper (and forks), Velocity, Fabric, Quilt, Forge and NeoForge; this server runs {}",
+            "the helper runs on Spigot, Paper (and forks), Velocity, BungeeCord, Waterfall, Fabric, Quilt, Forge and NeoForge; this server runs {}",
             info.software.as_deref().unwrap_or("unknown software")
         );
     }
@@ -115,4 +133,25 @@ pub async fn installed_sha256(ctx: &Ctx, info: &ServerInfo) -> Option<String> {
     let jar = entries.into_iter().find(|e| !e.directory && e.name.starts_with("CalagopusMcManager") && e.name.ends_with(".jar"))?;
     let path = format!("{folder}/{}", jar.name);
     fs.fingerprints(std::slice::from_ref(&path), "sha256").await.ok()?.remove(&path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn picks_the_mod_for_a_version() {
+        let pick = |p: PluginPlatform, v: &str| mod_jar(&p, Some(v)).map(|m| m.minecraft);
+        assert_eq!(pick(PluginPlatform::Fabric, "1.20.3"), Some("1.20.4"));
+        assert_eq!(pick(PluginPlatform::Fabric, "1.21.7"), Some("1.21.8"));
+        assert_eq!(pick(PluginPlatform::Fabric, "26.1.1"), Some("26.1.2"));
+        assert_eq!(pick(PluginPlatform::Forge, "1.21.7"), Some("1.21.7"));
+        assert_eq!(pick(PluginPlatform::Forge, "1.16.5"), Some("1.16.5"));
+        assert_eq!(pick(PluginPlatform::NeoForge, "1.20.2"), Some("1.20.2"));
+        assert_eq!(pick(PluginPlatform::NeoForge, "1.21"), Some("1.21.1"));
+        // no helper mod for these
+        assert_eq!(pick(PluginPlatform::Fabric, "1.15.2"), None);
+        assert_eq!(pick(PluginPlatform::NeoForge, "1.20.1"), Some("1.20.1"));
+        assert_eq!(pick(PluginPlatform::NeoForge, "1.19.2"), Some("1.19.2"));
+    }
 }
