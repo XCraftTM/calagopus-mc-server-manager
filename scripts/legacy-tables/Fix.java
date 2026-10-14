@@ -17,6 +17,15 @@ public class Fix {
         // every legacy item (id + damage) → item id at `to`
         Set<String> keys = new TreeSet<>(in.getAsJsonObject("items").keySet());
         for (JsonElement e : in.getAsJsonObject("item_numeric_ids").asMap().values()) keys.add(e.getAsString() + ".0");
+        // 1.12's blocks (their items have the same names) and the items added in 1.9–1.12, which the
+        // numeric table of 1.8 doesn't know
+        for (String block : in.getAsJsonObject("block_ids_by_old_name").keySet()) keys.add(block + ".0");
+        for (String item : new String[] {"shield", "elytra", "totem_of_undying", "shulker_shell", "chorus_fruit", "chorus_fruit_popped",
+                "beetroot", "beetroot_seeds", "beetroot_soup", "dragon_breath", "splash_potion", "lingering_potion", "tipped_arrow",
+                "spectral_arrow", "end_crystal", "iron_nugget", "knowledge_book", "spruce_boat", "birch_boat", "jungle_boat",
+                "acacia_boat", "dark_oak_boat"}) {
+            keys.add("minecraft:" + item + ".0");
+        }
         JsonObject items = new JsonObject();
         for (String key : keys) {
             int dot = key.lastIndexOf('.');

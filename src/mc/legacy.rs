@@ -87,11 +87,12 @@ static TABLES: LazyLock<Tables> = LazyLock::new(|| {
     let json = crate::nbt::decompress(gz, 16 * 1024 * 1024).expect("legacy tables");
     let raw: Raw = serde_json::from_slice(&json).expect("legacy tables");
     let mut items_back = HashMap::new();
-    // prefer the lowest damage value for ids that several old items became (and the plain id)
+    // when several old items (or blocks) became the same item: the one with the same name
+    // (redstone_ore, not lit_redstone_ore), then the lowest damage value
     let mut keys: Vec<(&String, &String)> = raw.items.iter().collect();
-    keys.sort_by_key(|(k, _)| {
+    keys.sort_by_key(|(k, new)| {
         let (id, dmg) = k.rsplit_once('.').unwrap_or((k, "0"));
-        (id.to_string(), dmg.parse::<i32>().unwrap_or(0))
+        (id != new.as_str(), id.to_string(), dmg.parse::<i32>().unwrap_or(0))
     });
     for (key, new) in keys {
         let (id, dmg) = key.rsplit_once('.').unwrap_or((key, "0"));
@@ -571,6 +572,11 @@ mod tests {
         assert_eq!(egg.get_compound("tag").unwrap().get_compound("EntityTag").unwrap().get_str("id"), Some("minecraft:zombie"));
         let egg = downgrade_item(&snbt::parse_compound(r#"{id:"minecraft:zombie_spawn_egg",Count:1b}"#).unwrap(), DV_NONE);
         assert_eq!(egg.get_i64("Damage"), Some(54));
+        let ore = downgrade_item(&snbt::parse_compound(r#"{id:"minecraft:redstone_ore",Count:1b}"#).unwrap(), 1343);
+        assert_eq!(ore.get_str("id"), Some("minecraft:redstone_ore"));
+        let lantern = downgrade_item(&snbt::parse_compound(r#"{id:"minecraft:jack_o_lantern",Count:1b}"#).unwrap(), 1343);
+        assert_eq!(lantern.get_str("id"), Some("minecraft:lit_pumpkin"));
+        assert!(has_item("minecraft:red_shulker_box") && has_item("minecraft:totem_of_undying") && !has_item("minecraft:trident"));
     }
 
     #[test]
