@@ -294,6 +294,9 @@ public final class McManagerBungee extends Plugin implements Listener {
             case "message":
                 p.sendMessage(components(a.get("message")));
                 break;
+            case "action_bar":
+                p.sendMessage(net.md_5.bungee.api.ChatMessageType.ACTION_BAR, components(a.get("message")));
+                break;
             case "title": {
                 int in = has(a, "fade_in") ? a.get("fade_in").getAsInt() : 10;
                 int stay = has(a, "stay") ? a.get("stay").getAsInt() : 70;

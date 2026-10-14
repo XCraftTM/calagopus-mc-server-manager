@@ -289,6 +289,7 @@ public final class McManagerVelocity {
         switch (action) {
             case "kick" -> p.disconnect(Component.text(a.has("reason") && !a.get("reason").isJsonNull() ? a.get("reason").getAsString() : "Kicked by an operator."));
             case "message" -> p.sendMessage(GsonComponentSerializer.gson().deserialize(a.get("message").toString()));
+            case "action_bar" -> p.sendActionBar(GsonComponentSerializer.gson().deserialize(a.get("message").toString()));
             case "title" -> {
                 Component title = GsonComponentSerializer.gson().deserialize(a.get("title").toString());
                 Component sub = a.has("subtitle") && !a.get("subtitle").isJsonNull() ? GsonComponentSerializer.gson().deserialize(a.get("subtitle").toString()) : Component.empty();

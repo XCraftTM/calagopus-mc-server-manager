@@ -265,6 +265,104 @@ async fn action(
     json(json!({ "channel": result.channel }))
 }
 
+#[derive(Deserialize)]
+struct BulkTarget {
+    uuid: String,
+    #[serde(default)]
+    name: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct BulkPayload {
+    players: Vec<BulkTarget>,
+    action: PlayerAction,
+}
+
+/// One action on many players; each player's result is reported, a failure doesn't stop the rest.
+async fn bulk_action(
+    state: GetState,
+    permissions: GetPermissionManager,
+    server: GetServer,
+    logger: GetServerActivityLogger,
+    shared::Payload(data): shared::Payload<BulkPayload>,
+) -> ApiResponseResult {
+    let errors = data.action.validate();
+    if !errors.is_empty() {
+        return ApiResponse::errors(errors).ok();
+    }
+    if data.players.is_empty() || data.players.len() > 1000 {
+        return Err(bad("select between 1 and 1000 players"));
+    }
+    if matches!(data.action, PlayerAction::TeleportToPlayer { .. } | PlayerAction::SendToServer { .. }) {
+        return Err(bad("this action works on one player at a time"));
+    }
+    permissions.has_server_permission(if data.action.is_moderation() { P_MODERATE } else { P_EDIT })?;
+    let mut targets = Vec::with_capacity(data.players.len());
+    for t in &data.players {
+        targets.push((parse_player(&t.uuid)?, t.name.clone()));
+    }
+    let ctx = ctx(&state, server).await?;
+    if data.action.is_moderation() {
+        module(&ctx, "moderation")?;
+    }
+    let ctx = &ctx;
+    let action = &data.action;
+    use futures_util::StreamExt;
+    let results: Vec<_> = futures_util::stream::iter(targets.clone())
+        .map(|(uuid, name)| async move {
+            match players::action(ctx, uuid, name.as_deref(), action).await {
+                Ok(r) => json!({ "uuid": uuid, "ok": true, "channel": r.channel }),
+                Err(e) => json!({ "uuid": uuid, "ok": false, "error": format!("{e:#}") }),
+            }
+        })
+        .buffered(8)
+        .collect()
+        .await;
+    let ok = results.iter().filter(|r| r["ok"] == true).count();
+    logger
+        .log(
+            "server:mcmanager.player-bulk-action",
+            json!({ "players": targets.iter().map(|(u, n)| json!({ "uuid": u, "name": n })).collect::<Vec<_>>(), "action": data.action, "succeeded": ok }),
+        )
+        .await;
+    json(json!({ "results": results, "succeeded": ok, "failed": results.len() - ok }))
+}
+
+#[derive(Deserialize)]
+struct BulkWhitelistPayload {
+    names: Vec<String>,
+}
+
+/// Whitelists several names at once, also players who never joined.
+async fn bulk_whitelist(
+    state: GetState,
+    permissions: GetPermissionManager,
+    server: GetServer,
+    logger: GetServerActivityLogger,
+    shared::Payload(data): shared::Payload<BulkWhitelistPayload>,
+) -> ApiResponseResult {
+    permissions.has_server_permission(P_MODERATE)?;
+    let mut names: Vec<String> = data.names.iter().map(|n| n.trim().to_string()).filter(|n| !n.is_empty()).collect();
+    names.sort_by_key(|n| n.to_lowercase());
+    names.dedup_by_key(|n| n.to_lowercase());
+    if names.is_empty() || names.len() > 200 {
+        return Err(bad("enter between 1 and 200 names"));
+    }
+    let ctx = ctx(&state, server).await?;
+    module(&ctx, "moderation")?;
+    let mut results = Vec::new();
+    // one at a time: Mojang rate-limits name lookups
+    for name in &names {
+        results.push(match players::whitelist_by_name(&ctx, name).await {
+            Ok((uuid, r)) => json!({ "name": name, "uuid": uuid, "ok": true, "channel": r.channel }),
+            Err(e) => json!({ "name": name, "ok": false, "error": format!("{e:#}") }),
+        });
+    }
+    let ok = results.iter().filter(|r| r["ok"] == true).count();
+    logger.log("server:mcmanager.player-bulk-whitelist", json!({ "names": names, "succeeded": ok })).await;
+    json(json!({ "results": results, "succeeded": ok, "failed": results.len() - ok }))
+}
+
 async fn stats(state: GetState, permissions: GetPermissionManager, server: GetServer, Path((_, player)): Path<(String, String)>) -> ApiResponseResult {
     permissions.has_server_permission(P_READ)?;
     let uuid = parse_player(&player)?;
@@ -1160,6 +1258,8 @@ pub fn router(state: &State) -> OpenApiRouter<State> {
         .route("/plugin/status", get(plugin_status))
         .route("/players", get(list_players))
         .route("/players/whitelist", post(whitelist_name))
+        .route("/players/bulk", post(bulk_action))
+        .route("/players/bulk/whitelist", post(bulk_whitelist))
         .route("/players/{player}", get(get_player).patch(patch_player))
         .route("/players/{player}/inventory", post(inventory))
         .route("/players/{player}/action", post(action))

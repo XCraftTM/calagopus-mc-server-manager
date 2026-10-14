@@ -898,6 +898,11 @@ pub enum PlayerAction {
         #[schema(value_type = Object)]
         message: Value,
     },
+    /// Text above the hotbar.
+    ActionBar {
+        #[schema(value_type = Object)]
+        message: Value,
+    },
     Title {
         #[schema(value_type = Object)]
         title: Value,
@@ -932,6 +937,7 @@ impl PlayerAction {
             PlayerAction::WhitelistAdd => "whitelist_add",
             PlayerAction::WhitelistRemove => "whitelist_remove",
             PlayerAction::Message { .. } => "message",
+            PlayerAction::ActionBar { .. } => "action_bar",
             PlayerAction::Title { .. } => "title",
             PlayerAction::Kill => "kill",
             PlayerAction::Heal => "heal",
@@ -970,7 +976,7 @@ impl PlayerAction {
             PlayerAction::Kick { reason } | PlayerAction::Ban { reason, .. } | PlayerAction::BanIp { reason } if !text_ok(reason) => {
                 e.push("reason: at most 512 characters, single line".into())
             }
-            PlayerAction::Message { message } | PlayerAction::Title { title: message, .. } if serde_json::to_string(message).map(|s| s.len()).unwrap_or(0) > 32 * 1024 => {
+            PlayerAction::Message { message } | PlayerAction::ActionBar { message } | PlayerAction::Title { title: message, .. } if serde_json::to_string(message).map(|s| s.len()).unwrap_or(0) > 32 * 1024 => {
                 e.push("message: too long".into())
             }
             PlayerAction::TeleportToPlayer { target } if parse_uuid(target).is_none() && mc_name(target).is_err() => {
@@ -1027,6 +1033,8 @@ pub async fn action(ctx: &Ctx, uuid: uuid::Uuid, name: Option<&str>, action: &Pl
     // the plugin can do everything, for online and offline players
     match ctx.bridge("player.action", json!({ "uuid": uuid, "name": name, "action": action })).await {
         Ok(_) => return Ok(EditResult { channel: "plugin" }),
+        // an older helper without this action: the console can still do it
+        Err(crate::bridge::BridgeError::Remote(e)) if e.contains("unsupported action") || e.contains("not supported by the helper mod") => {}
         Err(crate::bridge::BridgeError::Remote(e)) => anyhow::bail!(e),
         Err(_) => {}
     }
@@ -1045,6 +1053,7 @@ pub async fn action(ctx: &Ctx, uuid: uuid::Uuid, name: Option<&str>, action: &Pl
             PlayerAction::WhitelistAdd => vec![format!("whitelist add {name}")],
             PlayerAction::WhitelistRemove => vec![format!("whitelist remove {name}")],
             PlayerAction::Message { message } => vec![format!("tellraw {name} {}", serde_json::to_string(message)?)],
+            PlayerAction::ActionBar { message } => vec![format!("title {name} actionbar {}", serde_json::to_string(message)?)],
             PlayerAction::Title { title, subtitle, fade_in, stay, fade_out } => {
                 let mut c = Vec::new();
                 if fade_in.is_some() || stay.is_some() || fade_out.is_some() {

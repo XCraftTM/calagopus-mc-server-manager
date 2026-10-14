@@ -15,7 +15,7 @@ import {
   faUsers,
 } from '@fortawesome/free-solid-svg-icons';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
-import { Text } from '@mantine/core';
+import { Text, Textarea } from '@mantine/core';
 import { useQueryClient } from '@tanstack/react-query';
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router';
@@ -28,7 +28,6 @@ import Card from '@/elements/data-display/Card.tsx';
 import EmptyState from '@/elements/feedback/EmptyState.tsx';
 import Spinner from '@/elements/feedback/Spinner.tsx';
 import Select from '@/elements/input/Select.tsx';
-import TextInput from '@/elements/input/TextInput.tsx';
 import Group from '@/elements/layout/Group.tsx';
 import SegmentedControl from '@/elements/layout/SegmentedControl.tsx';
 import Stack from '@/elements/layout/Stack.tsx';
@@ -38,6 +37,7 @@ import Drawer from '@/elements/overlays/Drawer.tsx';
 import Tooltip from '@/elements/overlays/Tooltip.tsx';
 import { usePageBreakpoint } from '@/plugins/viewport/usePageBreakpoint.ts';
 import { useToast } from '@/providers/ToastProvider.tsx';
+import { BulkButton } from '../components/BulkActions.tsx';
 import ChatDock, { type ChatPeer } from '../components/ChatView.tsx';
 import PlayerSideList from '../components/PlayerSideList.tsx';
 import PluginBanner from '../components/PluginBanner.tsx';
@@ -393,23 +393,41 @@ function usePlayerMenu() {
   return { open, modal: host.modal };
 }
 
-/** Whitelists someone by name, also a player who never joined. */
+/** Whitelists someone by name, also players who never joined; several names at once too. */
 function WhitelistButton({ icon = false }: { icon?: boolean }) {
   const { t } = useExtTranslations();
   const server = useServerUuid();
   const client = useQueryClient();
   const { addToast } = useToast();
   const [opened, setOpened] = useState(false);
-  const [name, setName] = useState('');
+  const [names, setNames] = useState('');
   const [busy, setBusy] = useState(false);
-  const valid = /^[A-Za-z0-9_]{1,16}$/.test(name.trim());
+  const [failed, setFailed] = useState<{ name: string; error: string }[]>([]);
+  const list = [...new Set(names.split(/[\s,;]+/).filter(Boolean))];
+  const valid = list.length > 0 && list.length <= 200 && list.every((n) => /^[A-Za-z0-9_]{1,16}$/.test(n));
   const submit = async () => {
     setBusy(true);
+    setFailed([]);
     try {
-      await api.whitelistName(server, name.trim());
-      addToast(t('players.whitelistAdded', { name: name.trim() }), 'success');
-      setOpened(false);
-      setName('');
+      if (list.length === 1) {
+        await api.whitelistName(server, list[0]);
+        addToast(t('players.whitelistAdded', { name: list[0] }), 'success');
+        setOpened(false);
+        setNames('');
+      } else {
+        const r = await api.bulkWhitelist(server, list);
+        const bad = r.results.filter((x) => !x.ok).map((x) => ({ name: x.name ?? '?', error: x.error ?? '' }));
+        setFailed(bad);
+        addToast(
+          bad.length
+            ? t('bulk.partial', { ok: String(r.succeeded), failed: String(r.failed) })
+            : t('players.whitelistAddedMany', { count: String(r.succeeded) }),
+          bad.length ? 'warning' : 'success',
+        );
+        // keep only the names that failed, to fix and retry
+        setNames(bad.map((b) => b.name).join('\n'));
+        if (!bad.length) setOpened(false);
+      }
       client.invalidateQueries({ queryKey: qk(server, 'players') });
     } catch (e) {
       addToast(httpErrorToHuman(e), 'error');
@@ -443,14 +461,32 @@ function WhitelistButton({ icon = false }: { icon?: boolean }) {
           }}
         >
           <Stack>
-            <TextInput
-              label={t('players.whitelistName', {})}
+            <Textarea
+              label={t('players.whitelistNames', {})}
               description={t('players.whitelistHelp', {})}
-              value={name}
-              maxLength={16}
-              onChange={(e) => setName(e.currentTarget.value)}
+              value={names}
+              autosize
+              minRows={1}
+              maxRows={8}
+              onChange={(e) => setNames(e.currentTarget.value)}
+              onKeyDown={(e) => {
+                // Enter adds the single name; Shift+Enter starts the next line
+                if (e.key === 'Enter' && !e.shiftKey && list.length <= 1) {
+                  e.preventDefault();
+                  if (valid) void submit();
+                }
+              }}
               data-autofocus
             />
+            {failed.length > 0 && (
+              <div className='mcm-bulk-errors'>
+                {failed.map((f) => (
+                  <Text key={f.name} size='xs'>
+                    <b>{f.name}</b>: {f.error}
+                  </Text>
+                ))}
+              </div>
+            )}
             <Group gap='xs'>
               <Button
                 type='submit'
@@ -458,7 +494,9 @@ function WhitelistButton({ icon = false }: { icon?: boolean }) {
                 loading={busy}
                 disabled={!valid}
               >
-                {t('actions.whitelistAdd', {})}
+                {list.length > 1
+                  ? t('players.whitelistAddMany', { count: String(list.length) })
+                  : t('actions.whitelistAdd', {})}
               </Button>
               <Button variant='default' onClick={() => setOpened(false)}>
                 {t('common.cancel', {})}
@@ -471,14 +509,25 @@ function WhitelistButton({ icon = false }: { icon?: boolean }) {
   );
 }
 
+/** The buttons next to the list's filters: whitelist by name, bulk actions and broadcast. */
+function ListExtras({ icon = false }: { icon?: boolean }) {
+  const can = useCan();
+  return (
+    <>
+      {can.moderate && <WhitelistButton icon={icon} />}
+      <BulkButton icon={icon} />
+      <BulkButton icon={icon} broadcast />
+    </>
+  );
+}
+
 function PlayerGrid({ search, prefs }: { search: string; prefs: ReturnType<typeof useListPrefs> }) {
   const { t } = useExtTranslations();
-  const can = useCan();
   const { players, counts, isLoading } = usePlayerListing(search, prefs.filter, prefs.sort);
   const menu = usePlayerMenu();
   return (
     <Stack>
-      <ListControls prefs={prefs} counts={counts} extra={can.moderate ? <WhitelistButton /> : null} />
+      <ListControls prefs={prefs} counts={counts} extra={<ListExtras />} />
       {isLoading ? (
         <Spinner.Centered />
       ) : players.length === 0 ? (
@@ -523,7 +572,6 @@ function PlayerWorkspace({
   prefs: ReturnType<typeof useListPrefs>;
   chat: boolean;
 }) {
-  const can = useCan();
   const { players, counts } = usePlayerListing(search, prefs.filter, prefs.sort);
   const menu = usePlayerMenu();
   const peer = usePeer(player);
@@ -551,7 +599,7 @@ function PlayerWorkspace({
     <div className='mcm-player-layout'>
       <aside ref={aside} className={`mcm-player-aside ${chat ? 'mcm-player-aside-chat' : ''}`}>
         <PlayerSideList current={player ?? null} players={players} onMenu={menu.open}>
-          <ListControls prefs={prefs} counts={counts} compact extra={can.moderate ? <WhitelistButton icon /> : null} />
+          <ListControls prefs={prefs} counts={counts} compact extra={<ListExtras icon />} />
         </PlayerSideList>
         {chat && <ChatDock current={peer} />}
       </aside>

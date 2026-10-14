@@ -1006,6 +1006,9 @@ final class BukkitHandler implements BridgeServer.Handler {
                 case "message":
                     Control.message(online, a.get("message"));
                     break;
+                case "action_bar":
+                    Control.actionBar(online, a.get("message"));
+                    break;
                 case "title":
                     Control.title(online, a.get("title"), has(a, "subtitle") ? a.get("subtitle") : null,
                             has(a, "fade_in") ? a.get("fade_in").getAsInt() : 10,

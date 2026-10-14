@@ -2,6 +2,7 @@ import { axiosInstance } from '@/api/axios.ts';
 import type {
   AdminEgg,
   Advancements,
+  BulkResult,
   ChatHistory,
   ContentFilters,
   ContentHit,
@@ -86,6 +87,10 @@ export const api = {
         `${base(server)}/plugin/status`,
       )
     ).data,
+  bulk: async (server: string, players: { uuid: string; name: string | null }[], action: PlayerAction) =>
+    (await axiosInstance.post<BulkResult>(`${base(server)}/players/bulk`, { players, action })).data,
+  bulkWhitelist: async (server: string, names: string[]) =>
+    (await axiosInstance.post<BulkResult>(`${base(server)}/players/bulk/whitelist`, { names })).data,
   whitelistName: async (server: string, name: string) =>
     (await axiosInstance.post<{ uuid: string; channel: string }>(`${base(server)}/players/whitelist`, { name })).data,
   installPlugin: async (server: string) =>

@@ -308,6 +308,7 @@ export type PlayerAction =
   | { action: 'whitelist_add' }
   | { action: 'whitelist_remove' }
   | { action: 'message'; message: TextComponent }
+  | { action: 'action_bar'; message: TextComponent }
   | {
       action: 'title';
       title: TextComponent;
@@ -327,6 +328,12 @@ export type PlayerAction =
   | { action: 'freeze'; enabled: boolean }
   | { action: 'mute'; enabled: boolean; minutes?: number | null }
   | { action: 'send_to_server'; server: string };
+
+export interface BulkResult {
+  results: { uuid?: string; name?: string; ok: boolean; channel?: string; error?: string }[];
+  succeeded: number;
+  failed: number;
+}
 
 export interface Hello {
   protocol: number;

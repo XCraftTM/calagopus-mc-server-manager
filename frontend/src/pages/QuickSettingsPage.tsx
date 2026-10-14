@@ -3,20 +3,24 @@ import {
   faArrowUp,
   faEarthEurope,
   faFloppyDisk,
+  faGamepad,
   faGaugeHigh,
+  faGears,
   faPlug,
   faPlus,
   faRotate,
   faServer,
+  faSignal,
   faSliders,
   faTrash,
+  faUserShield,
   faXmark,
+  type IconDefinition,
 } from '@fortawesome/free-solid-svg-icons';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import { Text, Textarea } from '@mantine/core';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
-import { useNavigate } from 'react-router';
 import { httpErrorToHuman } from '@/api/axios.ts';
 import sendPowerAction from '@/api/server/sendPowerAction.ts';
 import ActionIcon from '@/elements/buttons/ActionIcon.tsx';
@@ -289,10 +293,52 @@ function BackendServers({
 }
 
 /** server.properties keys and game rules people change most, applied live where the game can. */
-function SettingsForm() {
+type SectionId = 'general' | 'gameplay' | 'world' | 'access' | 'performance' | 'ping' | 'advanced';
+
+const SECTION_ICONS: Record<SectionId, IconDefinition> = {
+  general: faSliders,
+  gameplay: faGamepad,
+  world: faEarthEurope,
+  access: faUserShield,
+  performance: faGaugeHigh,
+  ping: faSignal,
+  advanced: faGears,
+};
+
+/** Which card a setting goes in (server.properties, velocity.toml and BungeeCord's config.yml keys). */
+function sectionOf(key: string, proxy: boolean): SectionId {
+  const k = key.replace(/^listeners\./, '');
+  if (/^(motd|max-players|show-max-players|max_players|player_limit)$/.test(k)) return 'general';
+  if (proxy) {
+    if (
+      /^(online-mode|online_mode|force-key-authentication|enforce_secure_profile|prevent|player-info-forwarding|ip_forward|kick-existing|force_default)/.test(
+        k,
+      )
+    )
+      return 'access';
+    if (/ping|query|sample-players/.test(k)) return 'ping';
+    return 'advanced';
+  }
+  if (/^(difficulty|gamemode|force-gamemode|hardcore|pvp|allow-flight|enable-command-block)$/.test(k))
+    return 'gameplay';
+  if (/^(allow-nether|spawn-|generate-structures|level-)/.test(k)) return 'world';
+  if (/^(white-list|enforce-whitelist|online-mode|player-idle-timeout|enforce-secure-profile)$/.test(k))
+    return 'access';
+  if (/distance|^network-|^entity-/.test(k)) return 'performance';
+  return 'advanced';
+}
+
+const SECTION_ORDER: SectionId[] = ['general', 'gameplay', 'world', 'access', 'performance', 'ping', 'advanced'];
+
+function sections(keys: string[], proxy: boolean) {
+  return SECTION_ORDER.map((id) => ({ id, keys: keys.filter((k) => sectionOf(k, proxy) === id) })).filter(
+    (s) => s.keys.length > 0,
+  );
+}
+
+function SettingsForm({ icon }: { icon: boolean }) {
   const { t } = useExtTranslations();
   const server = useServerUuid();
-  const navigate = useNavigate();
   const client = useQueryClient();
   const { addToast } = useToast();
   const canRestart = useServerCan('control.restart');
@@ -388,43 +434,37 @@ function SettingsForm() {
           </Stack>
         </Alert>
       )}
-      <div className='grid grid-cols-1 xl:grid-cols-2 gap-4'>
-        <TitleCard
-          title={data.proxy ? t('quick.proxy.title', {}) : t('quick.server', {})}
-          icon={<FontAwesomeIcon icon={faSliders} />}
-        >
-          <div className='grid grid-cols-1 md:grid-cols-2 gap-4'>
-            {data.properties.map((p) => (
-              <div key={p.key} className={p.kind.type === 'text' ? 'md:col-span-2' : ''}>
-                <SettingInput
-                  name={label(p.key)}
-                  setting={p}
-                  value={props[p.key] ?? p.value}
-                  onChange={(v) => setProps({ ...props, [p.key]: v })}
-                  proxy={!!data.proxy}
-                />
-              </div>
-            ))}
-          </div>
-        </TitleCard>
-        {data.proxy ? (
+      <div className='grid grid-cols-1 xl:grid-cols-2 gap-4 items-start'>
+        {sections(
+          data.properties.map((p) => p.key),
+          !!data.proxy,
+        ).map((section) => (
+          <TitleCard
+            key={section.id}
+            title={t(`quick.sections.${section.id}` as 'quick.sections.general', {})}
+            icon={<FontAwesomeIcon icon={SECTION_ICONS[section.id]} />}
+          >
+            <div className='grid grid-cols-1 md:grid-cols-2 gap-4'>
+              {data.properties
+                .filter((p) => section.keys.includes(p.key))
+                .map((p) => (
+                  <div key={p.key} className={p.kind.type === 'text' ? 'md:col-span-2' : ''}>
+                    <SettingInput
+                      name={label(p.key)}
+                      setting={p}
+                      value={props[p.key] ?? p.value}
+                      onChange={(v) => setProps({ ...props, [p.key]: v })}
+                      proxy={!!data.proxy}
+                    />
+                  </div>
+                ))}
+            </div>
+          </TitleCard>
+        ))}
+        {!data.proxy && icon && <WorldControls part='icon' />}
+        {data.proxy && (
           <TitleCard title={t('quick.proxy.servers', {})} icon={<FontAwesomeIcon icon={faServer} />}>
             <BackendServers servers={servers} order={order} onServers={setServers} onOrder={setOrder} />
-          </TitleCard>
-        ) : (
-          <TitleCard title={t('quick.worldsMoved', {})} icon={<FontAwesomeIcon icon={faEarthEurope} />}>
-            <Stack gap='sm' align='flex-start'>
-              <Text size='sm' c='dimmed'>
-                {t('quick.worldsMovedText', {})}
-              </Text>
-              <Button
-                variant='light'
-                leftSection={<FontAwesomeIcon icon={faEarthEurope} />}
-                onClick={() => navigate(`/server/${server}/minecraft/worlds`)}
-              >
-                {t('quick.openWorlds', {})}
-              </Button>
-            </Stack>
           </TitleCard>
         )}
       </div>
@@ -505,8 +545,10 @@ export default function QuickSettingsPage() {
       ) : (
         <Stack>
           <PluginBanner />
-          {can.settings && <SettingsForm />}
-          {can.settings && info.layout && <WorldControls part='icon' />}
+          {can.settings && <SettingsForm icon={!!info.layout} />}
+          <Text fw={600} mt='md'>
+            {t('quick.serverInfo', {})}
+          </Text>
           <div className='grid grid-cols-1 lg:grid-cols-2 gap-4'>
             <TitleCard title={t('overview.software', {})} icon={<FontAwesomeIcon icon={faServer} />}>
               <Stack gap='xs'>

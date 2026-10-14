@@ -18,6 +18,7 @@ import {
   faSnowflake,
   faUnlock,
   faVolumeXmark,
+  faWindowMinimize,
   type IconDefinition,
 } from '@fortawesome/free-solid-svg-icons';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
@@ -47,6 +48,7 @@ type Dialog =
   | 'ban'
   | 'ban_ip'
   | 'message'
+  | 'action_bar'
   | 'title'
   | 'teleport_to_player'
   | 'mute'
@@ -189,6 +191,14 @@ export function usePlayerActions() {
         disabled: off,
         quick: true,
         run: () => open(tg, 'title'),
+      });
+      add({
+        section: 'player',
+        group: 'communication',
+        icon: faWindowMinimize,
+        label: t('actions.actionBar', {}),
+        disabled: off,
+        run: () => open(tg, 'action_bar'),
       });
       if (!tg.proxy) {
         add({
@@ -350,6 +360,8 @@ export function usePlayerActions() {
         return run(target, { action: 'ban_ip', reason: text || null });
       case 'message':
         return run(target, { action: 'message', message: component(text) });
+      case 'action_bar':
+        return run(target, { action: 'action_bar', message: component(text) });
       case 'title':
         return run(target, {
           action: 'title',
@@ -394,7 +406,7 @@ export function usePlayerActions() {
             onChange={(v) => setMinutes(v === '' ? '' : Number(v))}
           />
         )}
-        {dialog === 'message' && (
+        {(dialog === 'message' || dialog === 'action_bar') && (
           <FormattedInput label={t('actions.text', {})} value={text} onChange={setText} autoFocus />
         )}
         {dialog === 'title' && (
@@ -456,7 +468,7 @@ export function usePlayerActions() {
           color={dialog === 'ban' || dialog === 'ban_ip' || dialog === 'kill' ? 'red' : undefined}
           loading={busy}
           disabled={
-            ((dialog === 'message' || dialog === 'title') && !text) ||
+            ((dialog === 'message' || dialog === 'action_bar' || dialog === 'title') && !text) ||
             ((dialog === 'teleport_to_player' || dialog === 'send_to_server') && !choice)
           }
           onClick={() => void submit()}

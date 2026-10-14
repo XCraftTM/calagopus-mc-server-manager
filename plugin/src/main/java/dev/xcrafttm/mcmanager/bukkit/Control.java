@@ -305,6 +305,24 @@ final class Control {
         p.spigot().sendMessage(components(json));
     }
 
+    /** Above the hotbar: Player.Spigot#sendMessage(ChatMessageType, BaseComponent...) from 1.9 on. */
+    static void actionBar(Player p, JsonElement json) {
+        try {
+            Class<?> type = Class.forName("net.md_5.bungee.api.ChatMessageType");
+            @SuppressWarnings({"unchecked", "rawtypes"})
+            Object actionBar = Enum.valueOf((Class) type, "ACTION_BAR");
+            Object spigot = p.spigot();
+            Method m = spigot.getClass().getMethod("sendMessage", type, net.md_5.bungee.api.chat.BaseComponent[].class);
+            m.setAccessible(true);
+            m.invoke(spigot, actionBar, (Object) components(json));
+        } catch (ClassNotFoundException | NoSuchMethodException e) {
+            throw new IllegalStateException("action bar messages need Minecraft 1.9 or newer");
+        } catch (ReflectiveOperationException e) {
+            Throwable cause = e.getCause() != null ? e.getCause() : e;
+            throw new IllegalStateException("action bar: " + cause.getMessage(), cause);
+        }
+    }
+
     /** Titles as legacy text (§ codes, §x hex on 1.16+): the title API that exists on every version. */
     static void title(Player p, JsonElement title, JsonElement subtitle, int fadeIn, int stay, int fadeOut) {
         String t = TextComponent.toLegacyText(components(title));

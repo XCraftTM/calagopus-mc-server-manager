@@ -411,6 +411,9 @@ public final class ModHandler {
             case "message":
                 Game.send(requireOnline(online), Game.component(server, a.get("message")));
                 break;
+            case "action_bar":
+                requireOnline(online).displayClientMessage(Game.component(server, a.get("message")), true);
+                break;
             case "title": {
                 ServerPlayer p = requireOnline(online);
                 int in = has(a, "fade_in") ? a.get("fade_in").getAsInt() : 10;
