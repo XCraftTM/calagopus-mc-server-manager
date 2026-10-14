@@ -4,8 +4,8 @@ A [Calagopus Panel](https://github.com/calagopus/panel) extension that adds a **
 Minecraft: Java Edition server: a full **player manager**, a **world map**, a **world manager** with every game
 rule, **content** (plugins, mods, datapacks) and quick settings. It works with the saved
 data on any server (Vanilla, Paper, Spigot, Fabric, Forge, …) and gets live data and in-game editing from an
-optional helper plugin for Spigot, Paper (and forks, including Folia) and Velocity, or the helper mod for Fabric,
-Quilt, Forge and NeoForge.
+optional helper plugin for Spigot, Paper (and forks, including Folia), Velocity, BungeeCord and Waterfall, or the
+helper mod for Fabric, Quilt, Forge and NeoForge.
 
 ![Player overview](docs/images/player-overview.png)
 
@@ -89,14 +89,23 @@ Quilt, Forge and NeoForge.
 
 - Calagopus Panel **1.2.5** or newer, on the `:heavy` image (or any setup that can build extensions)
 - Wings on Linux (the helper plugin is reached through a Wings socket tunnel)
-- Minecraft: Java Edition **1.13 – 26.x** for saved data. Both world layouts are supported and detected
+- Minecraft: Java Edition **1.8 – 26.x** for saved data. Both world layouts are supported and detected
   automatically: up to **1.21.11** (`world/playerdata`, `world_nether/DIM-1`, …) and **26.1+**
-  (`world/players/data`, `world/dimensions/minecraft/…`)
-- Helper plugin: Spigot/Paper/Purpur/Folia **1.18+** (Java 17+) or Velocity **3.3+**
-- Helper mod: Fabric, Quilt, Forge or NeoForge on Minecraft **26.1, 26.2 or 26.3** (Java 25); server-side only,
-  players don't need it
+  (`world/players/data`, `world/dimensions/minecraft/…`). Data of 1.8–1.12 (before "the flattening") is shown as
+  the items and blocks it became in 1.13, and written back in the old format.
+- Helper plugin: Spigot, Paper and forks (Purpur, Folia, …) **1.8.8 – 26.x** on Java 8 or newer, Velocity
+  **3.3+**, BungeeCord and Waterfall
+- Helper mod (server-side only, players don't need it):
 
-Tested end to end on Paper 26.1.2 (panel + plugin) and with the plugin on Paper 1.21.11; the 26.3 world layout was checked as well.
+  | Loader | Minecraft |
+  | --- | --- |
+  | Fabric, Quilt | every version from 1.20 to 26.3; 1.16.2–1.16.5, 1.17–1.17.1, 1.18.2, 1.19.1–1.19.2, 1.19.4 |
+  | Forge | every version from 1.20.1 to 26.3; 1.16.5, 1.18.2, 1.19.2 |
+  | NeoForge | every version from 1.20.1 to 26.3 |
+
+Tested on real servers: the plugin on Paper 1.8.8 (Java 8), 1.12.2, 1.16.5 (Java 11), 1.20.1 (Java 17), 26.1.2,
+Velocity and BungeeCord; the mod on Fabric 1.16.5, 1.20.1, 1.21.11 and 26.1.2, Forge 1.16.5, 1.18.2, 1.19.2,
+1.20.1, 1.20.6, 1.21.6 and 26.1.2, NeoForge 1.20.1, 1.20.2, 1.20.4, 1.21.1 and 26.1.2.
 
 ## Installation
 
@@ -112,8 +121,9 @@ a Java `-jar` startup command). It can be collapsed with its header.
 ### The helper plugin (optional, recommended)
 
 Open **Minecraft → Overview** and click **Install helper plugin**, then restart the server. The panel writes
-`plugins/CalagopusMcManager.jar` itself; no configuration is needed. The same jar runs on Spigot, Paper, Folia and
-Velocity. It is also attached to every release if you prefer to install it by hand.
+`plugins/CalagopusMcManager.jar` itself; no configuration is needed. The same jar runs on Spigot, Paper, Folia,
+Velocity, BungeeCord and Waterfall, from 1.8.8 to 26.x. It is also attached to every release if you prefer to install
+it by hand. With the plugin, the panel changes things through the server's Java API (no console commands).
 
 | Without the plugin | With the plugin |
 | --- | --- |
@@ -125,19 +135,17 @@ Velocity. It is also attached to every release if you prefer to install it by ha
 ### The helper mod (Fabric, Quilt, Forge, NeoForge)
 
 Modded servers get **Install helper mod** in the same place. The panel picks the jar for the server's loader and
-Minecraft version and writes `mods/CalagopusMcManager-<loader>.jar`; restart the server to load it. It is
+Minecraft version and writes `mods/CalagopusMcManager-<loader>-<version>.jar`; restart the server to load it. It is
 server-side only (clients without it can join) and needs no other mods, not even Fabric API.
 
 The mod brings live player data, editing of online players (health, hunger, game mode, inventories: the panel saves
 the player, edits the data and loads it back), instant chat in both directions, titles with timing and the server's
-enchantment registry (modded enchantments in the item builder). Join history, freeze, mute and TPS stay plugin-only
-for now.
+enchantment registry (modded enchantments in the item builder), bans, ops and the whitelist, server settings, time,
+weather, spawn, world border, game rules and datapacks. Join history, freeze, mute and TPS stay plugin-only for now.
 
-Mods are compiled against one Minecraft version, so there is one jar per loader and Minecraft line (26.1, 26.2,
-26.3), all bundled with the extension. Since 26.1 the game ships without obfuscation, and the mod only touches a
-small part of it (player list, saving and loading players, commands, chat), so a new Minecraft version usually only
-needs a rebuild. Older (obfuscated) versions are not covered; those servers work with saved data and console
-commands.
+Mods are compiled against one Minecraft version, so the extension bundles a jar per loader and version range (53 in
+all) and picks the right one. They come from one source with version conditions (`mod/preprocess.gradle`); see
+`scripts/build-mods.sh` for the list. Versions without a jar work with saved data and console commands.
 
 ## Permissions
 

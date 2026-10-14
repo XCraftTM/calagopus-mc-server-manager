@@ -3,13 +3,19 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [0.6.0] - 2026-10-14
 
 ### Added
 
 - The helper plugin runs on every Bukkit server from 1.8.8 to 26.x (Spigot, Paper and forks), on Java 8 and
   newer: one jar, newer APIs only where the server has them, item NBT through Item-NBT-API before Paper's item
   serialization, unix sockets through junixsocket before Java 16.
+- The helper plugin also runs on BungeeCord and Waterfall (players, chat and private messages, kick, message,
+  title, send to server, history), and Quick Settings edits their `config.yml` (options, servers, connection order).
+- The helper mod for every Minecraft version from 1.20.1 to 26.3 on Fabric/Quilt, Forge and NeoForge, and for
+  1.16.5–1.19.4 on Fabric and 1.16.5, 1.18.2 and 1.19.2 on Forge: 53 jars, each for its version range, from one
+  source. The mod now also changes bans, ops, the whitelist, server settings, time, weather, spawn, the world
+  border, game rules and datapacks, and kicks everyone before a world is recreated, all through the game's API.
 
 - Minecraft 1.8–1.12 in the panel: old items (ids with damage values, numeric enchantments, potions and spawn
   eggs by damage value, § names) are shown as the items they became in 1.13 and written back in the old format;
@@ -18,6 +24,7 @@ All notable changes to this project are documented here. The format follows
   the game's own data fixers. These versions are drawn with 1.13.2's textures (still the old look).
 - GUI images (hearts, hunger, armor, air, the XP bar, empty armor slots, advancement frames and tabs) for every
   version before 1.20.2, cut out of the old shared sheets.
+- Spawn eggs have their colours on versions before 1.21.5 (they were white).
 
 ### Changed
 

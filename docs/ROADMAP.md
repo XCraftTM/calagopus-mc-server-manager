@@ -62,8 +62,9 @@ The sidebar section **Minecraft** is built to grow. Done so far: **Players** (li
 ## Plugin
 
 - [ ] Optional push channel for instant updates (events over the socket instead of polling)
-- [ ] BungeeCord/Waterfall support
-- [x] Helper mod for Fabric, Quilt, Forge and NeoForge (26.1 – 26.3) with the same protocol
+- [x] BungeeCord/Waterfall support
+- [x] Helper mod for Fabric, Quilt, Forge and NeoForge (every version from 1.20.1, plus 1.16.5–1.19.x) with the same protocol
+- [x] Helper plugin for every Bukkit version from 1.8.8; panel support for 1.8–1.12 data
 - [ ] Helper mod: join history, freeze, mute, TPS/MSPT and memory like the plugin
 - [x] World Manager: grouped worlds, every game rule with descriptions, sync mode, datapacks
 - [x] Private messages with players, LuckPerms ranks, item templates and SNBT copy/paste
