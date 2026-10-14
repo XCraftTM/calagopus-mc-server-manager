@@ -42,10 +42,11 @@ pub struct GroupStats {
 
 /// The group's own folders, none inside another (a vanilla nether lives in the level folder).
 fn group_folders(group: &WorldGroup, level: &str, kind: &LayoutKind) -> Vec<String> {
-    let mut all: Vec<String> = if group.main && *kind == LayoutKind::Modern {
-        vec![level.to_string()]
-    } else {
-        group.worlds.iter().flat_map(|w| [w.world_folder.clone(), w.folder.clone()]).collect()
+    let mut all: Vec<String> = match (group.main, kind) {
+        (true, LayoutKind::Modern) => vec![level.to_string()],
+        // 26.x extra worlds are dimension folders inside the level
+        (false, LayoutKind::Modern) => group.worlds.iter().map(|w| w.folder.clone()).collect(),
+        _ => group.worlds.iter().flat_map(|w| [w.world_folder.clone(), w.folder.clone()]).collect(),
     };
     all.sort();
     all.dedup();
@@ -83,6 +84,13 @@ pub async fn stats(ctx: &Ctx) -> anyhow::Result<Vec<GroupStats>> {
         }
         let level_folder = g.worlds.first().map(|w| w.world_folder.clone()).unwrap_or_else(|| worlds.level.clone());
         out.push(GroupStats { id: g.id.clone(), size, last_played: last_played(fs, &level_folder).await, folders });
+    }
+    // a 26.x level folder also holds the extra worlds: they count for themselves only
+    if layout.kind == LayoutKind::Modern {
+        let extra: u64 = out.iter().zip(&worlds.groups).filter(|(_, g)| !g.main).filter_map(|(s, _)| s.size).sum();
+        if let Some(main) = out.iter_mut().zip(&worlds.groups).find(|(_, g)| g.main).map(|(s, _)| s) {
+            main.size = main.size.map(|s| s.saturating_sub(extra));
+        }
     }
     Ok(out)
 }
@@ -161,6 +169,8 @@ struct Source {
     version: Option<String>,
     data_version: Option<i64>,
     seed: Option<i64>,
+    /// `level.dat`'s spawn point (x, y, z).
+    spawn: Option<(i32, i32, i32)>,
     resource_pack: Option<String>,
     datapacks: bool,
 }
@@ -212,6 +222,7 @@ async fn scan(fs: &dyn ServerFs, work: &str) -> anyhow::Result<Source> {
         src.data_version = data.get_i64("DataVersion");
         src.version = data.get_compound("Version").and_then(|v| v.get_str("Name")).map(str::to_string);
         src.seed = worlds::seed_of(&root);
+        src.spawn = crate::world_settings::spawn_from_level(data).map(|s| (s.x, s.y, s.z));
     }
     let dims = fs::join(&[&folder, "dimensions/minecraft"]);
     src.modern = is_dir(fs, &fs::join(&[&dims, "overworld"])).await;
@@ -308,6 +319,22 @@ pub async fn start_import(ctx: &Ctx, req: ImportRequest) -> anyhow::Result<()> {
     }
     if !exists(&ctx.fs, &fs::join(&[IMPORTS, &req.file])).await {
         anyhow::bail!("the uploaded archive is missing");
+    }
+    // what can be checked before unpacking (the archive is gone once a job ran)
+    if let Some(n) = name.as_deref()
+        && req.mode == "new"
+    {
+        let (worlds, bukkit) = worlds::discover(ctx).await?;
+        if !bukkit || !worlds.running || ctx.hello().await.is_err() {
+            anyhow::bail!("new worlds need a running Spigot or Paper server with the helper plugin");
+        }
+        let taken = worlds.groups.iter().flat_map(|g| &g.worlds).any(|w| {
+            let own = w.name.as_deref().or_else(|| w.folder.rsplit('/').next());
+            [n.to_string(), format!("{n}_nether"), format!("{n}_the_end")].iter().any(|x| own == Some(x.as_str()))
+        });
+        if taken {
+            anyhow::bail!("a world named {n} exists already");
+        }
     }
     let label = name.clone().unwrap_or_else(|| "main world".into());
     begin_job(ctx.uuid(), "import", &label)?;
@@ -441,6 +468,13 @@ async fn import_new(ctx: &Ctx, src: &Source, name: &str, dimensions: bool) -> an
             spec["seed"] = json!(seed);
         }
         ctx.bridge("world.create", json!({ "name": n, "spec": spec })).await.map_err(|e| anyhow::anyhow!("loading {n}: {e}"))?;
+    }
+    // 26.x dimensions have no level.dat of their own: the map's spawn point goes over by hand
+    if modern
+        && let Some((x, y, z)) = src.spawn
+    {
+        let action = json!({ "action": "spawn", "x": x, "y": y, "z": z });
+        let _ = ctx.bridge("world.settings", json!({ "dimension": format!("minecraft:{name}"), "action": action })).await;
     }
     Ok(())
 }

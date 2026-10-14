@@ -177,7 +177,7 @@ fn border_from_level(data: &Compound) -> Option<Border> {
     })
 }
 
-fn spawn_from_level(data: &Compound) -> Option<Spawn> {
+pub(crate) fn spawn_from_level(data: &Compound) -> Option<Spawn> {
     if let Some(Tag::IntArray(pos)) = data.get_compound("spawn").and_then(|s| s.get("pos"))
         && pos.len() == 3
     {
