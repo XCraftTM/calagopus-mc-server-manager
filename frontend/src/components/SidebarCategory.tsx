@@ -8,17 +8,22 @@ import { useUserSetting } from '@/lib/userSettings.ts';
 import { useServerCan } from '@/plugins/usePermissions.ts';
 import { useServerStore } from '@/stores/server.ts';
 import { PACKAGE, packsApi } from '../lib/api.ts';
-import { isMinecraftServer, PERMS } from '../lib/hooks.ts';
+import { isMinecraftServer, PERMS, useFeatures, useModules } from '../lib/hooks.ts';
+import type { ModuleName } from '../lib/types.ts';
 import { useExtTranslations } from '../translations.ts';
 
 /** Our sidebar routes, in display order, with the permissions that make them visible. */
 export const SIDEBAR_ROUTES = [
-  { path: '/minecraft/players', permission: [PERMS.read, PERMS.chat] },
-  { path: '/minecraft/map', permission: [PERMS.map] },
-  { path: '/minecraft/worlds', permission: [PERMS.settings] },
-  { path: '/minecraft/content', permission: [PERMS.content] },
-  { path: '/minecraft/settings', permission: [PERMS.settings, PERMS.read, PERMS.map, PERMS.plugin] },
-] as const;
+  { path: '/minecraft/players', permission: [PERMS.read, PERMS.chat], module: 'players' },
+  { path: '/minecraft/map', permission: [PERMS.map], module: 'map' },
+  { path: '/minecraft/worlds', permission: [PERMS.settings], module: 'worlds' },
+  { path: '/minecraft/content', permission: [PERMS.content], module: 'content' },
+  {
+    path: '/minecraft/settings',
+    permission: [PERMS.settings, PERMS.read, PERMS.map, PERMS.plugin],
+    module: 'quick_settings',
+  },
+] as const satisfies readonly { path: string; permission: readonly string[]; module: ModuleName }[];
 
 const COLLAPSED = z.boolean();
 
@@ -65,16 +70,21 @@ export default function SidebarCategory({ to, children }: { to: string; children
   const { t } = useExtTranslations();
   const server = useServerStore((s) => s.server);
   const [collapsed, setCollapsed] = useUserSetting('dev.xcrafttm.mcmanager::sidebar_collapsed', COLLAPSED, false);
-  const visible = [
+  const { data: features } = useFeatures(server?.uuid);
+  const mod = useModules();
+  const allowed = [
     useServerCan([...SIDEBAR_ROUTES[0].permission], true),
     useServerCan([...SIDEBAR_ROUTES[1].permission], true),
     useServerCan([...SIDEBAR_ROUTES[2].permission], true),
     useServerCan([...SIDEBAR_ROUTES[3].permission], true),
     useServerCan([...SIDEBAR_ROUTES[4].permission], true),
   ];
+  const visible = allowed.map((can, i) => can && mod[SIDEBAR_ROUTES[i].module]);
 
-  if (!isMinecraftServer(server)) return null;
+  // the egg-based guess until the panel's answer (with the admin's egg list) arrives
+  if (!(features?.served ?? isMinecraftServer(server))) return null;
   const mine = SIDEBAR_ROUTES.findIndex((r) => to.endsWith(r.path));
+  if (mine >= 0 && !visible[mine]) return null;
   const first = visible.findIndex(Boolean);
   const header =
     mine === first ? (

@@ -1,5 +1,6 @@
 import { axiosInstance } from '@/api/axios.ts';
 import type {
+  AdminEgg,
   Advancements,
   ChatHistory,
   ContentFilters,
@@ -12,6 +13,7 @@ import type {
   Datapacks,
   EnchantmentDef,
   ExtensionSettings,
+  Features,
   HistoryEvent,
   InstalledContent,
   InstallPlan,
@@ -75,6 +77,7 @@ export const tileUrl = (server: string, dimension: string, x: number, z: number,
 const nameParam = (name?: string | null) => (name ? { params: { name } } : undefined);
 
 export const api = {
+  features: async (server: string) => (await axiosInstance.get<Features>(`${base(server)}/features`)).data,
   overview: async (server: string, refresh = false) =>
     (await axiosInstance.get<Overview>(`${base(server)}/overview`, { params: refresh ? { refresh: true } : {} })).data,
   pluginStatus: async (server: string) =>
@@ -325,4 +328,5 @@ export const adminApi = {
     (await axiosInstance.put<{ settings: ExtensionSettings }>(`/api/admin/extensions/${PACKAGE}/settings`, settings))
       .data.settings,
   clearCache: async () => axiosInstance.delete(`/api/admin/extensions/${PACKAGE}/cache`),
+  eggs: async () => (await axiosInstance.get<{ eggs: AdminEgg[] }>(`/api/admin/extensions/${PACKAGE}/eggs`)).data.eggs,
 };

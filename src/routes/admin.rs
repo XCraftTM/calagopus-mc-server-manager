@@ -59,6 +59,33 @@ async fn clear_cache(state: GetState, permissions: GetPermissionManager, logger:
     ApiResponse::new_serialized(json!({})).ok()
 }
 
+/// Every egg with its nest and whether the egg-based guess counts it as Minecraft: Java Edition,
+/// for the egg list in the settings.
+async fn list_eggs(state: GetState, permissions: GetPermissionManager) -> ApiResponseResult {
+    permissions.has_admin_permission("extensions.read")?;
+    let eggs = shared::models::nest_egg::NestEgg::all(&state.database).await.map_err(|e| ApiResponse::error(format!("{e:#}")))?;
+    let nests: std::collections::HashMap<uuid::Uuid, String> = sqlx::query_as::<_, (uuid::Uuid, String)>("SELECT uuid, name FROM nests")
+        .fetch_all(state.database.read())
+        .await
+        .map_err(|e| ApiResponse::error(format!("{e:#}")))?
+        .into_iter()
+        .collect();
+    let list: Vec<_> = eggs
+        .iter()
+        .map(|egg| {
+            let startup = egg.startup_commands.values().map(|s| s.as_str()).collect::<Vec<_>>().join(" ");
+            let images = egg.docker_images.values().map(|s| s.as_str()).collect::<Vec<_>>().join(" ");
+            json!({
+                "uuid": egg.uuid,
+                "name": egg.name,
+                "nest": nests.get(&egg.nest.uuid),
+                "detected": crate::modules::looks_like_java_edition(&egg.name, &egg.features, &startup, &images),
+            })
+        })
+        .collect();
+    ApiResponse::new_serialized(json!({ "eggs": list })).ok()
+}
+
 fn dir_size(path: &std::path::Path) -> u64 {
     let mut total = 0;
     let mut stack = vec![path.to_path_buf()];
@@ -79,6 +106,7 @@ pub fn router(state: &State) -> OpenApiRouter<State> {
     OpenApiRouter::new()
         .route("/settings", get(get_settings).put(put_settings))
         .route("/cache", axum::routing::delete(clear_cache))
+        .route("/eggs", get(list_eggs))
         .nest("/texture-packs", super::texture_packs::admin_router(state))
         .with_state(state.clone())
 }

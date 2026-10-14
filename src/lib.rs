@@ -19,6 +19,7 @@ mod ctx;
 mod detect;
 pub mod mc;
 mod media;
+mod modules;
 pub mod nbt;
 mod notes;
 mod online;

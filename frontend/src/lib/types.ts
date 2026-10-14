@@ -542,6 +542,36 @@ export interface ExtensionSettings {
   texture_packs: boolean;
   max_texture_pack_mb: number;
   max_user_texture_packs: number;
+  disabled_modules: ModuleName[];
+  egg_mode: 'auto' | 'allow' | 'deny';
+  eggs: string[];
+}
+
+export const MODULES = [
+  'players',
+  'inventory',
+  'moderation',
+  'notes',
+  'bulk',
+  'chat',
+  'map',
+  'worlds',
+  'content',
+  'quick_settings',
+  'configs',
+] as const;
+export type ModuleName = (typeof MODULES)[number];
+
+export interface Features {
+  served: boolean;
+  modules: Record<ModuleName, boolean>;
+}
+
+export interface AdminEgg {
+  uuid: string;
+  name: string;
+  nest: string | null;
+  detected: boolean;
 }
 
 export interface PregenStatus {

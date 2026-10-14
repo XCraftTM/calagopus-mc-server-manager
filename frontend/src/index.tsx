@@ -12,6 +12,7 @@ import { lazy, type ReactElement } from 'react';
 import { Navigate, useParams } from 'react-router';
 import { Extension, type ExtensionContext } from 'shared';
 import Sidebar from '@/elements/navigation/Sidebar.tsx';
+import ModuleGate from './components/ModuleGate.tsx';
 import PackGate from './components/PackGate.tsx';
 import SidebarCategory, { AccountCategory, isOurAccountLink, isOurLink } from './components/SidebarCategory.tsx';
 import { PERMS } from './lib/hooks.ts';
@@ -27,26 +28,38 @@ const LazyContent = lazy(() => import('./pages/ContentPage.tsx'));
 const LazyPacks = lazy(() => import('./pages/TexturePacksPage.tsx'));
 // every server page waits for the viewer's texture pack version (it is part of all asset URLs)
 const PlayersPage = () => (
-  <PackGate>
-    <LazyPlayers />
-  </PackGate>
+  <ModuleGate module='players'>
+    <PackGate>
+      <LazyPlayers />
+    </PackGate>
+  </ModuleGate>
 );
 const MapPage = () => (
-  <PackGate>
-    <LazyMap />
-  </PackGate>
+  <ModuleGate module='map'>
+    <PackGate>
+      <LazyMap />
+    </PackGate>
+  </ModuleGate>
 );
 const WorldsPage = () => (
-  <PackGate>
-    <LazyWorlds />
-  </PackGate>
+  <ModuleGate module='worlds'>
+    <PackGate>
+      <LazyWorlds />
+    </PackGate>
+  </ModuleGate>
 );
 const QuickSettingsPage = () => (
-  <PackGate>
-    <LazySettings />
-  </PackGate>
+  <ModuleGate module='quick_settings'>
+    <PackGate>
+      <LazySettings />
+    </PackGate>
+  </ModuleGate>
 );
-const ContentPage = () => <LazyContent />;
+const ContentPage = () => (
+  <ModuleGate module='content'>
+    <LazyContent />
+  </ModuleGate>
+);
 const TexturePacksPage = () => <LazyPacks />;
 /** Old links (overview) land on the players page. */
 const ToPlayers = () => {

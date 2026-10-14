@@ -1,12 +1,13 @@
 import { faBroom, faFloppyDisk } from '@fortawesome/free-solid-svg-icons';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
-import { Text } from '@mantine/core';
+import { Radio, Text } from '@mantine/core';
 import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { httpErrorToHuman } from '@/api/axios.ts';
 import Button from '@/elements/buttons/Button.tsx';
 import TitleCard from '@/elements/data-display/TitleCard.tsx';
 import Spinner from '@/elements/feedback/Spinner.tsx';
+import MultiSelect from '@/elements/input/MultiSelect.tsx';
 import Switch from '@/elements/input/Switch.tsx';
 import TextInput from '@/elements/input/TextInput.tsx';
 import Group from '@/elements/layout/Group.tsx';
@@ -17,7 +18,14 @@ import { useToast } from '@/providers/ToastProvider.tsx';
 import NumberInput from '../components/NumberField.tsx';
 import PackList from '../components/PackList.tsx';
 import { adminApi, defaultPacks, PACKAGE, packsApi } from '../lib/api.ts';
-import type { ExtensionSettings, TexturePack, TexturePackLimits } from '../lib/types.ts';
+import {
+  type AdminEgg,
+  type ExtensionSettings,
+  MODULES,
+  type ModuleName,
+  type TexturePack,
+  type TexturePackLimits,
+} from '../lib/types.ts';
 import { useExtTranslations } from '../translations.ts';
 
 function DefaultPacks() {
@@ -33,6 +41,113 @@ function DefaultPacks() {
   }, []);
   if (!data) return <Spinner.Centered />;
   return <PackList endpoints={defaultPacks} packs={data.packs} canUpload maxMb={data.limits.max_mb} onChanged={load} />;
+}
+
+/** Every module with its switch; the map module is the older `maps` setting. */
+function ModulesCard({
+  settings,
+  setSettings,
+}: {
+  settings: ExtensionSettings;
+  setSettings: (s: ExtensionSettings) => void;
+}) {
+  const { t } = useExtTranslations();
+  const on = (m: ModuleName) => (m === 'map' ? settings.maps : !settings.disabled_modules.includes(m));
+  const toggle = (m: ModuleName, value: boolean) => {
+    if (m === 'map') return setSettings({ ...settings, maps: value });
+    const rest = settings.disabled_modules.filter((x) => x !== m);
+    setSettings({ ...settings, disabled_modules: value ? rest : [...rest, m] });
+  };
+  return (
+    <TitleCard title={t('config.modules', {})}>
+      <Stack>
+        <Text size='xs' c='dimmed'>
+          {t('config.modulesHelp', {})}
+        </Text>
+        <div className='grid grid-cols-1 md:grid-cols-2 gap-3'>
+          {MODULES.map((m) => (
+            <Switch
+              key={m}
+              label={t(`config.module.${m}` as 'config.module.players', {})}
+              description={t(`config.module.${m}Help` as 'config.module.playersHelp', {})}
+              checked={on(m)}
+              onChange={(e) => toggle(m, e.currentTarget.checked)}
+            />
+          ))}
+        </div>
+      </Stack>
+    </TitleCard>
+  );
+}
+
+/** Which servers get the extension: automatic, an allow list or a block list of eggs. */
+function ServersCard({
+  settings,
+  setSettings,
+}: {
+  settings: ExtensionSettings;
+  setSettings: (s: ExtensionSettings) => void;
+}) {
+  const { t } = useExtTranslations();
+  const { addToast } = useToast();
+  const [eggs, setEggs] = useState<AdminEgg[] | null>(null);
+  useEffect(() => {
+    adminApi
+      .eggs()
+      .then(setEggs)
+      .catch((e) => addToast(httpErrorToHuman(e), 'error'));
+  }, []);
+  const groups = new Map<string, { value: string; label: string }[]>();
+  for (const egg of eggs ?? []) {
+    const nest = egg.nest ?? '—';
+    if (!groups.has(nest)) groups.set(nest, []);
+    groups.get(nest)!.push({
+      value: egg.uuid,
+      label: egg.detected ? `${egg.name} (${t('config.eggDetected', {})})` : egg.name,
+    });
+  }
+  // eggs that were deleted since stay listed by their id until removed
+  const known = new Set((eggs ?? []).map((e) => e.uuid));
+  const unknown = settings.eggs.filter((u) => !known.has(u)).map((u) => ({ value: u, label: u }));
+  const data = [...groups.entries()].map(([group, items]) => ({ group, items }));
+  if (unknown.length) data.push({ group: '?', items: unknown });
+  const modes = [
+    { value: 'auto', label: t('config.eggAuto', {}), help: t('config.eggAutoHelp', {}) },
+    { value: 'allow', label: t('config.eggAllow', {}), help: t('config.eggAllowHelp', {}) },
+    { value: 'deny', label: t('config.eggDeny', {}), help: t('config.eggDenyHelp', {}) },
+  ] as const;
+  return (
+    <TitleCard title={t('config.servers', {})}>
+      <Stack>
+        <Text size='xs' c='dimmed'>
+          {t('config.serversHelp', {})}
+        </Text>
+        <Radio.Group
+          value={settings.egg_mode}
+          onChange={(v) => setSettings({ ...settings, egg_mode: v as ExtensionSettings['egg_mode'] })}
+          label={t('config.eggMode', {})}
+        >
+          <Stack gap='xs' mt='xs'>
+            {modes.map((m) => (
+              <Radio key={m.value} value={m.value} label={m.label} description={m.help} />
+            ))}
+          </Stack>
+        </Radio.Group>
+        {settings.egg_mode !== 'auto' && (
+          <MultiSelect
+            label={t('config.eggs', {})}
+            placeholder={t('config.eggsSearch', {})}
+            searchable
+            clearable
+            data={data}
+            value={settings.eggs}
+            onChange={(v) => setSettings({ ...settings, eggs: v })}
+            disabled={!eggs}
+          />
+        )}
+      </Stack>
+    </TitleCard>
+  );
 }
 
 export default function ConfigurationPage() {
@@ -107,6 +222,8 @@ export default function ConfigurationPage() {
       >
         <Text size='sm'>{t('config.purgeText', {})}</Text>
       </ConfirmationModal>
+      <ModulesCard settings={settings} setSettings={setSettings} />
+      <ServersCard settings={settings} setSettings={setSettings} />
       <TitleCard title={t('config.lookups', {})}>
         <Stack>
           <Switch
@@ -187,11 +304,6 @@ export default function ConfigurationPage() {
       </TitleCard>
       <TitleCard title={t('config.maps', {})}>
         <Stack>
-          <Switch
-            label={t('config.mapsEnabled', {})}
-            checked={settings.maps}
-            onChange={(e) => set('maps', e.currentTarget.checked)}
-          />
           <NumberInput
             label={t('config.maxRegion', {})}
             min={1}

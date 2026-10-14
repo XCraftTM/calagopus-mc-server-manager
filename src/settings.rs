@@ -29,6 +29,39 @@ pub struct ExtensionSettingsData {
     pub max_user_texture_packs: u32,
     /// Show LuckPerms ranks (primary group and prefix) through the helper plugin.
     pub luckperms: bool,
+    /// Modules switched off for every server (see `modules::MODULES`).
+    pub disabled_modules: Vec<compact_str::CompactString>,
+    /// Which servers get the extension: the egg-based guess, only the listed eggs, or the guess
+    /// without the listed eggs.
+    pub egg_mode: EggMode,
+    pub eggs: Vec<uuid::Uuid>,
+}
+
+#[derive(utoipa::ToSchema, Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum EggMode {
+    #[default]
+    Auto,
+    Allow,
+    Deny,
+}
+
+impl EggMode {
+    fn as_str(self) -> &'static str {
+        match self {
+            EggMode::Auto => "auto",
+            EggMode::Allow => "allow",
+            EggMode::Deny => "deny",
+        }
+    }
+
+    fn parse(s: &str) -> Self {
+        match s {
+            "allow" => EggMode::Allow,
+            "deny" => EggMode::Deny,
+            _ => EggMode::Auto,
+        }
+    }
 }
 
 impl Default for ExtensionSettingsData {
@@ -47,6 +80,9 @@ impl Default for ExtensionSettingsData {
             max_texture_pack_mb: 200,
             max_user_texture_packs: 3,
             luckperms: true,
+            disabled_modules: Vec::new(),
+            egg_mode: EggMode::Auto,
+            eggs: Vec::new(),
         }
     }
 }
@@ -68,6 +104,12 @@ impl ExtensionSettingsData {
         }
         if self.max_user_texture_packs > 50 {
             errors.push("max_user_texture_packs: must be between 0 and 50".into());
+        }
+        if let Some(m) = self.disabled_modules.iter().find(|m| !crate::modules::MODULES.contains(&m.as_str()) || m.as_str() == "map") {
+            errors.push(format!("disabled_modules: unknown module {m}"));
+        }
+        if self.eggs.len() > 500 {
+            errors.push("eggs: at most 500 eggs".into());
         }
         if self.cache_directory.len() > 512 || self.cache_directory.contains('\0') {
             errors.push("cache_directory: invalid path".into());
@@ -100,7 +142,10 @@ impl SettingsSerializeExt for ExtensionSettingsData {
             .write_raw_setting("texture_packs", self.texture_packs.to_compact_string())
             .write_raw_setting("max_texture_pack_mb", self.max_texture_pack_mb.to_compact_string())
             .write_raw_setting("max_user_texture_packs", self.max_user_texture_packs.to_compact_string())
-            .write_raw_setting("luckperms", self.luckperms.to_compact_string()))
+            .write_raw_setting("luckperms", self.luckperms.to_compact_string())
+            .write_raw_setting("disabled_modules", self.disabled_modules.join(",").to_compact_string())
+            .write_raw_setting("egg_mode", self.egg_mode.as_str().to_compact_string())
+            .write_raw_setting("eggs", self.eggs.iter().map(|u| u.to_string()).collect::<Vec<_>>().join(",").to_compact_string()))
     }
 }
 
@@ -129,6 +174,20 @@ impl SettingsDeserializeExt for ExtensionSettingsDataDeserializer {
             max_texture_pack_mb: parse!("max_texture_pack_mb", defaults.max_texture_pack_mb),
             max_user_texture_packs: parse!("max_user_texture_packs", defaults.max_user_texture_packs),
             luckperms: parse!("luckperms", defaults.luckperms),
+            disabled_modules: d
+                .take_raw_setting("disabled_modules")
+                .map(|s| {
+                    s.split(',')
+                        .filter(|m| crate::modules::MODULES.contains(m) && *m != "map")
+                        .map(compact_str::CompactString::from)
+                        .collect()
+                })
+                .unwrap_or_default(),
+            egg_mode: d.take_raw_setting("egg_mode").map(|s| EggMode::parse(&s)).unwrap_or_default(),
+            eggs: d
+                .take_raw_setting("eggs")
+                .map(|s| s.split(',').filter_map(|u| uuid::Uuid::parse_str(u.trim()).ok()).collect())
+                .unwrap_or_default(),
         };
         if !data.validate().is_empty() {
             let d = ExtensionSettingsData::default();

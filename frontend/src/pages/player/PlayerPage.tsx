@@ -176,9 +176,11 @@ export default function PlayerDetail({ player }: { player: string }) {
                 <Tabs.Tab value='overview' leftSection={<FontAwesomeIcon icon={faUser} />}>
                   {t('player.tabs.overview', {})}
                 </Tabs.Tab>
-                <Tabs.Tab value='inventory' leftSection={<FontAwesomeIcon icon={faBoxesStacked} />}>
-                  {t('player.tabs.inventory', {})}
-                </Tabs.Tab>
+                {can.mod.inventory && (
+                  <Tabs.Tab value='inventory' leftSection={<FontAwesomeIcon icon={faBoxesStacked} />}>
+                    {t('player.tabs.inventory', {})}
+                  </Tabs.Tab>
+                )}
                 <Tabs.Tab value='stats' leftSection={<FontAwesomeIcon icon={faChartColumn} />}>
                   {t('player.tabs.stats', {})}
                 </Tabs.Tab>
@@ -202,9 +204,11 @@ export default function PlayerDetail({ player }: { player: string }) {
               <Tabs.Panel value='overview' pt='md'>
                 <OverviewTab detail={data} />
               </Tabs.Panel>
-              <Tabs.Panel value='inventory' pt='md'>
-                <InventoryTab detail={data} />
-              </Tabs.Panel>
+              {can.mod.inventory && (
+                <Tabs.Panel value='inventory' pt='md'>
+                  <InventoryTab detail={data} />
+                </Tabs.Panel>
+              )}
               <Tabs.Panel value='stats' pt='md'>
                 <StatsTab uuid={player} />
               </Tabs.Panel>

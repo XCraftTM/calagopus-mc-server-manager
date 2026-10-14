@@ -51,6 +51,21 @@ fn json(v: impl serde::Serialize) -> ApiResponseResult {
     ApiResponse::new_serialized(v).ok()
 }
 
+/// Refuses a module an admin switched off (for checks the route layer can't make by path).
+fn module(ctx: &Ctx, name: &str) -> Result<(), ApiResponse> {
+    if crate::modules::enabled(&ctx.settings, name) {
+        Ok(())
+    } else {
+        Err(ApiResponse::error(format!("the {name} module is switched off")).with_status(axum::http::StatusCode::FORBIDDEN))
+    }
+}
+
+/// Whether the extension serves this server and which modules are on (for every user of the server).
+async fn features(state: GetState, server: GetServer) -> ApiResponseResult {
+    let settings = crate::settings::get(&state).await;
+    json(crate::modules::features(&settings, &server.0))
+}
+
 #[derive(Deserialize)]
 struct RefreshQuery {
     #[serde(default)]
@@ -151,6 +166,7 @@ async fn whitelist_name(
 ) -> ApiResponseResult {
     permissions.has_server_permission(P_MODERATE)?;
     let ctx = ctx(&state, server).await?;
+    module(&ctx, "moderation")?;
     let (uuid, result) = players::whitelist_by_name(&ctx, data.name.trim()).await.map_err(|e| bad(format!("{e:#}")))?;
     logger
         .log("server:mcmanager.player-action", json!({ "player": uuid, "name": data.name.trim(), "channel": result.channel, "action": { "action": "whitelist_add" } }))
@@ -239,6 +255,9 @@ async fn action(
     permissions.has_server_permission(if action.is_moderation() { P_MODERATE } else { P_EDIT })?;
     let uuid = parse_player(&player)?;
     let ctx = ctx(&state, server).await?;
+    if action.is_moderation() {
+        module(&ctx, "moderation")?;
+    }
     let result = players::action(&ctx, uuid, q.name.as_deref(), &action).await.map_err(bad)?;
     logger
         .log("server:mcmanager.player-action", json!({ "player": uuid, "name": q.name, "channel": result.channel, "action": action }))
@@ -1185,5 +1204,7 @@ pub fn router(state: &State) -> OpenApiRouter<State> {
         .route("/content/install", post(content_install))
         .route("/content/toggle", post(content_toggle))
         .route("/content/remove", post(content_remove))
+        .route("/features", get(features))
+        .route_layer(axum::middleware::from_fn_with_state(state.clone(), crate::modules::guard))
         .with_state(state.clone())
 }

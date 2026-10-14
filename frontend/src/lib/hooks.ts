@@ -7,7 +7,7 @@ import { useServerStore } from '@/stores/server.ts';
 import { useExtTranslations } from '../translations.ts';
 import { api, qk } from './api.ts';
 import { panelLocale } from './locale.ts';
-import type { InventoryOp, PlayerAction, PlayerPatch } from './types.ts';
+import { type InventoryOp, MODULES, type ModuleName, type PlayerAction, type PlayerPatch } from './types.ts';
 
 export const PERMS = {
   read: 'mc-manager.players-read',
@@ -57,18 +57,40 @@ export function usePlayer(uuid: string) {
   });
 }
 
+/** Whether the extension serves this server and which modules the admin left on. */
+export function useFeatures(serverUuid?: string) {
+  const current = useServerStore((s) => s.server?.uuid);
+  const server = serverUuid ?? current;
+  return useQuery({
+    queryKey: qk(server, 'features'),
+    queryFn: () => api.features(server),
+    staleTime: 60_000,
+    enabled: !!server,
+  });
+}
+
+/** A module is on until the server says otherwise (old panels without `/features` keep everything). */
+export function useModules(): Record<ModuleName, boolean> {
+  const { data } = useFeatures();
+  return Object.fromEntries(MODULES.map((m) => [m, data?.modules[m] ?? true])) as Record<ModuleName, boolean>;
+}
+
+/** Permissions combined with the modules an admin switched on. */
 export function useCan() {
+  const mod = useModules();
   return {
-    read: useServerCan(PERMS.read),
-    edit: useServerCan(PERMS.edit),
-    inventory: useServerCan(PERMS.inventory),
-    moderate: useServerCan(PERMS.moderate),
-    notes: useServerCan(PERMS.notes),
-    map: useServerCan(PERMS.map),
+    read: useServerCan(PERMS.read) && mod.players,
+    edit: useServerCan(PERMS.edit) && mod.players,
+    inventory: useServerCan(PERMS.inventory) && mod.inventory,
+    moderate: useServerCan(PERMS.moderate) && mod.moderation,
+    bulk: mod.bulk,
+    notes: useServerCan(PERMS.notes) && mod.notes,
+    map: useServerCan(PERMS.map) && mod.map,
     plugin: useServerCan(PERMS.plugin),
-    chat: useServerCan(PERMS.chat),
+    chat: useServerCan(PERMS.chat) && mod.chat,
     settings: useServerCan(PERMS.settings),
-    content: useServerCan(PERMS.content),
+    content: useServerCan(PERMS.content) && mod.content,
+    mod,
   };
 }
 
