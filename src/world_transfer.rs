@@ -303,6 +303,18 @@ async fn world_container(fs: &dyn ServerFs) -> String {
 
 /// Imports `req.file` in a background job; `job` reports progress and the result.
 pub async fn start_import(ctx: &Ctx, req: ImportRequest) -> anyhow::Result<()> {
+    start(ctx, req, None).await
+}
+
+/// Downloads an archive (a world from CurseForge) into the imports folder, then imports it.
+pub async fn start_import_url(ctx: &Ctx, url: &str, req: ImportRequest) -> anyhow::Result<()> {
+    if !url.starts_with("https://") {
+        anyhow::bail!("downloads must use https");
+    }
+    start(ctx, req, Some(url.to_string())).await
+}
+
+async fn start(ctx: &Ctx, req: ImportRequest, download: Option<String>) -> anyhow::Result<()> {
     if !valid_archive_name(&req.file) {
         anyhow::bail!("unsupported archive name");
     }
@@ -317,7 +329,7 @@ pub async fn start_import(ctx: &Ctx, req: ImportRequest) -> anyhow::Result<()> {
     if info.is_proxy {
         anyhow::bail!("a proxy has no worlds");
     }
-    if !exists(&ctx.fs, &fs::join(&[IMPORTS, &req.file])).await {
+    if download.is_none() && !exists(&ctx.fs, &fs::join(&[IMPORTS, &req.file])).await {
         anyhow::bail!("the uploaded archive is missing");
     }
     // what can be checked before unpacking (the archive is gone once a job ran)
@@ -346,7 +358,28 @@ pub async fn start_import(ctx: &Ctx, req: ImportRequest) -> anyhow::Result<()> {
             Err(e) => return tracing::warn!("world import: {e:#}"),
         };
         let work = fs::join(&[IMPORTS, &format!("job-{}", uuid::Uuid::new_v4().simple())]);
-        let result = import(&ctx, &req, name.as_deref(), &work).await;
+        let result = async {
+            if let Some(url) = &download {
+                set_step(ctx.uuid(), "downloading");
+                ctx.fs.create_dir(IMPORTS).await.ok();
+                remove(&ctx.fs, &fs::join(&[IMPORTS, &req.file])).await;
+                ctx.client
+                    .post_servers_server_files_pull(
+                        ctx.uuid(),
+                        &wings_api::servers_server_files_pull::post::RequestBody {
+                            root: IMPORTS.into(),
+                            url: url.as_str().into(),
+                            file_name: Some(req.file.as_str().into()),
+                            use_header: false,
+                            foreground: true,
+                        },
+                    )
+                    .await
+                    .map_err(|e| anyhow::anyhow!("downloading the world: {e:?}"))?;
+            }
+            import(&ctx, &req, name.as_deref(), &work).await
+        }
+        .await;
         remove(&ctx.fs, &work).await;
         ctx.info(true).await.ok();
         finish_job(ctx.uuid(), result);

@@ -1330,6 +1330,24 @@ async fn content_remove(
     json(json!({}))
 }
 
+async fn content_install_world(
+    state: GetState,
+    permissions: GetPermissionManager,
+    server: GetServer,
+    logger: GetServerActivityLogger,
+    shared::Payload(data): shared::Payload<content::WorldInstall>,
+) -> ApiResponseResult {
+    permissions.has_server_permission(P_CONTENT)?;
+    permissions.has_server_permission(P_SETTINGS)?;
+    let ctx = ctx(&state, server).await?;
+    module(&ctx, "worlds")?;
+    let title = content::install_world(&ctx, &data).await.map_err(|e| bad(format!("{e:#}")))?;
+    logger
+        .log("server:mcmanager.world-install", json!({ "store": data.store, "project": data.project_id, "title": title, "mode": data.mode, "name": data.name }))
+        .await;
+    json(json!({ "title": title }))
+}
+
 async fn resource_pack(state: GetState, permissions: GetPermissionManager, server: GetServer) -> ApiResponseResult {
     permissions.has_server_permission(P_CONTENT)?;
     let ctx = ctx(&state, server).await?;
@@ -1450,6 +1468,7 @@ pub fn router(state: &State) -> OpenApiRouter<State> {
         .route("/content/install", post(content_install))
         .route("/content/toggle", post(content_toggle))
         .route("/content/remove", post(content_remove))
+        .route("/content/install-world", post(content_install_world))
         .route("/content/resource-pack", get(resource_pack).put(set_resource_pack))
         .route("/content/resource-pack/icon", get(resource_pack_icon))
         .route("/content/resource-pack/upload", get(resource_pack_upload_target))

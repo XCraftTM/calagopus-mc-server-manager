@@ -28,7 +28,7 @@ import Tooltip from '@/elements/overlays/Tooltip.tsx';
 import { useToast } from '@/providers/ToastProvider.tsx';
 import { api, qk } from '../lib/api.ts';
 import { useLangFns } from '../lib/gameData.ts';
-import { useServerUuid } from '../lib/hooks.ts';
+import { useCan, useServerUuid } from '../lib/hooks.ts';
 import type { WorldEntry, WorldGeneration } from '../lib/types.ts';
 import { useExtTranslations } from '../translations.ts';
 
@@ -426,6 +426,9 @@ export function WorldJobBanner() {
     refetchInterval: (q) => (q.state.data && !q.state.data.finished ? 1500 : false),
   });
   const [shownDone, setShownDone] = useState<number | null>(null);
+  const [hosting, setHosting] = useState(false);
+  const can = useCan();
+  const { addToast } = useToast();
   useEffect(() => {
     if (job?.finished && job.finished !== shownDone) {
       setShownDone(job.finished);
@@ -454,7 +457,31 @@ export function WorldJobBanner() {
         {d?.level_name && (
           <Text size='sm'>{t('worlds.transfer.found', { name: d.level_name, version: d.version ?? '?' })}</Text>
         )}
-        {d?.resource_pack && <Text size='sm'>{t('worlds.transfer.resourcePack', { file: d.resource_pack })}</Text>}
+        {d?.resource_pack && (
+          <Group gap='xs'>
+            <Text size='sm'>{t('worlds.transfer.resourcePack', { file: d.resource_pack })}</Text>
+            {job.step === 'done' && can.content && (
+              <Button
+                size='compact-sm'
+                variant='light'
+                loading={hosting}
+                onClick={async () => {
+                  setHosting(true);
+                  try {
+                    await api.hostResourcePack(server, d.resource_pack!);
+                    addToast(t('worlds.transfer.packUsed', {}), 'success');
+                  } catch (e) {
+                    addToast(httpErrorToHuman(e), 'error');
+                  } finally {
+                    setHosting(false);
+                  }
+                }}
+              >
+                {t('worlds.transfer.usePack', {})}
+              </Button>
+            )}
+          </Group>
+        )}
         {d?.datapacks && job.step === 'done' && <Text size='sm'>{t('worlds.transfer.datapacks', {})}</Text>}
       </Stack>
     </Alert>

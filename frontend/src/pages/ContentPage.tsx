@@ -27,7 +27,7 @@ import ResourcePack from '../components/content/ResourcePack.tsx';
 import SettingsModal from '../components/content/SettingsModal.tsx';
 import { contentApi, qk } from '../lib/api.ts';
 import { useOverview, useServerUuid } from '../lib/hooks.ts';
-import type { ContentKind } from '../lib/types.ts';
+import { CATALOG_KINDS, type ContentKind } from '../lib/types.ts';
 import { useExtTranslations } from '../translations.ts';
 
 /** Plugins, mods and datapacks: browse the stores, install, update, switch off and remove. */
@@ -57,8 +57,10 @@ export default function ContentPage() {
   const { data: installed } = useQuery({
     queryKey: qk(server, 'content', 'installed', kt?.kind),
     queryFn: () => contentApi.installed(server, kt!.kind, true),
-    enabled: !!kt,
+    enabled: !!kt && !CATALOG_KINDS.includes(kt.kind),
   });
+  // worlds and modpacks: browsing only (they are installed as a whole)
+  const catalog = !!kt && CATALOG_KINDS.includes(kt.kind);
   const updates = installed?.filter((i) => i.update).length ?? 0;
 
   const set = (k: string, v: string | null) =>
@@ -119,7 +121,7 @@ export default function ContentPage() {
                   </Text>
                 )}
               </Group>
-              {kt && (
+              {kt && !catalog && (
                 <Group gap={6}>
                   <Text size='sm' c='dimmed'>
                     {t('content.folder', {})}
@@ -127,7 +129,7 @@ export default function ContentPage() {
                   <Code>{`${kt.folder}/`}</Code>
                 </Group>
               )}
-              {kt && kt.kind !== 'datapack' && (
+              {kt && kt.kind !== 'datapack' && !catalog && (
                 <Group gap={4}>
                   {kt.loaders.map((l) => (
                     <Badge key={l} size='sm' variant='outline' color='gray'>
@@ -187,6 +189,8 @@ export default function ContentPage() {
                 )}
                 {packTab ? (
                   <ResourcePack />
+                ) : catalog ? (
+                  <Browse target={target} onSettings={() => setSettingsOpen(true)} />
                 ) : (
                   <Tabs
                     value={tab}

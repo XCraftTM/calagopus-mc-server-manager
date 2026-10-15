@@ -46,7 +46,7 @@ fn platform_name(p: &PluginPlatform) -> Option<&'static str> {
 }
 
 /// `1.20.4` → [1, 20, 4] (snapshots and suffixes count as the release before them)
-fn version_key(version: &str) -> [u32; 3] {
+pub(crate) fn version_key(version: &str) -> [u32; 3] {
     let mut out = [0; 3];
     for (i, part) in version.split(['.', '-', ' ', '+']).take(3).enumerate() {
         match part.parse() {

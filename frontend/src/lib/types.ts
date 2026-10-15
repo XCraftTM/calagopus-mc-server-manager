@@ -684,7 +684,9 @@ export type WorldAction =
 // ---------------------------------------------------------------------------------------------
 // content
 
-export type ContentKind = 'plugin' | 'mod' | 'datapack';
+export type ContentKind = 'plugin' | 'mod' | 'datapack' | 'world' | 'modpack';
+/** Installed as a whole (not files in a folder): no installed list. */
+export const CATALOG_KINDS: ContentKind[] = ['world', 'modpack'];
 export type ContentStore = 'modrinth' | 'hangar' | 'curseforge' | 'spigot';
 
 export interface KindTarget {

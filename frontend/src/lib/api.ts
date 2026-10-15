@@ -244,6 +244,18 @@ export const api = {
 type ContentTargetResponse = { target: ContentTarget; software: string[] };
 
 export const contentApi = {
+  installWorld: async (
+    server: string,
+    request: {
+      store: ContentStore;
+      project_id: string;
+      version_id?: string | null;
+      mode: 'new' | 'replace';
+      name?: string;
+      keep_backup: boolean;
+      dimensions: boolean;
+    },
+  ) => (await axiosInstance.post<{ title: string }>(`${base(server)}/content/install-world`, request)).data,
   target: async (server: string, refresh = false) =>
     (
       await axiosInstance.get<ContentTargetResponse>(`${base(server)}/content`, {

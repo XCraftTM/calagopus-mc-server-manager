@@ -15,7 +15,7 @@ import { Modal } from '@/elements/modals/Modal.tsx';
 import { useToast } from '@/providers/ToastProvider.tsx';
 import { contentApi } from '../../lib/api.ts';
 import { useServerUuid } from '../../lib/hooks.ts';
-import type { ContentTarget } from '../../lib/types.ts';
+import { CATALOG_KINDS, type ContentTarget } from '../../lib/types.ts';
 import { useExtTranslations } from '../../translations.ts';
 
 const AUTO = '__auto__';
@@ -126,19 +126,21 @@ export default function SettingsModal({
                 </Text>
               </Stack>
               <div className='grid grid-cols-1 sm:grid-cols-3 gap-3'>
-                {target.kinds.map((k) => (
-                  <TextInput
-                    key={k.kind}
-                    label={t(`content.kinds.${k.kind}`, {})}
-                    placeholder={k.default_folder}
-                    value={folders[k.kind] ?? ''}
-                    maxLength={200}
-                    onChange={(e) => {
-                      const v = e.currentTarget.value;
-                      setFolders((f) => ({ ...f, [k.kind]: v }));
-                    }}
-                  />
-                ))}
+                {target.kinds
+                  .filter((k) => !CATALOG_KINDS.includes(k.kind))
+                  .map((k) => (
+                    <TextInput
+                      key={k.kind}
+                      label={t(`content.kinds.${k.kind}`, {})}
+                      placeholder={k.default_folder}
+                      value={folders[k.kind] ?? ''}
+                      maxLength={200}
+                      onChange={(e) => {
+                        const v = e.currentTarget.value;
+                        setFolders((f) => ({ ...f, [k.kind]: v }));
+                      }}
+                    />
+                  ))}
               </div>
             </>
           )}
