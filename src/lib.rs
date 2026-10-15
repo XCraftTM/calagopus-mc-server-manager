@@ -33,6 +33,7 @@ mod routes;
 mod server_lists;
 mod server_pack;
 mod settings;
+mod stream;
 mod templates;
 mod texture_packs;
 mod versions;

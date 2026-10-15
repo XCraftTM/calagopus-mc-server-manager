@@ -46,6 +46,7 @@ import { PlayerHead } from '../components/Skin.tsx';
 import { api, qk } from '../lib/api.ts';
 import { useLangFns } from '../lib/gameData.ts';
 import { relativeTime, useCan, useOverview, usePlayers, useServerUuid } from '../lib/hooks.ts';
+import { useLiveStream } from '../lib/stream.ts';
 import type { PlayerSummary } from '../lib/types.ts';
 import { useExtTranslations } from '../translations.ts';
 import { type ActionDef, type ActionTarget, usePlayerActions } from './player/PlayerActions.tsx';
@@ -666,6 +667,8 @@ export default function PlayersPage() {
   const can = useCan();
   const { player } = useParams<{ player?: string }>();
   const { data } = usePlayers();
+  // the list and the open player arrive over one live stream instead of polling
+  useLiveStream(useServerUuid(), player ? ['players', `player:${player}`] : ['players']);
   const [search, setSearch] = useState('');
   const prefs = useListPrefs();
   const [params] = useSearchParams();

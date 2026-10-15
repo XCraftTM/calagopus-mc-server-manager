@@ -7,6 +7,7 @@ import { useServerStore } from '@/stores/server.ts';
 import { useExtTranslations } from '../translations.ts';
 import { api, qk } from './api.ts';
 import { panelLocale } from './locale.ts';
+import { isLive } from './stream.ts';
 import { type InventoryOp, MODULES, type ModuleName, type PlayerAction, type PlayerPatch } from './types.ts';
 
 export const PERMS = {
@@ -42,7 +43,8 @@ export function usePlayers() {
   return useQuery({
     queryKey: qk(server, 'players'),
     queryFn: () => api.players(server),
-    refetchInterval: (q) => (q.state.data?.plugin ? 2000 : 10000),
+    // the live stream delivers while it runs (see lib/stream.ts)
+    refetchInterval: (q) => (isLive(server, 'players') ? false : q.state.data?.plugin ? 2000 : 10000),
     refetchIntervalInBackground: false,
   });
 }
@@ -53,7 +55,7 @@ export function usePlayer(uuid: string) {
     queryKey: qk(server, 'player', uuid),
     queryFn: () => api.player(server, uuid),
     // live data (helper plugin) every second; saved files only change on autosave
-    refetchInterval: (q) => (q.state.data?.source === 'live' ? 1000 : 5000),
+    refetchInterval: (q) => (isLive(server, `player:${uuid}`) ? false : q.state.data?.source === 'live' ? 1000 : 5000),
     refetchIntervalInBackground: false,
   });
 }

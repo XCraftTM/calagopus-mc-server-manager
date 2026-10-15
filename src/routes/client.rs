@@ -153,6 +153,45 @@ async fn get_player(state: GetState, permissions: GetPermissionManager, server: 
 }
 
 #[derive(Deserialize)]
+struct StreamQuery {
+    topics: String,
+}
+
+/// Live updates of the player list and open players as Server-Sent Events (see `stream`).
+async fn live_stream(state: GetState, permissions: GetPermissionManager, server: GetServer, Query(q): Query<StreamQuery>) -> ApiResponseResult {
+    use crate::stream::Topic;
+    permissions.has_server_permission(P_READ)?;
+    let ctx = ctx(&state, server).await?;
+    module(&ctx, "players")?;
+    let mut topics: Vec<Topic> = Vec::new();
+    for t in q.topics.split(',').filter_map(Topic::parse) {
+        if !topics.contains(&t) {
+            topics.push(t);
+        }
+    }
+    if topics.is_empty() || topics.len() > 4 {
+        return Err(bad("between 1 and 4 topics: players, player:<uuid>"));
+    }
+    // like GET /players/{uuid}: the IP only for those who may moderate
+    let moderate = permissions.has_server_permission(P_MODERATE).is_ok();
+    let body = crate::stream::open(&state, &ctx.server, topics, move |topic, v| {
+        let mut v = v.clone();
+        if !moderate
+            && matches!(topic, Topic::Player(_))
+            && let Some(live) = v.get_mut("live").and_then(|l| l.as_object_mut())
+        {
+            live.remove("ip");
+        }
+        v
+    });
+    ApiResponse::new(body)
+        .with_header("Content-Type", "text/event-stream")
+        .with_header("Cache-Control", "no-cache, no-transform")
+        .with_header("X-Accel-Buffering", "no")
+        .ok()
+}
+
+#[derive(Deserialize)]
 struct WhitelistPayload {
     name: String,
 }
@@ -1771,6 +1810,7 @@ pub fn router(state: &State) -> OpenApiRouter<State> {
         .route("/plugin/install", post(install_plugin))
         .route("/plugin/status", get(plugin_status))
         .route("/players", get(list_players))
+        .route("/stream", get(live_stream))
         .route("/players/whitelist", post(whitelist_name))
         .route("/players/bulk", post(bulk_action))
         .route("/players/bulk/whitelist", post(bulk_whitelist))
