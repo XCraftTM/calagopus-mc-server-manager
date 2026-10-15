@@ -18,6 +18,7 @@ import { useUserSetting } from '@/lib/userSettings.ts';
 import { api, qk } from '../lib/api.ts';
 import { useLangFns } from '../lib/gameData.ts';
 import { useCan, useOverview, usePlayer, usePlayerMutations, usePlayers, useServerUuid } from '../lib/hooks.ts';
+import { useLiveStream } from '../lib/stream.ts';
 import type { PlayerSummary } from '../lib/types.ts';
 import { useExtTranslations } from '../translations.ts';
 import { PlayerHead } from './Skin.tsx';
@@ -190,6 +191,8 @@ export default function MapView() {
   const [showOffline, setShowOffline] = useUserSetting('dev.xcrafttm.mcmanager::map_show_offline', BOOL, false);
   const [focus, setFocus] = useState<[number, number] | undefined>(undefined);
   const [selected, setSelected] = useState<string | null>(null);
+  // positions (the player list) and the selected player over the live stream
+  useLiveStream(server, selected ? ['players', `player:${selected}`] : ['players']);
   const [teleporting, setTeleporting] = useState(false);
   const [target, setTarget] = useState<TeleportTarget>({ dimension: 'minecraft:overworld', x: 0, y: '', z: 0 });
   const pregen = usePregeneration(!!index?.enabled);

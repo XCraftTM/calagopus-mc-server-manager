@@ -49,6 +49,7 @@ import { DownloadWorldButton, formatBytes, ImportWorldButton } from '../componen
 import { api, qk } from '../lib/api.ts';
 import { useGameLang, useLangFns } from '../lib/gameData.ts';
 import { relativeTime, useCan, useOverview, useServerUuid } from '../lib/hooks.ts';
+import { useLiveStream } from '../lib/stream.ts';
 import type { WorldEntry, WorldGroup, WorldGroupStats, WorldRule } from '../lib/types.ts';
 import { useExtTranslations } from '../translations.ts';
 
@@ -590,6 +591,8 @@ function OtherWorldDatapacks({ group }: { group: WorldGroup }) {
 export default function WorldsPage() {
   const { t } = useExtTranslations();
   const server = useServerUuid();
+  // time and weather of the main world over the live stream
+  useLiveStream(server, useCan().settings ? ['world'] : []);
   const names = useLangFns();
   const { data: overview } = useOverview();
   const wide = usePageBreakpoint('lg');

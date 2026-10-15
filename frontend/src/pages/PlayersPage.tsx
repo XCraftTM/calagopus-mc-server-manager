@@ -667,8 +667,12 @@ export default function PlayersPage() {
   const can = useCan();
   const { player } = useParams<{ player?: string }>();
   const { data } = usePlayers();
-  // the list and the open player arrive over one live stream instead of polling
-  useLiveStream(useServerUuid(), player ? ['players', `player:${player}`] : ['players']);
+  // the list, the open player and the world (clocks, compasses) arrive over one live stream
+  useLiveStream(useServerUuid(), [
+    'players',
+    ...(player ? [`player:${player}`] : []),
+    ...(can.settings ? ['world'] : []),
+  ]);
   const [search, setSearch] = useState('');
   const prefs = useListPrefs();
   const [params] = useSearchParams();

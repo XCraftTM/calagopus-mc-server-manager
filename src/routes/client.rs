@@ -157,20 +157,27 @@ struct StreamQuery {
     topics: String,
 }
 
-/// Live updates of the player list and open players as Server-Sent Events (see `stream`).
+/// Live updates (player list, open players, the main world) as Server-Sent Events (see `stream`).
 async fn live_stream(state: GetState, permissions: GetPermissionManager, server: GetServer, Query(q): Query<StreamQuery>) -> ApiResponseResult {
     use crate::stream::Topic;
-    permissions.has_server_permission(P_READ)?;
     let ctx = ctx(&state, server).await?;
-    module(&ctx, "players")?;
+    // every topic as its GET route allows it; topics this user may not see are left out
+    let allowed = |t: &Topic| match t {
+        Topic::Players | Topic::Player(_) => permissions.has_server_permission(P_READ).is_ok() && crate::modules::enabled(&ctx.settings, "players"),
+        Topic::World => permissions.has_server_permission(P_SETTINGS).is_ok() && crate::modules::enabled(&ctx.settings, "quick_settings"),
+    };
     let mut topics: Vec<Topic> = Vec::new();
     for t in q.topics.split(',').filter_map(Topic::parse) {
-        if !topics.contains(&t) {
+        if !topics.contains(&t) && allowed(&t) {
             topics.push(t);
         }
     }
-    if topics.is_empty() || topics.len() > 4 {
-        return Err(bad("between 1 and 4 topics: players, player:<uuid>"));
+    if topics.is_empty() {
+        permissions.has_server_permission(P_READ)?;
+        return Err(bad("no topic to follow: players, player:<uuid>, world"));
+    }
+    if topics.len() > 6 {
+        return Err(bad("at most 6 topics"));
     }
     // like GET /players/{uuid}: the IP only for those who may moderate
     let moderate = permissions.has_server_permission(P_MODERATE).is_ok();

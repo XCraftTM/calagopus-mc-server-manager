@@ -24,6 +24,7 @@ import Stack from '@/elements/layout/Stack.tsx';
 import { useToast } from '@/providers/ToastProvider.tsx';
 import { api, qk } from '../lib/api.ts';
 import { useServerUuid } from '../lib/hooks.ts';
+import { isLive } from '../lib/stream.ts';
 import type { WorldAction, WorldBorder } from '../lib/types.ts';
 import { useExtTranslations } from '../translations.ts';
 import NumberInput from './NumberField.tsx';
@@ -59,7 +60,8 @@ export default function WorldControls() {
   const { data, isLoading, error } = useQuery({
     queryKey: key,
     queryFn: () => api.world(server),
-    refetchInterval: 10_000,
+    // the live stream delivers while it runs (see lib/stream.ts)
+    refetchInterval: () => (isLive(server, 'world') ? false : 10_000),
   });
   const [busy, setBusy] = useState<string | null>(null);
   const [spawn, setSpawn] = useState<{ x: Num; y: Num; z: Num }>({ x: '', y: '', z: '' });

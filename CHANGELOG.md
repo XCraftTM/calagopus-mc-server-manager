@@ -39,9 +39,10 @@ All notable changes to this project are documented here. The format follows
   item pose, the model the game shows in a hand (the 3D trident, the spyglass), shields and tridents in their own
   entity frame.
 
-- Live stream: the player list and the open player arrive over one Server-Sent Events stream instead of the
-  browser asking every 1–2 seconds; one poller per server feeds every viewer and sends only changes. Polling takes
-  over while the stream is down.
+- Live stream: the player list, open players and the main world's time and weather arrive over one Server-Sent
+  Events stream (players, map, worlds and Quick Settings pages) instead of the browser asking every 1–10 seconds;
+  one poller per server feeds every viewer and sends only changes (the server's uptime, tick time and memory at
+  most every 10 seconds). Polling takes over while the stream is down.
 
 ### Changed
 

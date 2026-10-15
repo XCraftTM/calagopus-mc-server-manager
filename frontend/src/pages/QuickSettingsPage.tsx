@@ -53,6 +53,7 @@ import { api, getAssetVersion, qk } from '../lib/api.ts';
 import { parseFormatted } from '../lib/format.ts';
 import { useLangFns } from '../lib/gameData.ts';
 import { formatDuration, useCan, useOverview, usePlayers, useServerUuid } from '../lib/hooks.ts';
+import { useLiveStream } from '../lib/stream.ts';
 import type { BackendServer, SettingKind, TextComponent } from '../lib/types.ts';
 import { useExtTranslations } from '../translations.ts';
 
@@ -545,6 +546,8 @@ export default function QuickSettingsPage() {
   const { t } = useExtTranslations();
   const can = useCan();
   const server = useServerUuid();
+  // online players and the server's numbers (TPS, memory) over the live stream
+  useLiveStream(server, can.read ? ['players'] : []);
   const client = useQueryClient();
   const names = useLangFns();
   const { data, isLoading } = useOverview();

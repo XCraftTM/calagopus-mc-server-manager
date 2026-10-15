@@ -24,12 +24,15 @@ pub enum Topic {
     Players,
     /// One player (`GET /players/{uuid}`).
     Player(uuid::Uuid),
+    /// Time, weather, spawn and border of the main world (`GET /quick-settings/world`).
+    World,
 }
 
 impl Topic {
     pub fn parse(s: &str) -> Option<Self> {
         match s.split_once(':') {
             None if s == "players" => Some(Topic::Players),
+            None if s == "world" => Some(Topic::World),
             Some(("player", id)) => uuid::Uuid::parse_str(id).ok().map(Topic::Player),
             _ => None,
         }
@@ -40,6 +43,7 @@ impl Topic {
         match self {
             Topic::Players => "players".into(),
             Topic::Player(u) => format!("player:{u}"),
+            Topic::World => "world".into(),
         }
     }
 }
@@ -47,6 +51,16 @@ impl Topic {
 struct Feed {
     tx: broadcast::Sender<Arc<Value>>,
     last: Mutex<Option<Arc<Value>>>,
+}
+
+/// Whether a new answer is worth sending: something that matters changed, or the volatile parts
+/// are older than `VOLATILE_EVERY`.
+fn worth_sending(last: Option<&Value>, sent_at: Instant, v: &Value) -> bool {
+    match last {
+        None => true,
+        Some(last) if last == v => false,
+        Some(last) => significant(last) != significant(v) || sent_at.elapsed() >= VOLATILE_EVERY,
+    }
 }
 
 /// The running pollers by server and topic.
@@ -68,8 +82,24 @@ async fn poll(ctx: &Ctx, topic: &Topic) -> anyhow::Result<(Value, Duration)> {
             let live = v.get("source").and_then(Value::as_str) == Some("live");
             (v, Duration::from_secs(if live { 1 } else { 5 }))
         }
+        Topic::World => (serde_json::to_value(crate::world_settings::read(ctx).await?)?, Duration::from_secs(10)),
     })
 }
+
+/// An answer without what changes on every poll anyway (the server's uptime, tick time and memory):
+/// a change elsewhere is sent at once, these at most every 10 seconds.
+fn significant(v: &Value) -> Value {
+    let mut v = v.clone();
+    if let Some(server) = v.get_mut("server").and_then(Value::as_object_mut) {
+        for k in ["uptime_ms", "mspt", "memory_used"] {
+            server.remove(k);
+        }
+    }
+    v
+}
+
+/// How long the volatile parts may lag behind.
+const VOLATILE_EVERY: Duration = Duration::from_secs(10);
 
 /// Follows a topic: the receiver, and the last answer to send first.
 pub fn subscribe(state: &State, server: &Server, topic: Topic) -> (broadcast::Receiver<Arc<Value>>, Option<Arc<Value>>) {
@@ -86,6 +116,7 @@ pub fn subscribe(state: &State, server: &Server, topic: Topic) -> (broadcast::Re
     let server = server.clone();
     tokio::spawn(async move {
         let mut ctx: Option<(Ctx, Instant)> = None;
+        let mut sent_at = Instant::now();
         loop {
             if feed.tx.receiver_count() == 0 {
                 let mut feeds = FEEDS.lock();
@@ -102,8 +133,9 @@ pub fn subscribe(state: &State, server: &Server, topic: Topic) -> (broadcast::Re
             let wait = match &ctx {
                 Some((c, _)) => match poll(c, &key.1).await {
                     Ok((v, wait)) => {
-                        let changed = feed.last.lock().as_deref() != Some(&v);
+                        let changed = worth_sending(feed.last.lock().as_deref(), sent_at, &v);
                         if changed {
+                            sent_at = Instant::now();
                             let v = Arc::new(v);
                             *feed.last.lock() = Some(v.clone());
                             let _ = feed.tx.send(v);
@@ -200,5 +232,19 @@ mod tests {
         assert_eq!(Topic::parse("map"), None);
         assert_eq!(Topic::Player(u).name(), format!("player:{u}"));
         assert_eq!(event("players", &serde_json::json!({ "a": 1 })), "event: players\ndata: {\"a\":1}\n\n");
+        assert_eq!(Topic::parse("world"), Some(Topic::World));
+    }
+
+    #[test]
+    fn volatile_stats_wait() {
+        let a = serde_json::json!({ "players": [], "server": { "tps": 20.0, "uptime_ms": 1000, "mspt": 0.7 } });
+        let b = serde_json::json!({ "players": [], "server": { "tps": 20.0, "uptime_ms": 3000, "mspt": 0.8 } });
+        let c = serde_json::json!({ "players": [1], "server": { "tps": 20.0, "uptime_ms": 3000, "mspt": 0.8 } });
+        let now = Instant::now();
+        assert!(!worth_sending(Some(&a), now, &b));
+        assert!(worth_sending(Some(&a), now, &c));
+        assert!(worth_sending(Some(&a), now - VOLATILE_EVERY, &b));
+        assert!(!worth_sending(Some(&a), now - VOLATILE_EVERY, &a));
+        assert!(worth_sending(None, now, &a));
     }
 }
