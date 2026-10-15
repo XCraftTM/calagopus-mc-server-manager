@@ -14,6 +14,7 @@ use std::sync::Arc;
 mod bridge;
 mod bungee_settings;
 mod chat;
+mod configs;
 pub mod content;
 mod ctx;
 mod detect;
@@ -83,6 +84,7 @@ impl Extension for ExtensionStruct {
                     ("chat", "Allows reading the in-game chat and sending messages under one's own name."),
                     ("settings", "Allows changing common server settings (server.properties, game rules, world spawn and border, server icon)."),
                     ("content", "Allows browsing, installing, updating, disabling and removing plugins, mods and datapacks, and setting the server's content settings (CurseForge API key, version override)."),
+                    ("configs", "Allows using the config editor (server, plugin and mod configs, NBT files). Reading also needs the panel's permission to read file contents, saving the one to update files."),
                 ]),
             },
         )

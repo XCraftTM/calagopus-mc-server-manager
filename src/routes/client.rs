@@ -34,6 +34,7 @@ pub const P_PLUGIN: &str = "mc-manager.plugin";
 pub const P_CHAT: &str = "mc-manager.chat";
 pub const P_SETTINGS: &str = "mc-manager.settings";
 pub const P_CONTENT: &str = "mc-manager.content";
+pub const P_CONFIGS: &str = "mc-manager.configs";
 
 fn bad(e: impl std::fmt::Display) -> ApiResponse {
     ApiResponse::error(e.to_string())
@@ -1461,6 +1462,115 @@ async fn resource_pack_upload_target(permissions: GetPermissionManager) -> ApiRe
     json(json!({ "directory": crate::world_transfer::PACKS }))
 }
 
+// ---------------------------------------------------------------- config editor
+
+fn can_read_configs(permissions: &GetPermissionManager) -> Result<(), ApiResponse> {
+    permissions.has_server_permission(P_CONFIGS)?;
+    permissions.has_server_permission("files.read-content")?;
+    Ok(())
+}
+
+fn can_write_configs(permissions: &GetPermissionManager) -> Result<(), ApiResponse> {
+    can_read_configs(permissions)?;
+    permissions.has_server_permission("files.update")?;
+    Ok(())
+}
+
+#[derive(Deserialize)]
+struct PathQuery {
+    #[serde(default)]
+    path: String,
+}
+
+async fn configs_dir(state: GetState, permissions: GetPermissionManager, server: GetServer, Query(q): Query<PathQuery>) -> ApiResponseResult {
+    can_read_configs(&permissions)?;
+    let ctx = ctx(&state, server).await?;
+    json(json!({ "entries": crate::configs::list(&ctx, &q.path).await.map_err(|e| bad(format!("{e:#}")))? }))
+}
+
+async fn configs_file(state: GetState, permissions: GetPermissionManager, server: GetServer, Query(q): Query<PathQuery>) -> ApiResponseResult {
+    can_read_configs(&permissions)?;
+    let ctx = ctx(&state, server).await?;
+    json(crate::configs::read(&ctx, &q.path).await.map_err(|e| bad(format!("{e:#}")))?)
+}
+
+#[derive(Deserialize)]
+struct TextPayload {
+    path: String,
+    text: String,
+    #[serde(default)]
+    base: Option<String>,
+}
+
+async fn configs_save_text(
+    state: GetState,
+    permissions: GetPermissionManager,
+    server: GetServer,
+    logger: GetServerActivityLogger,
+    shared::Payload(data): shared::Payload<TextPayload>,
+) -> ApiResponseResult {
+    can_write_configs(&permissions)?;
+    let ctx = ctx(&state, server).await?;
+    let sha = crate::configs::write_text(&ctx, &data.path, &data.text, data.base.as_deref()).await.map_err(|e| bad(format!("{e:#}")))?;
+    logger.log("server:mcmanager.config-save", json!({ "file": data.path })).await;
+    json(json!({ "sha256": sha }))
+}
+
+#[derive(Deserialize)]
+struct ChangesPayload {
+    path: String,
+    changes: Vec<crate::configs::Change>,
+    #[serde(default)]
+    base: Option<String>,
+}
+
+async fn configs_save_changes(
+    state: GetState,
+    permissions: GetPermissionManager,
+    server: GetServer,
+    logger: GetServerActivityLogger,
+    shared::Payload(data): shared::Payload<ChangesPayload>,
+) -> ApiResponseResult {
+    can_write_configs(&permissions)?;
+    if data.changes.is_empty() || data.changes.len() > 500 {
+        return Err(bad("between 1 and 500 changes"));
+    }
+    let ctx = ctx(&state, server).await?;
+    let sha = crate::configs::write_changes(&ctx, &data.path, &data.changes, data.base.as_deref()).await.map_err(|e| bad(format!("{e:#}")))?;
+    logger
+        .log("server:mcmanager.config-save", json!({ "file": data.path, "keys": data.changes.iter().map(|c| c.path.join(".")).collect::<Vec<_>>() }))
+        .await;
+    json(json!({ "sha256": sha }))
+}
+
+async fn configs_nbt(state: GetState, permissions: GetPermissionManager, server: GetServer, Query(q): Query<PathQuery>) -> ApiResponseResult {
+    can_read_configs(&permissions)?;
+    let ctx = ctx(&state, server).await?;
+    json(crate::configs::read_nbt(&ctx, &q.path).await.map_err(|e| bad(format!("{e:#}")))?)
+}
+
+#[derive(Deserialize)]
+struct NbtPayload {
+    path: String,
+    root: serde_json::Value,
+    #[serde(default)]
+    base: Option<String>,
+}
+
+async fn configs_save_nbt(
+    state: GetState,
+    permissions: GetPermissionManager,
+    server: GetServer,
+    logger: GetServerActivityLogger,
+    shared::Payload(data): shared::Payload<NbtPayload>,
+) -> ApiResponseResult {
+    can_write_configs(&permissions)?;
+    let ctx = ctx(&state, server).await?;
+    let sha = crate::configs::write_nbt(&ctx, &data.path, &data.root, data.base.as_deref()).await.map_err(|e| bad(format!("{e:#}")))?;
+    logger.log("server:mcmanager.nbt-save", json!({ "file": data.path })).await;
+    json(json!({ "sha256": sha }))
+}
+
 pub fn router(state: &State) -> OpenApiRouter<State> {
     OpenApiRouter::new()
         .route("/overview", get(overview))
@@ -1526,6 +1636,9 @@ pub fn router(state: &State) -> OpenApiRouter<State> {
         .route("/content/resource-pack/icon", get(resource_pack_icon))
         .route("/content/resource-pack/upload", get(resource_pack_upload_target))
         .route("/content/resource-pack/host", post(host_resource_pack).delete(unhost_resource_pack))
+        .route("/configs/dir", get(configs_dir))
+        .route("/configs/file", get(configs_file).put(configs_save_text).patch(configs_save_changes))
+        .route("/configs/nbt", get(configs_nbt).put(configs_save_nbt))
         .route("/features", get(features))
         .route_layer(axum::middleware::from_fn_with_state(state.clone(), crate::modules::guard))
         .with_state(state.clone())
