@@ -3,6 +3,42 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.7.0] - 2026-10-15
+
+### Added
+
+- Config editor (new sidebar entry **Configs**): server, plugin and mod configs in a file browser. Known server
+  configs (`server.properties`, `bukkit.yml`, `spigot.yml`, Paper, Purpur, `velocity.toml`) open as settings with
+  descriptions, choices and limits; changes keep comments and layout. The defaults of the exact server build come
+  from mcjars.app: changed settings are marked, can be reset, and a diff shows every difference. Every config also
+  opens as text (syntax checked before saving, refused when the file changed meanwhile), `.dat` files as an NBT tree.
+- Worlds: size and last played; download as a zip (saved first); import from an archive as a new world (Spigot/Paper
+  with the helper, while it runs, also its nether and end) or in place of the main world (backup kept, restored on
+  failure). Worlds saved by a newer version are refused; resource packs inside are kept for hosting.
+- Worlds from CurseForge, installed the same way.
+- Modpacks from Modrinth (`.mrpack`) and CurseForge (server packs used when published): files checked against the
+  pack's hashes, client-only mods left out, overrides merged, the previous pack's files removed on updates.
+- Changelogs of the versions between the installed and the new one, for every update.
+- Resource pack page: preview of the server's pack (icon, description, format, size, SHA-1 check), its settings,
+  and hosting a pack from the server's files in the panel's assets.
+- Datapacks of other worlds (not loaded by Spigot/Paper) can be moved to the main world.
+- Bulk actions on players and broadcasts (message, title, action bar) to everyone online; whitelisting several
+  names at once; action bar messages for single players.
+- Admin settings: switch modules off, and choose which eggs get the Minecraft section (auto, allow list, block list).
+- New permission `mc-manager.configs`.
+
+### Changed
+
+- Quick Settings are grouped into cards (general, gameplay, world, access, distances); the card that only linked to
+  the Worlds page is gone, the server information is below.
+- The helper plugin and mod save worlds through the game's API before a download (`server.save`).
+
+### Fixed
+
+- Moving files on the server reported success when Wings skipped the move (the target existed).
+- Bedrock eggs whose names contain "Minecraft" no longer get the Minecraft section.
+- Compiled class files were tracked in the repository.
+
 ## [0.6.0] - 2026-10-14
 
 ### Added

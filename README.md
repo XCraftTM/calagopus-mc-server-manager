@@ -39,8 +39,11 @@ helper mod for Fabric, Quilt, Forge and NeoForge.
   - **History**: joins, leaves (with session length), deaths, kills, advancements, game mode and dimension changes,
     and a 30-day activity chart
   - **Notes**: staff notes per player
-- **Actions**: message, title, heal, feed, clear effects, teleport to player or spawn, lightning, kill, kick,
-  (temporary) ban, IP ban, unban, op/deop, whitelist, freeze, mute; send to server on Velocity
+- **Actions**: message, title, action bar, heal, feed, clear effects, teleport to player or spawn, lightning, kill,
+  kick, (temporary) ban, IP ban, unban, op/deop, whitelist, freeze, mute; send to server on Velocity
+- **Bulk actions**: select players (online, all listed, or one by one) and message, title, kick, heal, whitelist, op,
+  ban, freeze or mute them at once; **broadcast** a message, title or action bar to everyone online; whitelist
+  several names at once
 
 **World map**
 - Top-down map rendered from the region files with colors taken from the game's textures and biome tints, with
@@ -50,6 +53,12 @@ helper mod for Fabric, Quilt, Forge and NeoForge.
 **Content**
 - Plugins, mods and datapacks from Modrinth, Hangar, CurseForge (with an API key) and SpigotMC: search every store
   at once or one store with all its filters, installed projects marked in the results
+- **Modpacks** from Modrinth (`.mrpack`) and CurseForge (the author's server pack when there is one): the server
+  files, checked against the pack's hashes, client-only mods left out, configs merged in; update and remove later
+- **Worlds** (maps) from CurseForge: downloaded into the server and imported as a new world or the main world
+- **Changelogs** of everything between the installed and the new version before you update
+- **Resource pack**: what players get (icon, description, format, size, SHA-1 check), its `server.properties`
+  settings, and hosting a pack from the server's files in the panel's own assets (one per server)
 - Installs the right file for the server (Paper before Spigot, Folia-only on Folia, the server's Minecraft version)
   with required dependencies
 - Installed list with source, version and updates that keep the same variant (a Paper build stays a Paper build),
@@ -64,6 +73,23 @@ helper mod for Fabric, Quilt, Forge and NeoForge.
 - Time, weather, world spawn and world border of the main world, and its datapacks
 - Create, delete and recreate worlds (default, superflat with the singleplayer presets such as The Void or
   Redstone Ready, large biomes, amplified), see and set seeds; players are kicked from a world before it goes
+- Size and last played of every world; **download** a world as a zip (saved first) and **import** one from an
+  archive (singleplayer saves, server folders, map downloads): as a new world while Spigot/Paper runs, or in place of
+  the main world (with a backup that comes back if anything fails); worlds from newer versions are refused
+- Datapacks of other worlds, which Spigot/Paper don't load, can be moved to the main world
+
+**Configs**
+- `server.properties`, `bukkit.yml`, `spigot.yml`, the Paper and Purpur configs and `velocity.toml` as settings with
+  descriptions, choices and limits; edits keep the file's comments and layout
+- The defaults of your exact server build from [mcjars.app](https://mcjars.app): which settings you changed, reset
+  to default, and a side-by-side diff
+- Every other config (plugins, mods) as text with syntax checks before saving, and NBT files (`level.dat`, player
+  data, saved data) as a typed tree
+
+**Admin settings**
+- Switch single modules off for the whole panel (players, inventories, moderation, notes, bulk actions, chat, map,
+  worlds, content, quick settings, configs); the panel then refuses their requests too
+- Choose the servers that get the Minecraft section: detected by egg, only listed eggs, or detected except listed eggs
 
 **Chat and Quick Settings**
 - The players' chat (nothing else from the console), a box to talk as yourself, and private conversations with
@@ -84,6 +110,7 @@ helper mod for Fabric, Quilt, Forge and NeoForge.
 | ![Item builder](docs/images/item-builder.png) | ![Statistics](docs/images/statistics.png) |
 | ![Advancements](docs/images/advancements.png) | ![Location](docs/images/location.png) |
 | ![Overview](docs/images/overview.png) | ![World map](docs/images/map.png) |
+| ![Players](docs/images/players.png) | ![History](docs/images/history.png) |
 
 ## Requirements
 
@@ -160,7 +187,10 @@ all) and picks the right one. They come from one source with version conditions 
 | `mc-manager.plugin` | Installing the helper plugin |
 | `mc-manager.chat` | Reading the chat and sending messages under one's own panel name |
 | `mc-manager.settings` | Changing common server.properties keys, game rules, time, weather, spawn, border and the icon (Quick Settings) |
-| `mc-manager.content` | Browsing, installing, updating, disabling and removing plugins, mods and datapacks; content settings |
+| `mc-manager.content` | Browsing, installing, updating, disabling and removing plugins, mods, datapacks and modpacks; content settings; the server resource pack |
+| `mc-manager.configs` | The config editor (reading also needs the panel's `files.read-content`, saving `files.update`) |
+
+Downloading a world needs the panel's `files.read-content`, importing one `files.create`.
 
 Texture packs are managed by everyone who can open the Minecraft section; the user permission
 `mc-manager.texture-packs` exists so API keys can be scoped. Admins choose the limits (on/off, packs per user, size).
@@ -226,7 +256,12 @@ cd plugin && ./gradlew bundle && cd ..
 scripts/build-mods.sh
 # extension archive → dist/dev_xcrafttm_mcmanager.c7s.zip
 python3 scripts/package.py
+# only when Mojang's data fixers change: the 1.8–1.12 tables (src/assets/legacy-1.13.2.json.gz)
+scripts/legacy-tables/build.sh <unpacked 26.x server jar> <its libraries folder>
 ```
+
+Setting descriptions for the config editor live in `src/assets/config-docs.json` (by file and dotted key; a value
+is a description or `{ "desc", "choices", "min", "max" }`).
 
 Development inside a panel checkout (release-1.2.5 or newer):
 
@@ -237,7 +272,7 @@ cd .. && SQLX_OFFLINE=true cargo clippy -p dev_xcrafttm_mcmanager -- -D warnings
 SQLX_OFFLINE=true cargo test -p dev_xcrafttm_mcmanager
 ```
 
-See [docs/ROADMAP.md](docs/ROADMAP.md) for what comes next (Content, Configs, Quick Settings, Worlds, …).
+See [docs/ROADMAP.md](docs/ROADMAP.md) for what comes next.
 
 ## License
 
