@@ -678,6 +678,8 @@ export interface TintSource {
 
 export interface ResolvedModel {
   kind: 'flat' | 'block' | 'special' | 'missing';
+  /** the choice depended on who holds the item (ask again with the holder) */
+  holder?: boolean;
   layers: string[];
   tints: (TintSource | null)[];
   elements: BlockElement[];
@@ -855,6 +857,8 @@ export interface WorldState {
   running: boolean;
   source: 'live' | 'files';
   time: number | null;
+  /** days passed (moon phase), from the saved world */
+  day?: number | null;
   weather: 'clear' | 'rain' | 'thunder' | null;
   spawn: { x: number; y: number; z: number } | null;
   border: WorldBorder | null;

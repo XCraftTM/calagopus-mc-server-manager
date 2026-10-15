@@ -33,7 +33,8 @@ helper mod for Fabric, Quilt, Forge and NeoForge.
   - Items, tooltips and text are drawn **with the game's own assets and font**, including enchantment glint, dye and
     potion tints, trims, block models, shulker boxes, chests and heads. The server's resource pack (from
     `server.properties`) is layered on top, like the game does; models are picked like the game picks them
-    (custom model data, damage, components, older `overrides`), so custom items of plugin packs show their own models
+    (custom model data, damage, components, older `overrides`), so custom items of plugin packs show their own models;
+    compasses and clocks in a player's inventory point and tick like for that player; pack overlays per version apply
   - **Statistics**: highlights plus every category (mined, crafted, used, broken, picked up, dropped, killed, killed by)
   - **Advancements**: all advancements with the game's frames, icons and titles, done/missing
   - **Location**: map with the player, respawn point and last death; teleport anywhere, also offline players

@@ -1,4 +1,5 @@
 import { axiosInstance } from '@/api/axios.ts';
+import type { Holder } from './holder.ts';
 import type {
   AdminEgg,
   Advancements,
@@ -143,7 +144,14 @@ export const api = {
   map: async (server: string) => (await axiosInstance.get<MapIndex>(`${base(server)}/map`)).data,
   models: async (
     server: string,
-    items: { id: string; trim?: string | null; state?: ModelState | null; key?: string; item?: string }[],
+    items: {
+      id: string;
+      trim?: string | null;
+      state?: ModelState | null;
+      key?: string;
+      item?: string;
+      holder?: Holder;
+    }[],
   ) =>
     (await axiosInstance.post<{ models: Record<string, ResolvedModel> }>(`${base(server)}/assets/models`, { items }))
       .data.models,

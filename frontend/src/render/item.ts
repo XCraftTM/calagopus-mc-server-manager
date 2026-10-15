@@ -1,5 +1,6 @@
 import { skinUrl } from '../lib/api.ts';
 import { getModel, idPath } from '../lib/gameData.ts';
+import type { Holder } from '../lib/holder.ts';
 import { hasHat, loadAsset, loadImage, makeCanvas, tintCanvas } from '../lib/textures.ts';
 import type { BlockElement, ItemView, ResolvedModel } from '../lib/types.ts';
 import { entityBox, renderBlock } from './block.ts';
@@ -419,10 +420,15 @@ function extrusion(img: HTMLImageElement, texture: string, tintindex: number): B
 /** Icons get a margin of 2/16 on every side: the game doesn't clip models to the slot. */
 export const ICON_UNITS = 20;
 
-async function render(server: string, item: IconInput, slot: number): Promise<string | null> {
+async function render(server: string, item: IconInput, slot: number, holder: Holder | null): Promise<string | null> {
   const size = Math.round((slot * ICON_UNITS) / 16);
   const inset = (size - slot) / 2;
   let model = await getModel(server, modelId(item), item.trim?.material ?? null, item.model_state ?? null, item.id);
+  // compasses, clocks and models that depend on who holds the item: ask again with the holder
+  if (model?.holder && holder)
+    model =
+      (await getModel(server, modelId(item), item.trim?.material ?? null, item.model_state ?? null, item.id, holder)) ??
+      model;
   if (!model) return null;
 
   if (model.kind === 'special') {
@@ -481,11 +487,22 @@ async function render(server: string, item: IconInput, slot: number): Promise<st
 }
 
 /** Data URL of an item's inventory icon (cached). */
-export function itemIcon(server: string, item: IconInput, size = 64): Promise<string | null> {
-  const key = iconKey(server, item, size);
+export async function itemIcon(
+  server: string,
+  item: IconInput,
+  size = 64,
+  holder: Holder | null = null,
+): Promise<string | null> {
+  // only items whose model depends on the holder (compass, clock, …) are drawn per holder
+  let h = holder;
+  if (h) {
+    const base = await getModel(server, modelId(item), item.trim?.material ?? null, item.model_state ?? null, item.id);
+    if (!base?.holder) h = null;
+  }
+  const key = `${iconKey(server, item, size)}|${h ? JSON.stringify(h) : ''}`;
   let p = icons.get(key);
   if (!p) {
-    p = render(server, item, size).catch(() => null);
+    p = render(server, item, size, h).catch(() => null);
     icons.set(key, p);
   }
   return p;

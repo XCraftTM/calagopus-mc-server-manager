@@ -3,7 +3,7 @@
 //! definition (`select`, `condition`, `range_dispatch`) or an older model's `overrides` pick a model;
 //! the panel collects them when it reads the item, and sends them along with the model request.
 
-use crate::nbt::{Compound, Tag, json::to_json};
+use crate::nbt::{Compound, CompoundExt, Tag, json::to_json};
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -39,6 +39,56 @@ pub struct ModelState {
     /// Small component values as JSON (for `select`/`condition` on components).
     #[serde(skip_serializing_if = "IndexMap::is_empty")]
     pub values: IndexMap<String, Value>,
+    /// What a loaded crossbow holds: `arrow` or `rocket`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub charge_type: Option<String>,
+    /// How full a bundle is (0..1).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fullness: Option<f64>,
+}
+
+/// Who holds the item, for properties that depend on the holder and its world (compass, clock,
+/// dimension, the selected hotbar slot). Sent for items in a player's inventory.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, utoipa::ToSchema)]
+#[serde(default)]
+pub struct Holder {
+    /// Dimension id (`minecraft:overworld`, …).
+    pub dimension: String,
+    pub pos: [f64; 3],
+    /// Facing (degrees, like the game's yaw).
+    pub yaw: f64,
+    /// Entity type (`minecraft:player`).
+    pub entity_type: Option<String>,
+    /// The item is in the holder's selected hotbar slot.
+    pub selected: bool,
+    /// Time of day in ticks (0..24000) and days passed (moon phase).
+    pub day_time: Option<i64>,
+    pub day: Option<i64>,
+    /// World spawn (what a plain compass points to, in the overworld).
+    pub spawn: Option<[f64; 3]>,
+    /// Last death (`recovery` compasses): dimension and position.
+    pub last_death: Option<(String, [f64; 3])>,
+}
+
+/// The weight bundles give a stack: a 64th per item of a 64-stack, more for smaller stacks.
+fn bundle_fullness(contents: &[Tag]) -> f64 {
+    contents
+        .iter()
+        .filter_map(|t| match t {
+            Tag::Compound(c) => Some(c),
+            _ => None,
+        })
+        .map(|c| {
+            let id = c.get_str("id").unwrap_or_default();
+            let count = c.get("count").or_else(|| c.get("Count")).and_then(number).unwrap_or(1.0);
+            let comps = c.get_compound("components");
+            let max = comps.and_then(|cc| cc.get("minecraft:max_stack_size")).and_then(number).unwrap_or(if default_max_damage(id).is_some() { 1.0 } else { 64.0 });
+            // a bundle inside weighs 4 plus its contents
+            let nested = comps.and_then(|cc| cc.get_list("minecraft:bundle_contents")).map(|l| bundle_fullness(l) * 64.0 + 4.0);
+            nested.unwrap_or(count * 64.0 / max.max(1.0)) / 64.0
+        })
+        .sum::<f64>()
+        .min(1.0)
 }
 
 /// Components never compared by models (large or text): left out of `values`.
@@ -141,6 +191,13 @@ impl ModelState {
         s.max_damage = c.get("minecraft:max_damage").and_then(number).map(|n| n as i64);
         s.max_stack = c.get("minecraft:max_stack_size").and_then(number).map(|n| n as i64);
         s.block_state = block_state_of(c.get("minecraft:block_state"));
+        if let Some(projectiles) = c.get_list("minecraft:charged_projectiles").filter(|l| !l.is_empty()) {
+            let rocket = projectiles.iter().any(|p| matches!(p, Tag::Compound(p) if p.get_str("id").is_some_and(|id| id.ends_with("firework_rocket"))));
+            s.charge_type = Some(if rocket { "rocket" } else { "arrow" }.into());
+        }
+        if let Some(contents) = c.get_list("minecraft:bundle_contents") {
+            s.fullness = Some(bundle_fullness(contents));
+        }
         s
     }
 

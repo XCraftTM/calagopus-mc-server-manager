@@ -547,6 +547,9 @@ struct ModelRequest {
     /// The item's own id when `id` is an `item_model` (vanilla durability defaults).
     #[serde(default)]
     item: Option<String>,
+    /// The player holding it (compass, clock, dimension, selected slot).
+    #[serde(default)]
+    holder: Option<crate::mc::model_state::Holder>,
 }
 
 #[derive(Deserialize)]
@@ -577,7 +580,13 @@ async fn item_models(state: GetState, permissions: GetPermissionManager, server:
                         state.components.push(c);
                     }
                 }
-                let ctx = models::Context { trim_material: r.trim.clone(), state, id: r.item.clone().unwrap_or_default() };
+                let ctx = models::Context {
+                    trim_material: r.trim.clone(),
+                    state,
+                    id: r.item.clone().unwrap_or_default(),
+                    holder: r.holder.clone(),
+                    ..Default::default()
+                };
                 (key, models::resolve(&stack, &r.id, &ctx))
             })
             .collect::<indexmap::IndexMap<_, _>>()

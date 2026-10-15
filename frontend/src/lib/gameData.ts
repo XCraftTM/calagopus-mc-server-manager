@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useCallback, useMemo } from 'react';
 import { useServerStore } from '@/stores/server.ts';
 import { api, getAssetVersion, qk } from './api.ts';
+import type { Holder } from './holder.ts';
 import { flatten } from './text.ts';
 import type { ModelState, ResolvedModel } from './types.ts';
 
@@ -115,6 +116,7 @@ type Pending = {
   trim: string | null;
   state: ModelState | null;
   item: string | null;
+  holder: Holder | null;
   resolve: (m: ResolvedModel | null) => void;
 };
 
@@ -128,15 +130,20 @@ const queues = new Map<string, Pending[]>();
 const timers = new Map<string, number>();
 
 /** One model per item model, trim and stack state (custom model data, damage, …). */
-export const modelKey = (id: string, trim?: string | null, state?: ModelState | null) =>
-  [id, trim ?? '', state ? JSON.stringify(state) : ''].join('|').replace(/\|+$/, '');
+export const modelKey = (id: string, trim?: string | null, state?: ModelState | null, holder?: Holder | null) =>
+  [id, trim ?? '', state ? JSON.stringify(state) : '', holder ? JSON.stringify(holder) : '']
+    .join('|')
+    .replace(/\|+$/, '');
 
 function flush(server: string) {
   const batch = queues.get(server) ?? [];
   queues.delete(server);
   timers.delete(server);
   if (batch.length === 0) return;
-  const unique = new Map<string, { id: string; trim: string | null; state?: ModelState; key: string; item?: string }>();
+  const unique = new Map<
+    string,
+    { id: string; trim: string | null; state?: ModelState; key: string; item?: string; holder?: Holder }
+  >();
   for (const p of batch)
     unique.set(p.key, {
       id: p.id,
@@ -144,6 +151,7 @@ function flush(server: string) {
       key: p.key,
       ...(p.state ? { state: p.state } : {}),
       ...(p.item && p.item !== p.id ? { item: p.item } : {}),
+      ...(p.holder ? { holder: p.holder } : {}),
     });
   api
     .models(server, [...unique.values()])
@@ -165,14 +173,15 @@ export function getModel(
   trim: string | null = null,
   state: ModelState | null = null,
   item: string | null = null,
+  holder: Holder | null = null,
 ): Promise<ResolvedModel | null> {
-  const key = modelKey(id, trim, state);
+  const key = modelKey(id, trim, state, holder);
   const cacheKey = `${server}|${key}`;
   let p = modelCache.get(cacheKey);
   if (!p) {
     p = new Promise((resolve) => {
       const q = queues.get(server) ?? [];
-      q.push({ key, id, trim, state, item, resolve });
+      q.push({ key, id, trim, state, item, holder, resolve });
       queues.set(server, q);
       if (!timers.has(server))
         timers.set(

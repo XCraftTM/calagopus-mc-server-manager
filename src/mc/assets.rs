@@ -348,10 +348,81 @@ impl AssetManager {
             prefixes.push(String::new());
             sources.push(m);
         }
-        sources.push(vanilla);
-        prefixes.push(String::new());
-        Ok(AssetStack { version: version.to_string(), sources, prefixes })
+        // packs for several versions keep files per version in overlay folders (1.20.2+): the
+        // ones for this game's pack format sit above their pack, the last listed on top
+        let format = game_pack_format(&vanilla);
+        let mut layered_sources = Vec::new();
+        let mut layered_prefixes = Vec::new();
+        for (src, prefix) in sources.into_iter().zip(prefixes) {
+            if let Some(format) = format {
+                for dir in active_overlays(&src, &prefix, format).into_iter().rev() {
+                    layered_sources.push(src.clone());
+                    layered_prefixes.push(format!("{prefix}{dir}/"));
+                }
+            }
+            layered_sources.push(src);
+            layered_prefixes.push(prefix);
+        }
+        layered_sources.push(vanilla);
+        layered_prefixes.push(String::new());
+        Ok(AssetStack { version: version.to_string(), sources: layered_sources, prefixes: layered_prefixes })
     }
+}
+
+/// A resource pack format: `(major, minor)` (formats had no minor part before 1.21.9).
+pub type PackFormat = (u32, u32);
+
+/// The resource pack format of the game, from the client jar's `version.json`
+/// (`pack_version`: a number, `{resource}` or `{resource_major, resource_minor}`).
+pub fn game_pack_format(vanilla: &ZipSource) -> Option<PackFormat> {
+    let v: serde_json::Value = serde_json::from_slice(&vanilla.read("version.json")?).ok()?;
+    let p = v.get("pack_version")?;
+    let n = |x: &serde_json::Value| x.as_u64().map(|n| n as u32);
+    if let Some(major) = p.get("resource_major").and_then(n) {
+        return Some((major, p.get("resource_minor").and_then(n).unwrap_or(0)));
+    }
+    p.get("resource").and_then(n).or_else(|| n(p)).map(|f| (f, 0))
+}
+
+/// A format bound of an overlay: `n` or `[major, minor]`; a plain upper bound takes every minor.
+fn format_bound(v: &serde_json::Value, upper: bool) -> Option<PackFormat> {
+    if let Some(n) = v.as_u64() {
+        return Some((n as u32, if upper { u32::MAX } else { 0 }));
+    }
+    let a = v.as_array()?;
+    Some((a.first()?.as_u64()? as u32, a.get(1).and_then(|m| m.as_u64()).map(|m| m as u32).unwrap_or(if upper { u32::MAX } else { 0 })))
+}
+
+/// Whether an overlay entry applies to `format`: `formats` (a number, `[min, max]` or
+/// `{min_inclusive, max_inclusive}`) or, since 1.21.9, `min_format` / `max_format`.
+fn overlay_applies(entry: &serde_json::Value, format: PackFormat) -> bool {
+    let range = if let Some(f) = entry.get("formats") {
+        match f {
+            serde_json::Value::Number(_) => format_bound(f, false).zip(format_bound(f, true)),
+            serde_json::Value::Array(a) if a.len() == 2 => format_bound(&a[0], false).zip(format_bound(&a[1], true)),
+            serde_json::Value::Object(o) => o.get("min_inclusive").and_then(|m| format_bound(m, false)).zip(o.get("max_inclusive").and_then(|m| format_bound(m, true))),
+            _ => None,
+        }
+    } else {
+        entry.get("min_format").and_then(|m| format_bound(m, false)).zip(entry.get("max_format").and_then(|m| format_bound(m, true)))
+    };
+    range.is_some_and(|(min, max)| min <= format && format <= max)
+}
+
+/// The overlay folders of a pack that apply to `format`, in the pack's order (later ones on top).
+pub fn active_overlays(src: &ZipSource, prefix: &str, format: PackFormat) -> Vec<String> {
+    let Some(meta) = src.read(&format!("{prefix}pack.mcmeta")).and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()) else {
+        return Vec::new();
+    };
+    meta.pointer("/overlays/entries")
+        .and_then(|e| e.as_array())
+        .into_iter()
+        .flatten()
+        .filter(|e| overlay_applies(e, format))
+        .filter_map(|e| e.get("directory").and_then(|d| d.as_str()))
+        .filter(|d| !d.is_empty() && d.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '_' | '-' | '.' | '/')) && !d.contains(".."))
+        .map(|d| d.trim_end_matches('/').to_string())
+        .collect()
 }
 
 /// Content type for an asset path (only what the frontend needs).
@@ -380,4 +451,22 @@ pub fn is_servable(path: &str) -> bool {
             || path.contains("/font/")
             || path.contains("/atlases/")
             || path.contains("/equipment/"))
+}
+
+#[cfg(test)]
+mod overlay_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn overlay_ranges() {
+        assert!(overlay_applies(&json!({ "formats": 46 }), (46, 0)));
+        assert!(overlay_applies(&json!({ "formats": [34, 46] }), (42, 0)));
+        assert!(!overlay_applies(&json!({ "formats": [34, 46] }), (55, 0)));
+        assert!(overlay_applies(&json!({ "formats": { "min_inclusive": 18, "max_inclusive": 32 } }), (22, 0)));
+        assert!(overlay_applies(&json!({ "min_format": 69, "max_format": [84, 0] }), (84, 0)));
+        assert!(!overlay_applies(&json!({ "min_format": 69, "max_format": [84, 0] }), (84, 1)));
+        assert!(overlay_applies(&json!({ "min_format": [75, 0], "max_format": 999 }), (84, 0)));
+        assert!(!overlay_applies(&json!({ "directory": "x" }), (84, 0)));
+    }
 }

@@ -18,6 +18,7 @@ import ItemSlot, { type DragPayload } from '../../components/ItemSlot.tsx';
 import { PlayerModel } from '../../components/Skin.tsx';
 import { api, qk } from '../../lib/api.ts';
 import { itemName, useGameLang } from '../../lib/gameData.ts';
+import { type HolderBase, ItemHolderContext } from '../../lib/holder.ts';
 import { useCan, usePlayerMutations, useServerUuid } from '../../lib/hooks.ts';
 import { flatten } from '../../lib/text.ts';
 import type { InventoryOp, ItemSpec, ItemView, PlayerDetail, PlayerView } from '../../lib/types.ts';
@@ -67,6 +68,30 @@ export default function InventoryTab({ detail }: { detail: PlayerDetail }) {
   const m = usePlayerMutations(view.uuid, detail.summary.name);
   const editable = can.inventory && detail.editable;
   const [tab, setTab] = useState<string>('player');
+  // the player holds these items: compasses point from them, clocks show their world's time
+  const { data: world } = useQuery({
+    queryKey: qk(server, 'world'),
+    queryFn: () => api.world(server),
+    retry: false,
+    staleTime: 30_000,
+  });
+  const holder = useMemo<HolderBase>(
+    () => ({
+      dimension: view.dimension,
+      pos: view.pos,
+      yaw: view.rotation[0],
+      selectedSlot: view.selected_slot,
+      dayTime: world?.time ?? null,
+      day: world?.day ?? null,
+      spawn: world?.spawn ? [world.spawn.x, world.spawn.y, world.spawn.z] : null,
+      lastDeath: view.last_death
+        ? [view.last_death.dimension, [view.last_death.x, view.last_death.y, view.last_death.z]]
+        : null,
+    }),
+    [view.dimension, view.pos, view.rotation, view.selected_slot, view.last_death, world?.time, world?.spawn],
+  );
+  // other storages: nothing in hand
+  const holderStored = useMemo(() => ({ ...holder, selectedSlot: null }), [holder]);
   const [open, setOpen] = useState<OpenContainer[]>([]);
   const [builder, setBuilder] = useState<{ group: string; slot: string; item: ItemView | null } | null>(null);
   const [confirm, setConfirm] = useState<{ label: string; run: () => Promise<unknown> } | null>(null);
@@ -423,59 +448,67 @@ export default function InventoryTab({ detail }: { detail: PlayerDetail }) {
           </Tabs.List>
 
           <Tabs.Panel value='player' pt='md'>
-            <Card withBorder className='mcm-inventory-card'>
-              <PlayerInventory
-                inventory={view.inventory}
-                equipment={view.equipment}
-                // the off-hand came with 1.9 (data version 169)
-                offhand={view.data_version >= 169}
-                selected={view.selected_slot}
-                editable={editable}
-                center={
-                  <PlayerModel
-                    uuid={view.uuid}
-                    name={detail.summary.name}
-                    texture={detail.summary.skin}
-                    size={150}
-                    equipment={view.equipment}
-                    mainHand={view.inventory.find((i) => i.slot === view.selected_slot) ?? null}
-                  />
-                }
-                {...handlers('player')}
-              />
-            </Card>
+            <ItemHolderContext.Provider value={holder}>
+              <Card withBorder className='mcm-inventory-card'>
+                <PlayerInventory
+                  inventory={view.inventory}
+                  equipment={view.equipment}
+                  // the off-hand came with 1.9 (data version 169)
+                  offhand={view.data_version >= 169}
+                  selected={view.selected_slot}
+                  editable={editable}
+                  center={
+                    <PlayerModel
+                      uuid={view.uuid}
+                      name={detail.summary.name}
+                      texture={detail.summary.skin}
+                      size={150}
+                      equipment={view.equipment}
+                      mainHand={view.inventory.find((i) => i.slot === view.selected_slot) ?? null}
+                    />
+                  }
+                  {...handlers('player')}
+                />
+              </Card>
+            </ItemHolderContext.Provider>
             <Text size='xs' c='dimmed' mt='xs'>
               {editable ? t('inventory.help', {}) : t('inventory.readOnly', {})}
             </Text>
           </Tabs.Panel>
 
           <Tabs.Panel value='ender' pt='md'>
-            <Card withBorder className='mcm-inventory-card'>
-              <ContainerGrid
-                group='player'
-                prefix='ender:'
-                items={view.ender_chest}
-                editable={editable}
-                {...handlers('player')}
-                onOpen={openContainer}
-              />
-            </Card>
+            <ItemHolderContext.Provider value={holderStored}>
+              <Card withBorder className='mcm-inventory-card'>
+                <ContainerGrid
+                  group='player'
+                  prefix='ender:'
+                  items={view.ender_chest}
+                  editable={editable}
+                  {...handlers('player')}
+                  onOpen={openContainer}
+                />
+              </Card>
+            </ItemHolderContext.Provider>
           </Tabs.Panel>
 
           {openContainers.map(({ slot, item }) => (
             <Tabs.Panel key={slot} value={slot} pt='md'>
-              <Card withBorder className='mcm-inventory-card'>
-                <ContainerGrid
-                  group={containerGroup(slot)}
-                  prefix='c:'
-                  rows={
-                    item.container_kind === 'bundle' ? Math.max(1, Math.ceil((item.container?.length ?? 0) / 9) + 1) : 3
-                  }
-                  items={item.container ?? []}
-                  editable={editable}
-                  {...handlers(containerGroup(slot))}
-                />
-              </Card>
+              <ItemHolderContext.Provider value={holderStored}>
+                <Card withBorder className='mcm-inventory-card'>
+                  <ContainerGrid
+                    group={containerGroup(slot)}
+                    prefix='c:'
+                    rows={
+                      item.container_kind === 'bundle'
+                        ? Math.max(1, Math.ceil((item.container?.length ?? 0) / 9) + 1)
+                        : 3
+                    }
+                    items={item.container ?? []}
+                    editable={editable}
+                    {...handlers(containerGroup(slot))}
+                  />
+                </Card>
+              </ItemHolderContext.Provider>
               <Text size='xs' c='dimmed' mt='xs'>
                 {t('inventory.containerHelp', {})}
               </Text>

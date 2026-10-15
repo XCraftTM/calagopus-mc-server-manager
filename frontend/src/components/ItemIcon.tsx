@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react';
 import { useServerStore } from '@/stores/server.ts';
 import { assetUrl } from '../lib/api.ts';
+import { useItemHolder } from '../lib/holder.ts';
 import type { ItemView } from '../lib/types.ts';
 import { hasGlint, type IconInput, itemIcon } from '../render/item.ts';
 
 interface Props {
-  item: IconInput & Partial<Pick<ItemView, 'glint' | 'enchantments' | 'stored_enchantments'>>;
+  item: IconInput & Partial<Pick<ItemView, 'glint' | 'enchantments' | 'stored_enchantments' | 'slot'>>;
   size?: number;
   className?: string;
 }
@@ -13,13 +14,15 @@ interface Props {
 /** An item rendered like in the game's inventory, including the enchantment glint. */
 export default function ItemIcon({ item, size = 32, className }: Props) {
   const server = useServerStore((s) => s.server.uuid);
+  const holder = useItemHolder(item.slot);
+  const holderKey = holder ? JSON.stringify(holder) : '';
   const [src, setSrc] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
     let alive = true;
     setFailed(false);
-    itemIcon(server, item, 64).then((url) => {
+    itemIcon(server, item, 64, holder).then((url) => {
       if (!alive) return;
       setSrc(url);
       setFailed(!url);
@@ -37,6 +40,9 @@ export default function ItemIcon({ item, size = 32, className }: Props) {
     item.profile_name,
     item.extra?.['minecraft:banner_patterns'],
     item.extra?.['minecraft:pot_decorations'],
+    item.extra?.['minecraft:item_model'],
+    item.model_state ? JSON.stringify(item.model_state) : '',
+    holderKey,
   ]);
 
   const glint =

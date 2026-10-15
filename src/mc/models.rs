@@ -6,7 +6,12 @@
 //! model data, damage, count, components, block state; hand, use and world state as when nothing is
 //! held). Older versions use `models/item/<id>.json` and its `overrides`.
 
-use crate::mc::{assets::AssetStack, colors, model_state::{ModelState, partial_match, trim_type}};
+use crate::mc::{
+    assets::AssetStack,
+    colors,
+    model_state::{Holder, ModelState, partial_match, trim_type},
+};
+use std::cell::Cell;
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -38,15 +43,102 @@ pub struct ResolvedModel {
     /// Texture used by the special renderer (asset path).
     pub special_texture: Option<String>,
     pub particle: Option<String>,
+    /// The choice depended on who holds the item (compass, clock, dimension, …): ask again with
+    /// the holder for items a player holds.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub holder: bool,
 }
 
-#[derive(Default, Clone)]
+#[derive(Default)]
 pub struct Context {
     pub trim_material: Option<String>,
     /// What the stack carries (custom model data, damage, components, …).
     pub state: ModelState,
     /// The item's id (for vanilla durability defaults).
     pub id: String,
+    /// Who holds it, when known.
+    pub holder: Option<Holder>,
+    /// Set when a property that needs the holder was read.
+    pub used_holder: Cell<bool>,
+}
+
+/// The game's time of day curve (`DimensionType.timeOfDay`): 0 at noon … 0.5 at midnight.
+fn time_of_day(day_time: i64) -> f64 {
+    let d0 = (day_time as f64 / 24000.0 - 0.25).rem_euclid(1.0);
+    let d1 = 0.5 - (d0 * std::f64::consts::PI).cos() / 2.0;
+    (d0 * 2.0 + d1) / 3.0
+}
+
+/// Something that turns without a target (a compass in the nether): a steady made-up angle.
+fn spinning(seed: f64) -> f64 {
+    (seed * 0.618_033_988_75).rem_euclid(1.0)
+}
+
+/// `minecraft:local_time`: the real time formatted with a `java.text.SimpleDateFormat` pattern
+/// (the common letters: years, months, days, weekdays, hours, minutes, seconds, quoted text).
+fn local_time(pattern: &str, zone: Option<&str>) -> String {
+    use chrono::{Datelike, Timelike};
+    let now = chrono::Utc::now();
+    let t = match zone.and_then(|z| z.parse::<chrono_tz::Tz>().ok()) {
+        Some(tz) => now.with_timezone(&tz).naive_local(),
+        None => now.naive_utc(),
+    };
+    let mut out = String::new();
+    let chars: Vec<char> = pattern.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '\'' {
+            // 'text', '' is a quote
+            let mut j = i + 1;
+            while j < chars.len() && chars[j] != '\'' {
+                out.push(chars[j]);
+                j += 1;
+            }
+            if j == i + 1 {
+                out.push('\'');
+            }
+            i = j + 1;
+            continue;
+        }
+        let mut n = 1;
+        while i + n < chars.len() && chars[i + n] == c {
+            n += 1;
+        }
+        let pad = |v: u32| format!("{v:0width$}", width = n);
+        match c {
+            'y' | 'u' if n == 2 => out.push_str(&format!("{:02}", t.year() % 100)),
+            'y' | 'u' => out.push_str(&format!("{:0width$}", t.year(), width = n)),
+            'M' if n >= 4 => out.push_str(&t.format("%B").to_string()),
+            'M' if n == 3 => out.push_str(&t.format("%b").to_string()),
+            'M' => out.push_str(&pad(t.month())),
+            'd' => out.push_str(&pad(t.day())),
+            'D' => out.push_str(&pad(t.ordinal())),
+            'E' if n >= 4 => out.push_str(&t.format("%A").to_string()),
+            'E' => out.push_str(&t.format("%a").to_string()),
+            'H' => out.push_str(&pad(t.hour())),
+            'h' => out.push_str(&pad((t.hour() + 11) % 12 + 1)),
+            'm' => out.push_str(&pad(t.minute())),
+            's' => out.push_str(&pad(t.second())),
+            'a' => out.push_str(if t.hour() < 12 { "AM" } else { "PM" }),
+            c if c.is_ascii_alphabetic() => {}
+            c => (0..n).for_each(|_| out.push(c)),
+        }
+        i += n;
+    }
+    out
+}
+
+impl Clone for Context {
+    fn clone(&self) -> Self {
+        Self {
+            trim_material: self.trim_material.clone(),
+            state: self.state.clone(),
+            id: self.id.clone(),
+            holder: self.holder.clone(),
+            used_holder: Cell::new(self.used_holder.get()),
+        }
+    }
 }
 
 impl Context {
@@ -63,8 +155,46 @@ impl Context {
                 (self.state.count.unwrap_or(1) as f64 / max as f64).clamp(0.0, 1.0)
             }
             "count" => self.state.count.unwrap_or(1) as f64,
-            // cooldown, use_duration, use_cycle, crossbow/pull, bundle/fullness, compass, time: idle
+            "bundle/fullness" => self.state.fullness.unwrap_or(0.0),
+            "compass" => self.compass(v),
+            "time" => self.time(v),
+            // cooldown, use_duration, use_cycle, crossbow/pull: not in use
             _ => 0.0,
+        }
+    }
+
+    /// `compass`: the angle to the target (spawn, lodestone, last death) from the holder's
+    /// position and facing, like the game; spinning without a target in this dimension.
+    fn compass(&self, v: &Value) -> f64 {
+        self.used_holder.set(true);
+        let Some(h) = &self.holder else { return 0.0 };
+        let target = match v.get("target").and_then(Value::as_str).unwrap_or("spawn").trim_start_matches("minecraft:") {
+            "spawn" => h.spawn.filter(|_| h.dimension == "minecraft:overworld"),
+            "lodestone" => self.state.values.get("minecraft:lodestone_tracker").and_then(|t| {
+                let target = t.get("target")?;
+                let pos = target.get("pos")?.as_array()?;
+                let dim = target.get("dimension")?.as_str()?;
+                let p = [pos.first()?.as_f64()?, pos.get(1)?.as_f64()?, pos.get(2)?.as_f64()?];
+                (ns_id(dim) == h.dimension).then_some(p)
+            }),
+            "recovery" => h.last_death.as_ref().filter(|(d, _)| ns_id(d) == h.dimension).map(|(_, p)| *p),
+            _ => None,
+        };
+        let Some(t) = target else { return spinning(h.pos[0] + h.pos[2]) };
+        let to_target = (t[2] + 0.5 - h.pos[2]).atan2(t[0] + 0.5 - h.pos[0]) / std::f64::consts::TAU;
+        let facing = (h.yaw / 360.0).rem_euclid(1.0);
+        (0.5 - (facing - 0.25 - to_target)).rem_euclid(1.0)
+    }
+
+    /// `time`: the clock's time of day or moon phase in the overworld; spinning elsewhere.
+    fn time(&self, v: &Value) -> f64 {
+        self.used_holder.set(true);
+        let Some(h) = &self.holder else { return 0.0 };
+        let natural = h.dimension == "minecraft:overworld";
+        match v.get("source").and_then(Value::as_str).unwrap_or("daytime").trim_start_matches("minecraft:") {
+            "daytime" if natural => h.day_time.map(time_of_day).unwrap_or(0.0),
+            "moon_phase" if natural => (h.day.unwrap_or(0).rem_euclid(8)) as f64 / 8.0,
+            _ => spinning(h.day_time.unwrap_or(0) as f64 + h.pos[0]),
         }
     }
 
@@ -75,7 +205,17 @@ impl Context {
             "trim_material" => Value::String(self.trim_material.clone()?),
             "display_context" => Value::String("gui".into()),
             "main_hand" => Value::String("right".into()),
-            "charge_type" => Value::String("none".into()),
+            "charge_type" => Value::String(self.state.charge_type.clone().unwrap_or_else(|| "none".into())),
+            "local_time" => Value::String(local_time(v.get("pattern").and_then(Value::as_str).unwrap_or(""), v.get("time_zone").and_then(Value::as_str))),
+            "context_dimension" => {
+                self.used_holder.set(true);
+                Value::String(self.holder.as_ref()?.dimension.clone())
+            }
+            "context_entity_type" => {
+                self.used_holder.set(true);
+                let h = self.holder.as_ref()?;
+                Value::String(h.entity_type.clone().unwrap_or_else(|| "minecraft:player".into()))
+            }
             "custom_model_data" => Value::String(self.state.strings.get(index)?.clone()),
             "block_state" => Value::String(self.state.block_state.get(v.get("block_state_property")?.as_str()?)?.clone()),
             "component" => self.state.values.get(&ns_id(v.get("component")?.as_str()?))?.clone(),
@@ -109,7 +249,16 @@ impl Context {
                     other => self.state.values.get(other).is_some_and(|actual| partial_match(&wanted, actual)),
                 }
             }
-            // using_item, fishing_rod/cast, selected, carried, extended_view, keybind_down, view_entity, …
+            "selected" => {
+                self.used_holder.set(true);
+                self.holder.as_ref().is_some_and(|h| h.selected)
+            }
+            // the panel shows a player's own inventory: they are the one looking
+            "view_entity" => {
+                self.used_holder.set(true);
+                self.holder.is_some()
+            }
+            // using_item, fishing_rod/cast, carried, extended_view, keybind_down: only while playing
             _ => false,
         }
     }
@@ -125,6 +274,21 @@ impl Context {
                 f64::from(u8::from(max > 0 && self.state.damage.unwrap_or(0) >= max - 1))
             }
             "trim_type" => self.trim_material.as_deref().map(trim_type).unwrap_or(0.0),
+            // compasses and clocks before 1.21.4
+            "angle" => {
+                let target = if self.id.ends_with("recovery_compass") {
+                    "recovery"
+                } else if self.state.has("lodestone_tracker") {
+                    "lodestone"
+                } else {
+                    "spawn"
+                };
+                self.compass(&serde_json::json!({ "target": target }))
+            }
+            "time" => self.time(&serde_json::json!({ "source": "daytime" })),
+            "charged" => f64::from(u8::from(self.state.charge_type.is_some())),
+            "firework" => f64::from(u8::from(self.state.charge_type.as_deref() == Some("rocket"))),
+            "filled" => self.state.fullness.unwrap_or(0.0),
             _ => 0.0,
         }
     }
@@ -742,7 +906,7 @@ fn block_item(path: &str) -> Option<String> {
 
 pub fn resolve(assets: &AssetStack, id: &str, ctx: &Context) -> ResolvedModel {
     let id = ns_id(id);
-    let ctx = &Context { id: if ctx.id.is_empty() { id.clone() } else { ctx.id.clone() }, ..ctx.clone() };
+    let ctx = &Context { id: if ctx.id.is_empty() { id.clone() } else { ctx.id.clone() }, used_holder: Cell::new(false), ..ctx.clone() };
     let (ns, path) = id.split_once(':').unwrap_or(("minecraft", &id));
     // item definitions exist since 1.21.4; packs for several versions ship both kinds
     let item_def = if uses_item_definitions(&assets.version) { assets.read_json(&format!("assets/{ns}/items/{path}.json")) } else { None };
@@ -804,6 +968,7 @@ pub fn resolve(assets: &AssetStack, id: &str, ctx: &Context) -> ResolvedModel {
     if resolved.kind == "special" && resolved.special.is_none() {
         resolved.special = Some("unknown".into());
     }
+    resolved.holder = ctx.used_holder.get();
     resolved
 }
 
@@ -888,7 +1053,7 @@ mod tests {
         } else {
             super::ModelState::from_components(&crate::nbt::snbt::parse_compound(state).unwrap(), 1)
         };
-        let ctx = super::Context { trim_material: trim.map(str::to_string), state, id: String::new() };
+        let ctx = super::Context { trim_material: trim.map(str::to_string), state, ..Default::default() };
         super::resolve(stack, id, &ctx).layers
     }
 
@@ -943,6 +1108,35 @@ mod tests {
         let old = crate::mc::assets::AssetStack { version: "1.21.3".into(), ..stack.clone() };
         assert!(picked(&old, "minecraft:paper", r#"{"minecraft:custom_model_data":{floats:[1.0f]}}"#, None).is_empty());
         assert!(super::uses_item_definitions("1.21.4") && super::uses_item_definitions("26.1.2") && !super::uses_item_definitions("1.20.1"));
+    }
+
+    #[test]
+    fn holder_properties() {
+        use super::{Context, Holder};
+        let holder = Holder {
+            dimension: "minecraft:overworld".into(),
+            pos: [0.0, 64.0, 0.0],
+            yaw: 0.0,
+            spawn: Some([0.0, 64.0, 100.0]),
+            day_time: Some(6000),
+            selected: true,
+            ..Default::default()
+        };
+        let ctx = Context { holder: Some(holder.clone()), ..Default::default() };
+        // spawn straight ahead (facing south): the needle points up (0, or just below 1)
+        let a = ctx.compass(&serde_json::json!({ "target": "spawn" }));
+        assert!(!(0.01..=0.99).contains(&a), "{a}");
+        assert!(ctx.used_holder.get());
+        // turned around: the needle points down
+        let back = Context { holder: Some(Holder { yaw: 180.0, ..holder.clone() }), ..Default::default() };
+        assert!((back.compass(&serde_json::json!({ "target": "spawn" })) - 0.5).abs() < 0.01);
+        // noon 0, midnight 0.5
+        assert!(ctx.time(&serde_json::json!({ "source": "daytime" })).abs() < 1e-9);
+        let night = Context { holder: Some(Holder { day_time: Some(18000), ..holder.clone() }), ..Default::default() };
+        assert!((night.time(&serde_json::json!({ "source": "daytime" })) - 0.5).abs() < 1e-9);
+        assert!(ctx.condition(&serde_json::json!({}), "selected"));
+        assert_eq!(super::local_time("yyyy", Some("UTC")).len(), 4);
+        assert_eq!(super::local_time("'Day' dd", None).len(), 6);
     }
 
     #[test]

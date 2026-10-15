@@ -47,6 +47,8 @@ pub struct WorldState {
     pub source: &'static str,
     /// Time of day in ticks (0 = sunrise, 6000 = noon, 18000 = midnight).
     pub time: Option<i64>,
+    /// Days passed (the moon phase), from the saved world.
+    pub day: Option<i64>,
     /// `clear`, `rain` or `thunder`
     pub weather: Option<String>,
     pub spawn: Option<Spawn>,
@@ -199,6 +201,7 @@ async fn from_files(fs: &dyn ServerFs, layout: &WorldLayout) -> WorldState {
         state.spawn = spawn_from_level(d);
         state.border = border_from_level(d);
         state.time = d.get_i64("DayTime").map(|t| t.rem_euclid(24000));
+        state.day = d.get_i64("DayTime").map(|t| t.div_euclid(24000));
         if let Some(raining) = d.get_bool("raining") {
             state.weather = Some(weather_name(raining, d.get_bool("thundering").unwrap_or(false)).into());
         }
@@ -227,6 +230,7 @@ async fn from_files(fs: &dyn ServerFs, layout: &WorldLayout) -> WorldState {
                 && let Some(ticks) = root.get_compound("data").and_then(|d| d.get_compound("minecraft:overworld")).and_then(|c| c.get_i64("total_ticks"))
             {
                 state.time = Some(ticks.rem_euclid(24000));
+                state.day = Some(ticks.div_euclid(24000));
                 break;
             }
         }

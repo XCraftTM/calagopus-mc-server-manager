@@ -28,6 +28,11 @@ All notable changes to this project are documented here. The format follows
   `condition`, `range_dispatch`), and the `overrides` of older models (custom model data, damage, trims). Custom
   items of plugin resource packs (ItemsAdder, Oraxen, Nexo, …) show their own models; flat parts of composite
   models stack.
+- Items in a player's inventory know their holder: compasses point to spawn, their lodestone or the last death
+  from the player's position and facing, clocks show the world's time, models can depend on the dimension or the
+  selected hotbar slot; loaded crossbows show their arrow or rocket, `local_time` uses the real time.
+- Resource pack overlays (folders per game version in `pack.mcmeta`) apply for the server's version, in packs,
+  texture packs and mods.
 
 ### Changed
 
