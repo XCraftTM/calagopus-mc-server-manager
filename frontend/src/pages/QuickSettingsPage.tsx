@@ -1,11 +1,13 @@
 import {
   faArrowDown,
   faArrowUp,
+  faCodeBranch,
   faEarthEurope,
   faFloppyDisk,
   faGamepad,
   faGaugeHigh,
   faGears,
+  faImage,
   faPlug,
   faPlus,
   faRotate,
@@ -21,6 +23,7 @@ import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import { Text, Textarea } from '@mantine/core';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router';
 import { httpErrorToHuman } from '@/api/axios.ts';
 import sendPowerAction from '@/api/server/sendPowerAction.ts';
 import ActionIcon from '@/elements/buttons/ActionIcon.tsx';
@@ -35,6 +38,7 @@ import Switch from '@/elements/input/Switch.tsx';
 import TextInput from '@/elements/input/TextInput.tsx';
 import Group from '@/elements/layout/Group.tsx';
 import Stack from '@/elements/layout/Stack.tsx';
+import Tabs from '@/elements/layout/Tabs.tsx';
 import Code from '@/elements/typography/Code.tsx';
 import { useKeyboardShortcut } from '@/plugins/quick-actions/useKeyboardShortcuts.ts';
 import { useServerCan } from '@/plugins/usePermissions.ts';
@@ -43,6 +47,7 @@ import McText from '../components/McText.tsx';
 import NumberInput from '../components/NumberField.tsx';
 import PluginBanner from '../components/PluginBanner.tsx';
 import ResourcePack from '../components/ResourcePack.tsx';
+import ServerVersion from '../components/ServerVersion.tsx';
 import WorldControls from '../components/WorldControls.tsx';
 import { api, qk } from '../lib/api.ts';
 import { parseFormatted } from '../lib/format.ts';
@@ -525,6 +530,17 @@ export default function QuickSettingsPage() {
 
   const info = data?.info;
   const live = players?.server ?? null;
+  const [params, setParams] = useSearchParams();
+  const defaultTab = can.settings ? 'settings' : 'info';
+  const tab = params.get('tab') ?? defaultTab;
+  const setTab = (v: string) =>
+    setParams(
+      (p) => {
+        p.set('tab', v);
+        return p;
+      },
+      { replace: true },
+    );
   const tps = live?.tps?.[0];
 
   return (
@@ -546,149 +562,176 @@ export default function QuickSettingsPage() {
       ) : (
         <Stack>
           <PluginBanner />
-          {can.settings && <SettingsForm icon={!!info.layout} />}
-          {can.settings && !info.is_proxy && (
-            <>
-              <Text fw={600} mt='md'>
-                {t('content.pack.tab', {})}
-              </Text>
-              <ResourcePack />
-            </>
-          )}
-          <Text fw={600} mt='md'>
-            {t('quick.serverInfo', {})}
-          </Text>
-          <div className='grid grid-cols-1 lg:grid-cols-2 gap-4'>
-            <TitleCard title={t('overview.software', {})} icon={<FontAwesomeIcon icon={faServer} />}>
-              <Stack gap='xs'>
-                <Row label={t('overview.softwareName', {})}>
-                  <Badge>{info.software ?? t('common.unknown', {})}</Badge>
-                </Row>
-                {info.is_proxy ? (
-                  <Row label={t('overview.proxyVersion', {})}>
-                    {info.plugin?.software_version ?? info.mcjars?.version ?? t('common.unknown', {})}
-                  </Row>
-                ) : (
-                  <Row label={t('overview.minecraftVersion', {})}>
-                    {info.minecraft_version ?? t('common.unknown', {})}
-                  </Row>
-                )}
-                {info.mcjars && (
-                  <>
-                    <Row label={t('overview.build', {})}>
-                      {info.mcjars.build}
-                      {info.mcjars.latest_build && info.mcjars.latest_build !== info.mcjars.build && (
-                        <Badge color='yellow' ml='xs'>
-                          {t('overview.newerBuild', { build: info.mcjars.latest_build })}
-                        </Badge>
+          <Tabs value={tab} onChange={(v) => setTab(v ?? defaultTab)} keepMounted={false}>
+            <Tabs.List>
+              {can.settings && (
+                <Tabs.Tab value='settings' leftSection={<FontAwesomeIcon icon={faSliders} />}>
+                  {t('quick.tabs.settings', {})}
+                </Tabs.Tab>
+              )}
+              {can.settings && !info.is_proxy && (
+                <Tabs.Tab value='pack' leftSection={<FontAwesomeIcon icon={faImage} />}>
+                  {t('quick.tabs.pack', {})}
+                </Tabs.Tab>
+              )}
+              {can.settings && can.mod.versions && (
+                <Tabs.Tab value='version' leftSection={<FontAwesomeIcon icon={faCodeBranch} />}>
+                  {t('quick.tabs.version', {})}
+                </Tabs.Tab>
+              )}
+              <Tabs.Tab value='info' leftSection={<FontAwesomeIcon icon={faServer} />}>
+                {t('quick.tabs.info', {})}
+              </Tabs.Tab>
+            </Tabs.List>
+            <Tabs.Panel value='settings' pt='md'>
+              {can.settings && <SettingsForm icon={!!info.layout} />}
+            </Tabs.Panel>
+            <Tabs.Panel value='pack' pt='md'>
+              {can.settings && !info.is_proxy && <ResourcePack />}
+            </Tabs.Panel>
+            <Tabs.Panel value='version' pt='md'>
+              {can.settings && can.mod.versions && <ServerVersion />}
+            </Tabs.Panel>
+            <Tabs.Panel value='info' pt='md'>
+              <div className='grid grid-cols-1 lg:grid-cols-2 gap-4'>
+                <TitleCard title={t('overview.software', {})} icon={<FontAwesomeIcon icon={faServer} />}>
+                  <Stack gap='xs'>
+                    <Row label={t('overview.softwareName', {})}>
+                      <Badge>{info.software ?? t('common.unknown', {})}</Badge>
+                    </Row>
+                    {info.is_proxy ? (
+                      <Row label={t('overview.proxyVersion', {})}>
+                        {info.plugin?.software_version ?? info.mcjars?.version ?? t('common.unknown', {})}
+                      </Row>
+                    ) : (
+                      <Row label={t('overview.minecraftVersion', {})}>
+                        {info.minecraft_version ?? t('common.unknown', {})}
+                      </Row>
+                    )}
+                    {info.mcjars && (
+                      <>
+                        <Row label={t('overview.build', {})}>
+                          {info.mcjars.build}
+                          {info.mcjars.latest_build && info.mcjars.latest_build !== info.mcjars.build && (
+                            <Badge color='yellow' ml='xs'>
+                              {t('overview.newerBuild', { build: info.mcjars.latest_build })}
+                            </Badge>
+                          )}
+                        </Row>
+                        {info.mcjars.java && <Row label={t('overview.java', {})}>{`Java ${info.mcjars.java}+`}</Row>}
+                      </>
+                    )}
+                    <Row label={t('overview.jar', {})}>{info.jar ? <Code>{info.jar}</Code> : '—'}</Row>
+                    {info.jar_sha256 && (
+                      <Row label='SHA-256'>
+                        <Code>{info.jar_sha256.slice(0, 16)}…</Code>
+                      </Row>
+                    )}
+                    <Text size='xs' c='dimmed'>
+                      {info.mcjars ? t('overview.detectedMcjars', {}) : t('overview.detectedFiles', {})}
+                    </Text>
+                  </Stack>
+                </TitleCard>
+
+                <TitleCard
+                  title={
+                    ['fabric', 'forge', 'neoforge'].includes(info.plugin_platform)
+                      ? t('overview.pluginMod', {})
+                      : t('overview.plugin', {})
+                  }
+                  icon={<FontAwesomeIcon icon={faPlug} />}
+                >
+                  <Stack gap='xs'>
+                    <Row label={t('overview.pluginStatus', {})}>
+                      {info.plugin ? (
+                        <Badge color='green'>{t('overview.connected', {})}</Badge>
+                      ) : info.plugin_installed ? (
+                        <Badge color='yellow'>{t('overview.installedOffline', {})}</Badge>
+                      ) : (
+                        <Badge color='gray'>{t('overview.notInstalled', {})}</Badge>
                       )}
                     </Row>
-                    {info.mcjars.java && <Row label={t('overview.java', {})}>{`Java ${info.mcjars.java}+`}</Row>}
-                  </>
-                )}
-                <Row label={t('overview.jar', {})}>{info.jar ? <Code>{info.jar}</Code> : '—'}</Row>
-                {info.jar_sha256 && (
-                  <Row label='SHA-256'>
-                    <Code>{info.jar_sha256.slice(0, 16)}…</Code>
-                  </Row>
-                )}
-                <Text size='xs' c='dimmed'>
-                  {info.mcjars ? t('overview.detectedMcjars', {}) : t('overview.detectedFiles', {})}
-                </Text>
-              </Stack>
-            </TitleCard>
+                    {info.plugin && (
+                      <>
+                        <Row label={t('overview.pluginVersion', {})}>{info.plugin.plugin_version}</Row>
+                        <Row
+                          label={t('overview.platform', {})}
+                        >{`${info.plugin.software} (${info.plugin.platform})`}</Row>
+                        {info.plugin.data_version && <Row label='DataVersion'>{info.plugin.data_version}</Row>}
+                      </>
+                    )}
+                    {!info.plugin && info.plugin_error && (
+                      <Text size='xs' c='dimmed'>
+                        {info.plugin_error}
+                      </Text>
+                    )}
+                  </Stack>
+                </TitleCard>
 
-            <TitleCard
-              title={
-                ['fabric', 'forge', 'neoforge'].includes(info.plugin_platform)
-                  ? t('overview.pluginMod', {})
-                  : t('overview.plugin', {})
-              }
-              icon={<FontAwesomeIcon icon={faPlug} />}
-            >
-              <Stack gap='xs'>
-                <Row label={t('overview.pluginStatus', {})}>
-                  {info.plugin ? (
-                    <Badge color='green'>{t('overview.connected', {})}</Badge>
-                  ) : info.plugin_installed ? (
-                    <Badge color='yellow'>{t('overview.installedOffline', {})}</Badge>
-                  ) : (
-                    <Badge color='gray'>{t('overview.notInstalled', {})}</Badge>
-                  )}
-                </Row>
-                {info.plugin && (
-                  <>
-                    <Row label={t('overview.pluginVersion', {})}>{info.plugin.plugin_version}</Row>
-                    <Row label={t('overview.platform', {})}>{`${info.plugin.software} (${info.plugin.platform})`}</Row>
-                    {info.plugin.data_version && <Row label='DataVersion'>{info.plugin.data_version}</Row>}
-                  </>
+                {live && (
+                  <TitleCard title={t('overview.performance', {})} icon={<FontAwesomeIcon icon={faGaugeHigh} />}>
+                    <Stack gap='xs'>
+                      {tps !== undefined && (
+                        <Row label='TPS'>
+                          <Badge color={tps >= 19 ? 'green' : tps >= 15 ? 'yellow' : 'red'}>
+                            {live.tps!.map((v) => v.toFixed(1)).join(' / ')}
+                          </Badge>
+                        </Row>
+                      )}
+                      {live.mspt !== undefined && <Row label='MSPT'>{live.mspt.toFixed(1)} ms</Row>}
+                      {live.memory_max !== undefined && (
+                        <Row
+                          label={t('overview.memory', {})}
+                        >{`${bytes(live.memory_used)} / ${bytes(live.memory_max)}`}</Row>
+                      )}
+                      <Row
+                        label={t('overview.players', {})}
+                      >{`${players?.online_count ?? 0} / ${live.max_players ?? '?'}`}</Row>
+                      {live.uptime_ms !== undefined && (
+                        <Row label={t('overview.uptime', {})}>{formatDuration(live.uptime_ms)}</Row>
+                      )}
+                      {live.plugins !== undefined && <Row label={t('overview.pluginCount', {})}>{live.plugins}</Row>}
+                    </Stack>
+                  </TitleCard>
                 )}
-                {!info.plugin && info.plugin_error && (
-                  <Text size='xs' c='dimmed'>
-                    {info.plugin_error}
-                  </Text>
+
+                {!live && players?.ping && (
+                  <TitleCard title={t('overview.status', {})} icon={<FontAwesomeIcon icon={faGaugeHigh} />}>
+                    <Stack gap='xs'>
+                      <McText component={players.ping.motd} scale={2} />
+                      <Row label={t('overview.players', {})}>{`${players.ping.online} / ${players.ping.max}`}</Row>
+                      {players.ping.version && (
+                        <Row label={t('overview.reportedVersion', {})}>{players.ping.version}</Row>
+                      )}
+                    </Stack>
+                  </TitleCard>
                 )}
-              </Stack>
-            </TitleCard>
 
-            {live && (
-              <TitleCard title={t('overview.performance', {})} icon={<FontAwesomeIcon icon={faGaugeHigh} />}>
-                <Stack gap='xs'>
-                  {tps !== undefined && (
-                    <Row label='TPS'>
-                      <Badge color={tps >= 19 ? 'green' : tps >= 15 ? 'yellow' : 'red'}>
-                        {live.tps!.map((v) => v.toFixed(1)).join(' / ')}
-                      </Badge>
-                    </Row>
-                  )}
-                  {live.mspt !== undefined && <Row label='MSPT'>{live.mspt.toFixed(1)} ms</Row>}
-                  {live.memory_max !== undefined && (
-                    <Row
-                      label={t('overview.memory', {})}
-                    >{`${bytes(live.memory_used)} / ${bytes(live.memory_max)}`}</Row>
-                  )}
-                  <Row
-                    label={t('overview.players', {})}
-                  >{`${players?.online_count ?? 0} / ${live.max_players ?? '?'}`}</Row>
-                  {live.uptime_ms !== undefined && (
-                    <Row label={t('overview.uptime', {})}>{formatDuration(live.uptime_ms)}</Row>
-                  )}
-                  {live.plugins !== undefined && <Row label={t('overview.pluginCount', {})}>{live.plugins}</Row>}
-                </Stack>
-              </TitleCard>
-            )}
-
-            {!live && players?.ping && (
-              <TitleCard title={t('overview.status', {})} icon={<FontAwesomeIcon icon={faGaugeHigh} />}>
-                <Stack gap='xs'>
-                  <McText component={players.ping.motd} scale={2} />
-                  <Row label={t('overview.players', {})}>{`${players.ping.online} / ${players.ping.max}`}</Row>
-                  {players.ping.version && <Row label={t('overview.reportedVersion', {})}>{players.ping.version}</Row>}
-                </Stack>
-              </TitleCard>
-            )}
-
-            {info.layout && (
-              <TitleCard title={t('overview.world', {})} icon={<FontAwesomeIcon icon={faEarthEurope} />}>
-                <Stack gap='xs'>
-                  <Row label={t('overview.levelName', {})}>{info.layout.level_name}</Row>
-                  <Row label={t('overview.layout', {})}>
-                    <Badge color={info.layout.kind === 'modern' ? 'blue' : 'gray'}>
-                      {info.layout.kind === 'modern' ? t('overview.layoutModern', {}) : t('overview.layoutLegacy', {})}
-                    </Badge>
-                  </Row>
-                  <Row label={t('overview.playerData', {})}>
-                    <Code>{info.layout.player_data}</Code>
-                  </Row>
-                  {info.layout.dimensions.map((d) => (
-                    <Row key={d.id} label={names.dimension(d.id)}>
-                      <Code>{d.path}</Code>
-                    </Row>
-                  ))}
-                </Stack>
-              </TitleCard>
-            )}
-          </div>
+                {info.layout && (
+                  <TitleCard title={t('overview.world', {})} icon={<FontAwesomeIcon icon={faEarthEurope} />}>
+                    <Stack gap='xs'>
+                      <Row label={t('overview.levelName', {})}>{info.layout.level_name}</Row>
+                      <Row label={t('overview.layout', {})}>
+                        <Badge color={info.layout.kind === 'modern' ? 'blue' : 'gray'}>
+                          {info.layout.kind === 'modern'
+                            ? t('overview.layoutModern', {})
+                            : t('overview.layoutLegacy', {})}
+                        </Badge>
+                      </Row>
+                      <Row label={t('overview.playerData', {})}>
+                        <Code>{info.layout.player_data}</Code>
+                      </Row>
+                      {info.layout.dimensions.map((d) => (
+                        <Row key={d.id} label={names.dimension(d.id)}>
+                          <Code>{d.path}</Code>
+                        </Row>
+                      ))}
+                    </Stack>
+                  </TitleCard>
+                )}
+              </div>
+            </Tabs.Panel>
+          </Tabs>
         </Stack>
       )}
     </ServerContentContainer>

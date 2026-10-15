@@ -24,6 +24,10 @@ import type {
   InventoryOp,
   ItemView,
   MapIndex,
+  McjarsBuild,
+  McjarsPage,
+  McjarsType,
+  McjarsVersion,
   ModpackStatus,
   NbtFileData,
   NbtNode,
@@ -44,6 +48,7 @@ import type {
   TexturePackLimits,
   TexturePackList,
   TexturePackPreferences,
+  VersionJob,
   WorldAction,
   WorldGeneration,
   WorldGroupStats,
@@ -251,6 +256,33 @@ export const api = {
 
 type ContentTargetResponse = { target: ContentTarget; software: string[] };
 
+export const versionsApi = {
+  types: async (server: string) =>
+    (await axiosInstance.get<{ types: Record<string, Record<string, McjarsType>> }>(`${base(server)}/versions/types`))
+      .data.types,
+  installed: async (server: string) =>
+    (
+      await axiosInstance.get<{
+        installed: { build: McjarsBuild; latest: McjarsBuild; version: { java: number } } | null;
+        job: VersionJob | null;
+      }>(`${base(server)}/versions/installed`)
+    ).data,
+  versions: async (server: string, type: string, page: number, search: string) =>
+    (
+      await axiosInstance.get<McjarsPage<McjarsVersion>>(`${base(server)}/versions/types/${encodeURIComponent(type)}`, {
+        params: { page, search },
+      })
+    ).data,
+  builds: async (server: string, type: string, version: string) =>
+    (
+      await axiosInstance.get<McjarsPage<McjarsBuild>>(
+        `${base(server)}/versions/types/${encodeURIComponent(type)}/${encodeURIComponent(version)}`,
+      )
+    ).data,
+  install: async (server: string, request: { build: string; wipe: boolean; accept_eula: boolean }) =>
+    axiosInstance.post(`${base(server)}/versions/install`, request),
+};
+
 export const configsApi = {
   dir: async (server: string, path: string) =>
     (await axiosInstance.get<{ entries: ConfigDirEntry[] }>(`${base(server)}/configs/dir`, { params: { path } })).data
@@ -432,4 +464,10 @@ export const adminApi = {
       .data.settings,
   clearCache: async () => axiosInstance.delete(`/api/admin/extensions/${PACKAGE}/cache`),
   eggs: async () => (await axiosInstance.get<{ eggs: AdminEgg[] }>(`/api/admin/extensions/${PACKAGE}/eggs`)).data.eggs,
+  versionTypes: async () =>
+    (
+      await axiosInstance.get<{ types: Record<string, Record<string, McjarsType>> }>(
+        `/api/admin/extensions/${PACKAGE}/version-types`,
+      )
+    ).data.types,
 };

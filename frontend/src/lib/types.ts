@@ -445,6 +445,59 @@ export interface NbtFileData {
   needs_stop: boolean;
 }
 
+export interface McjarsType {
+  name: string;
+  icon: string;
+  color: string;
+  homepage: string;
+  deprecated: boolean;
+  experimental: boolean;
+  description: string;
+  builds: number;
+  versions: { minecraft: number; project: number };
+}
+
+export interface McjarsBuild {
+  uuid: string;
+  type: string;
+  experimental: boolean;
+  name: string;
+  version_id: string | null;
+  project_version_id: string | null;
+  changes?: string[];
+  created: string | null;
+}
+
+export interface McjarsVersion {
+  id: string;
+  type: 'RELEASE' | 'SNAPSHOT' | string;
+  supported: boolean;
+  java: number;
+  builds: number;
+  created: string;
+  latest: McjarsBuild;
+}
+
+export interface McjarsPage<T> {
+  total: number;
+  per_page: number;
+  page: number;
+  data: T[];
+}
+
+export interface VersionJob {
+  step: 'stopping' | 'cleaning' | 'installing' | 'configuring' | 'starting' | 'done' | 'failed';
+  software: string;
+  version: string;
+  build: string;
+  done: number;
+  total: number;
+  error: string | null;
+  started: number;
+  finished: number | null;
+  changed: string[];
+}
+
 export interface BulkResult {
   results: { uuid?: string; name?: string; ok: boolean; channel?: string; error?: string }[];
   succeeded: number;
@@ -669,6 +722,8 @@ export interface ExtensionSettings {
   disabled_modules: ModuleName[];
   egg_mode: 'auto' | 'allow' | 'deny';
   eggs: string[];
+  version_types_hidden: string[];
+  version_type_eggs: { egg: string; types: string[] }[];
 }
 
 export const MODULES = [
@@ -682,6 +737,7 @@ export const MODULES = [
   'worlds',
   'content',
   'quick_settings',
+  'versions',
   'configs',
 ] as const;
 export type ModuleName = (typeof MODULES)[number];

@@ -1,4 +1,4 @@
-import { faBroom, faFloppyDisk } from '@fortawesome/free-solid-svg-icons';
+import { faBroom, faFloppyDisk, faPlus, faTrash } from '@fortawesome/free-solid-svg-icons';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import { Radio, Text } from '@mantine/core';
 import { useQueryClient } from '@tanstack/react-query';
@@ -8,6 +8,7 @@ import Button from '@/elements/buttons/Button.tsx';
 import TitleCard from '@/elements/data-display/TitleCard.tsx';
 import Spinner from '@/elements/feedback/Spinner.tsx';
 import MultiSelect from '@/elements/input/MultiSelect.tsx';
+import Select from '@/elements/input/Select.tsx';
 import Switch from '@/elements/input/Switch.tsx';
 import TextInput from '@/elements/input/TextInput.tsx';
 import Group from '@/elements/layout/Group.tsx';
@@ -150,6 +151,99 @@ function ServersCard({
   );
 }
 
+/** Which software users can install, and the egg a server moves to for a software. */
+function VersionsCard({
+  settings,
+  setSettings,
+}: {
+  settings: ExtensionSettings;
+  setSettings: (s: ExtensionSettings) => void;
+}) {
+  const { t } = useExtTranslations();
+  const { addToast } = useToast();
+  const [types, setTypes] = useState<{ group: string; items: { value: string; label: string }[] }[] | null>(null);
+  const [eggs, setEggs] = useState<AdminEgg[]>([]);
+  useEffect(() => {
+    adminApi
+      .versionTypes()
+      .then((all) =>
+        setTypes(
+          Object.entries(all).map(([group, list]) => ({
+            group,
+            items: Object.entries(list).map(([id, tp]) => ({ value: id, label: tp.name })),
+          })),
+        ),
+      )
+      .catch((e) => addToast(httpErrorToHuman(e), 'error'));
+    adminApi
+      .eggs()
+      .then(setEggs)
+      .catch(() => undefined);
+  }, []);
+  const rows = settings.version_type_eggs;
+  const setRows = (r: typeof rows) => setSettings({ ...settings, version_type_eggs: r });
+  return (
+    <TitleCard title={t('config.versions', {})}>
+      <Stack>
+        <Text size='xs' c='dimmed'>
+          {t('config.versionsHelp', {})}
+        </Text>
+        <MultiSelect
+          label={t('config.versionsHidden', {})}
+          description={t('config.versionsHiddenHelp', {})}
+          searchable
+          clearable
+          data={types ?? []}
+          disabled={!types}
+          value={settings.version_types_hidden}
+          onChange={(v) => setSettings({ ...settings, version_types_hidden: v })}
+        />
+        <Text fw={600} size='sm'>
+          {t('config.versionsEggs', {})}
+        </Text>
+        <Text size='xs' c='dimmed'>
+          {t('config.versionsEggsHelp', {})}
+        </Text>
+        {rows.map((row, i) => (
+          <Group key={`${row.egg}-${i}`} gap='xs' align='flex-end' wrap='nowrap'>
+            <Select
+              className='w-64'
+              label={t('config.versionsEgg', {})}
+              searchable
+              value={row.egg}
+              data={eggs.map((e) => ({ value: e.uuid, label: e.nest ? `${e.nest} / ${e.name}` : e.name }))}
+              onChange={(v) => v && setRows(rows.map((r, j) => (j === i ? { ...r, egg: v } : r)))}
+            />
+            <MultiSelect
+              className='flex-1'
+              label={t('config.versionsTypes', {})}
+              searchable
+              data={types ?? []}
+              value={row.types}
+              onChange={(v) => setRows(rows.map((r, j) => (j === i ? { ...r, types: v } : r)))}
+            />
+            <Button variant='subtle' color='red' onClick={() => setRows(rows.filter((_, j) => j !== i))}>
+              <FontAwesomeIcon icon={faTrash} />
+            </Button>
+          </Group>
+        ))}
+        <Button
+          className='w-fit!'
+          variant='light'
+          leftSection={<FontAwesomeIcon icon={faPlus} />}
+          disabled={eggs.length === 0}
+          onClick={() => {
+            const first = eggs[0]?.uuid;
+            if (first) setRows([...rows, { egg: first, types: [] }]);
+          }}
+        >
+          {t('config.versionsAddEgg', {})}
+        </Button>
+      </Stack>
+    </TitleCard>
+  );
+}
+
 export default function ConfigurationPage() {
   const { t } = useExtTranslations();
   const { addToast } = useToast();
@@ -224,6 +318,7 @@ export default function ConfigurationPage() {
       </ConfirmationModal>
       <ModulesCard settings={settings} setSettings={setSettings} />
       <ServersCard settings={settings} setSettings={setSettings} />
+      <VersionsCard settings={settings} setSettings={setSettings} />
       <TitleCard title={t('config.lookups', {})}>
         <Stack>
           <Switch

@@ -37,6 +37,16 @@ pub struct ExtensionSettingsData {
     /// without the listed eggs.
     pub egg_mode: EggMode,
     pub eggs: Vec<uuid::Uuid>,
+    /// Server version installs: software types (mcjars.app ids) not offered.
+    pub version_types_hidden: Vec<compact_str::CompactString>,
+    /// Server version installs: the egg a server moves to when it gets one of these types.
+    pub version_type_eggs: Vec<TypeEgg>,
+}
+
+#[derive(utoipa::ToSchema, Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct TypeEgg {
+    pub egg: uuid::Uuid,
+    pub types: Vec<compact_str::CompactString>,
 }
 
 #[derive(utoipa::ToSchema, Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -86,6 +96,8 @@ impl Default for ExtensionSettingsData {
             disabled_modules: Vec::new(),
             egg_mode: EggMode::Auto,
             eggs: Vec::new(),
+            version_types_hidden: Vec::new(),
+            version_type_eggs: Vec::new(),
         }
     }
 }
@@ -113,6 +125,9 @@ impl ExtensionSettingsData {
         }
         if self.eggs.len() > 500 {
             errors.push("eggs: at most 500 eggs".into());
+        }
+        if self.version_types_hidden.len() > 200 || self.version_type_eggs.len() > 100 {
+            errors.push("version settings: too many entries".into());
         }
         if self.cache_directory.len() > 512 || self.cache_directory.contains('\0') {
             errors.push("cache_directory: invalid path".into());
@@ -149,7 +164,9 @@ impl SettingsSerializeExt for ExtensionSettingsData {
             .write_raw_setting("luckperms", self.luckperms.to_compact_string())
             .write_raw_setting("disabled_modules", self.disabled_modules.join(",").to_compact_string())
             .write_raw_setting("egg_mode", self.egg_mode.as_str().to_compact_string())
-            .write_raw_setting("eggs", self.eggs.iter().map(|u| u.to_string()).collect::<Vec<_>>().join(",").to_compact_string()))
+            .write_raw_setting("eggs", self.eggs.iter().map(|u| u.to_string()).collect::<Vec<_>>().join(",").to_compact_string())
+            .write_serde_setting("version_types_hidden", &self.version_types_hidden)?
+            .write_serde_setting("version_type_eggs", &self.version_type_eggs)?)
     }
 }
 
@@ -188,6 +205,8 @@ impl SettingsDeserializeExt for ExtensionSettingsDataDeserializer {
                         .collect()
                 })
                 .unwrap_or_default(),
+            version_types_hidden: d.read_serde_setting("version_types_hidden").unwrap_or_default(),
+            version_type_eggs: d.read_serde_setting("version_type_eggs").unwrap_or_default(),
             egg_mode: d.take_raw_setting("egg_mode").map(|s| EggMode::parse(&s)).unwrap_or_default(),
             eggs: d
                 .take_raw_setting("eggs")

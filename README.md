@@ -86,7 +86,7 @@ helper mod for Fabric, Quilt, Forge and NeoForge.
 
 **Admin settings**
 - Switch single modules off for the whole panel (players, inventories, moderation, notes, bulk actions, chat, map,
-  worlds, content, quick settings, configs); the panel then refuses their requests too
+  worlds, content, quick settings, server versions, configs); the panel then refuses their requests too
 - Choose the servers that get the Minecraft section: detected by egg, only listed eggs, or detected except listed eggs
 
 **Chat and Quick Settings**
@@ -94,6 +94,12 @@ helper mod for Fabric, Quilt, Forge and NeoForge.
   single players (they answer with `/panelreply`)
 - Quick Settings: MOTD (with preview), difficulty, default game mode, whitelist, view distance, … each with a
   description; applied live where possible, otherwise with a restart button; the server icon
+- Quick Settings has tabs: **Settings**, **Resource pack**, **Server version**, **Server information**
+- **Server version**: every server software [mcjars.app](https://mcjars.app) knows (Paper, Purpur, Fabric, Forge,
+  NeoForge, Velocity, …) by category, their versions and builds with change notes; the running build is marked and
+  newer builds offered. Installing stops the server, runs the build's install steps, follows the build's Java
+  version with the Docker image, optionally accepts the EULA or starts clean, and starts the server again. Admins can
+  hide software and move servers to another egg per software (e.g. a proxy egg for Velocity)
 - **Resource pack** (in Quick Settings): what players get (icon, description, format, size, SHA-1 check), its
   `server.properties` settings, and hosting a pack from the server's files in the panel's own assets (one per server)
 
@@ -186,7 +192,7 @@ all) and picks the right one. They come from one source with version conditions 
 | `mc-manager.map` | The world map |
 | `mc-manager.plugin` | Installing the helper plugin |
 | `mc-manager.chat` | Reading the chat and sending messages under one's own panel name |
-| `mc-manager.settings` | Changing common server.properties keys, game rules, time, weather, spawn, border, the icon and the resource pack (Quick Settings) |
+| `mc-manager.settings` | Changing common server.properties keys, game rules, time, weather, spawn, border, the icon and the resource pack (Quick Settings); installing server versions (also needs `files.update`, starting clean `files.delete`) |
 | `mc-manager.content` | Browsing, installing, updating, disabling and removing plugins, mods, datapacks and modpacks; content settings |
 | `mc-manager.configs` | The config editor (reading also needs the panel's `files.read-content`, saving `files.update`) |
 

@@ -99,7 +99,7 @@ impl Ctx {
         INFO_CACHE.lock().remove(&self.server.uuid);
     }
 
-    async fn variables(&self) -> Vec<(String, String)> {
+    pub(crate) async fn variables(&self) -> Vec<(String, String)> {
         match shared::models::server_variable::ServerVariable::all_by_server_uuid_egg_uuid(
             &self.state.database,
             self.server.uuid,

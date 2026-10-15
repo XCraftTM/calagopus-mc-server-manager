@@ -86,6 +86,21 @@ async fn list_eggs(state: GetState, permissions: GetPermissionManager) -> ApiRes
     ApiResponse::new_serialized(json!({ "eggs": list })).ok()
 }
 
+/// Every server software mcjars.app knows, for hiding types and assigning eggs to them.
+async fn version_types(state: GetState, permissions: GetPermissionManager) -> ApiResponseResult {
+    permissions.has_admin_permission("extensions.read")?;
+    #[derive(serde::Serialize, serde::Deserialize)]
+    struct Cached(serde_json::Value);
+    let client = state.client.clone();
+    let v: Cached = crate::content::cached(&state, "dev.xcrafttm.mcmanager::versions::admin-types", 3600, false, || async move {
+        let r = client.get("https://mcjars.app/api/v2/types").timeout(std::time::Duration::from_secs(15)).send().await?.error_for_status()?;
+        Ok(Cached(r.json().await?))
+    })
+    .await
+    .map_err(|e| ApiResponse::error(format!("{e:#}")))?;
+    ApiResponse::new_serialized(json!({ "types": v.0["types"] })).ok()
+}
+
 fn dir_size(path: &std::path::Path) -> u64 {
     let mut total = 0;
     let mut stack = vec![path.to_path_buf()];
@@ -107,6 +122,7 @@ pub fn router(state: &State) -> OpenApiRouter<State> {
         .route("/settings", get(get_settings).put(put_settings))
         .route("/cache", axum::routing::delete(clear_cache))
         .route("/eggs", get(list_eggs))
+        .route("/version-types", get(version_types))
         .nest("/texture-packs", super::texture_packs::admin_router(state))
         .with_state(state.clone())
 }

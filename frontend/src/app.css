@@ -1821,3 +1821,35 @@
 .mcm-nbt-add {
   padding: 2px 0 6px;
 }
+
+/* server versions */
+.mcm-version-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(16rem, 1fr));
+  gap: 8px;
+}
+.mcm-version-card {
+  cursor: pointer;
+  transition: border-color 120ms ease;
+}
+.mcm-version-card:hover {
+  border-color: var(--mantine-primary-color-filled);
+}
+.mcm-version-card-installed,
+.mcm-version-current {
+  box-shadow: inset 4px 0 0 var(--mantine-color-green-6);
+}
+.mcm-version-outdated {
+  box-shadow: inset 4px 0 0 var(--mantine-color-yellow-6);
+}
+.mcm-version-changes {
+  max-height: 10rem;
+  overflow-y: auto;
+  padding: 8px 10px;
+  border-radius: var(--mantine-radius-sm);
+  background: var(--mantine-color-default);
+}
+.mcm-version-changes ul {
+  padding-left: 1rem;
+  list-style: disc;
+}

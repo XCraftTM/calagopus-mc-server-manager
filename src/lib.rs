@@ -34,6 +34,7 @@ mod server_pack;
 mod settings;
 mod templates;
 mod texture_packs;
+mod versions;
 mod wings;
 mod worlds;
 mod world_ops;

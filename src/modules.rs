@@ -23,6 +23,7 @@ pub const MODULES: &[&str] = &[
     "worlds",
     "content",
     "quick_settings",
+    "versions",
     "configs",
 ];
 
@@ -89,6 +90,7 @@ pub fn module_for_path(rel: &str) -> Option<&'static str> {
         "worlds" => "worlds",
         "content" => "content",
         "quick-settings" => "quick_settings",
+        "versions" => "versions",
         "configs" => "configs",
         _ => return None,
     })

@@ -47,6 +47,8 @@ The sidebar section **Minecraft** is built to grow. Done so far: **Players** (li
 - [x] Difficulty, game mode, PvP, whitelist, max players, MOTD (with the game's text renderer),
       view/simulation distance, server icon upload with preview
 - [x] Time and weather control, world border, spawn point
+- [x] Server versions from mcjars.app (install, update, Java image, egg per software)
+- [x] Resource pack preview, settings and hosting
 
 ## Worlds
 

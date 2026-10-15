@@ -1571,6 +1571,70 @@ async fn configs_save_nbt(
     json(json!({ "sha256": sha }))
 }
 
+// ---------------------------------------------------------------- server versions
+
+async fn version_types(state: GetState, permissions: GetPermissionManager, server: GetServer) -> ApiResponseResult {
+    permissions.has_server_permission(P_SETTINGS)?;
+    let ctx = ctx(&state, server).await?;
+    json(json!({ "types": crate::versions::types(&ctx).await.map_err(|e| bad(format!("{e:#}")))? }))
+}
+
+async fn version_installed(state: GetState, permissions: GetPermissionManager, server: GetServer) -> ApiResponseResult {
+    permissions.has_server_permission(P_SETTINGS)?;
+    let ctx = ctx(&state, server).await?;
+    json(json!({ "installed": crate::versions::installed(&ctx).await.map_err(|e| bad(format!("{e:#}")))?, "job": crate::versions::job(ctx.uuid()) }))
+}
+
+#[derive(Deserialize)]
+struct VersionListQuery {
+    #[serde(default)]
+    page: Option<u32>,
+    #[serde(default)]
+    search: String,
+}
+
+async fn version_versions(
+    state: GetState,
+    permissions: GetPermissionManager,
+    server: GetServer,
+    Path((_, kind)): Path<(String, String)>,
+    Query(q): Query<VersionListQuery>,
+) -> ApiResponseResult {
+    permissions.has_server_permission(P_SETTINGS)?;
+    let ctx = ctx(&state, server).await?;
+    json(crate::versions::versions(&ctx, &kind, q.page.unwrap_or(1), &q.search).await.map_err(|e| bad(format!("{e:#}")))?)
+}
+
+async fn version_builds(
+    state: GetState,
+    permissions: GetPermissionManager,
+    server: GetServer,
+    Path((_, kind, version)): Path<(String, String, String)>,
+    Query(q): Query<VersionListQuery>,
+) -> ApiResponseResult {
+    permissions.has_server_permission(P_SETTINGS)?;
+    let ctx = ctx(&state, server).await?;
+    json(crate::versions::builds(&ctx, &kind, &version, &q.search).await.map_err(|e| bad(format!("{e:#}")))?)
+}
+
+async fn version_install(
+    state: GetState,
+    permissions: GetPermissionManager,
+    server: GetServer,
+    logger: GetServerActivityLogger,
+    shared::Payload(data): shared::Payload<crate::versions::InstallRequest>,
+) -> ApiResponseResult {
+    permissions.has_server_permission(P_SETTINGS)?;
+    permissions.has_server_permission("files.update")?;
+    if data.wipe {
+        permissions.has_server_permission("files.delete")?;
+    }
+    let ctx = ctx(&state, server).await?;
+    crate::versions::start_install(&ctx, data.clone()).await.map_err(|e| bad(format!("{e:#}")))?;
+    logger.log("server:mcmanager.version-install", json!({ "build": data.build, "wipe": data.wipe, "accept_eula": data.accept_eula })).await;
+    json(json!({}))
+}
+
 pub fn router(state: &State) -> OpenApiRouter<State> {
     OpenApiRouter::new()
         .route("/overview", get(overview))
@@ -1639,6 +1703,11 @@ pub fn router(state: &State) -> OpenApiRouter<State> {
         .route("/configs/dir", get(configs_dir))
         .route("/configs/file", get(configs_file).put(configs_save_text).patch(configs_save_changes))
         .route("/configs/nbt", get(configs_nbt).put(configs_save_nbt))
+        .route("/versions/types", get(version_types))
+        .route("/versions/installed", get(version_installed))
+        .route("/versions/install", post(version_install))
+        .route("/versions/types/{type}", get(version_versions))
+        .route("/versions/types/{type}/{version}", get(version_builds))
         .route("/features", get(features))
         .route_layer(axum::middleware::from_fn_with_state(state.clone(), crate::modules::guard))
         .with_state(state.clone())
