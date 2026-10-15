@@ -222,8 +222,27 @@ export default function WorldMap({
     return () => ro.disconnect();
   }, []);
 
+  // following a moving centre (the Location tab): short moves glide like the heads do, so the
+  // followed head stays put on screen; a new dimension or a long jump moves the view at once
+  const followed = useRef<{ dimension: string } | null>(null);
   useEffect(() => {
-    if (center) setView((v) => ({ ...v, x: center[0], z: center[1] }));
+    if (!center) return;
+    const from = viewRef.current;
+    const sameDimension = followed.current?.dimension === dimension;
+    followed.current = { dimension };
+    if (!sameDimension || Math.hypot(center[0] - from.x, center[1] - from.z) > 64) {
+      setView((v) => ({ ...v, x: center[0], z: center[1] }));
+      return;
+    }
+    const start = performance.now();
+    let raf = 0;
+    const step = () => {
+      const t = Math.min(1, (performance.now() - start) / GLIDE_MS);
+      setView((v) => ({ ...v, x: from.x + (center[0] - from.x) * t, z: from.z + (center[1] - from.z) * t }));
+      if (t < 1) raf = requestAnimationFrame(step);
+    };
+    raf = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(raf);
   }, [center?.[0], center?.[1], dimension]);
 
   const toWorld = useCallback(

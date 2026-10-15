@@ -18,7 +18,7 @@ import { useUserSetting } from '@/lib/userSettings.ts';
 import { api, qk } from '../lib/api.ts';
 import { useLangFns } from '../lib/gameData.ts';
 import { useCan, useOverview, usePlayer, usePlayerMutations, usePlayers, useServerUuid } from '../lib/hooks.ts';
-import { useLiveStream } from '../lib/stream.ts';
+import { useLivePositions, useLiveStream } from '../lib/stream.ts';
 import type { PlayerSummary } from '../lib/types.ts';
 import { useExtTranslations } from '../translations.ts';
 
@@ -26,12 +26,6 @@ import { PlayerHead } from './Skin.tsx';
 import StatBars from './StatBars.tsx';
 import TeleportForm, { type TeleportTarget } from './TeleportForm.tsx';
 import WorldMap, { type MapMarker } from './WorldMap.tsx';
-
-/** The `positions` stream topic: online players several times a second. */
-interface LivePositions {
-  players: { uuid: string; pos: [number, number, number]; yaw: number | null; dimension: string | null }[];
-  live: boolean;
-}
 
 const BOOL = z.boolean();
 
@@ -200,12 +194,7 @@ export default function MapView() {
   const [selected, setSelected] = useState<string | null>(null);
   // the player list, the selected player and, several times a second, where everybody is
   useLiveStream(server, ['players', 'positions', ...(selected ? [`player:${selected}`] : [])]);
-  // only the stream fills this (no request of its own)
-  const { data: positions } = useQuery<LivePositions | null>({
-    queryKey: qk(server, 'positions'),
-    queryFn: () => null,
-    enabled: false,
-  });
+  const positions = useLivePositions(server);
   const [teleporting, setTeleporting] = useState(false);
   const [target, setTarget] = useState<TeleportTarget>({ dimension: 'minecraft:overworld', x: 0, y: '', z: 0 });
   const pregen = usePregeneration(!!index?.enabled);

@@ -1,4 +1,4 @@
-import { useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect } from 'react';
 import { base, qk } from './api.ts';
 
@@ -56,4 +56,16 @@ export function useLiveStream(server: string, topics: string[]) {
       off();
     };
   }, [server, key, client]);
+}
+
+/** The `positions` topic: online players, several times a second. */
+export interface LivePositions {
+  players: { uuid: string; pos: [number, number, number]; yaw: number | null; dimension: string | null }[];
+  live: boolean;
+}
+
+/** The latest fast positions (filled by a stream following `positions` only, never fetched). */
+export function useLivePositions(server: string) {
+  return useQuery<LivePositions | null>({ queryKey: qk(server, 'positions'), queryFn: () => null, enabled: false })
+    .data;
 }

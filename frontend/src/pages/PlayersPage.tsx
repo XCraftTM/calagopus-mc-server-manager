@@ -668,14 +668,16 @@ export default function PlayersPage() {
   const { player } = useParams<{ player?: string }>();
   const { data } = usePlayers();
   // the list, the open player and the world (clocks, compasses) arrive over one live stream
+  const [params] = useSearchParams();
   useLiveStream(useServerUuid(), [
     'players',
     ...(player ? [`player:${player}`] : []),
+    // the Location tab's map: positions several times a second
+    ...(player && params.get('tab') === 'location' ? ['positions'] : []),
     ...(can.settings ? ['world'] : []),
   ]);
   const [search, setSearch] = useState('');
   const prefs = useListPrefs();
-  const [params] = useSearchParams();
   const server = useServerUuid();
   const navigate = useNavigate();
   // the docked layout needs about 1280px (the same breakpoint as the CSS)

@@ -15,6 +15,7 @@ import WorldMap, { type MapMarker } from '../../components/WorldMap.tsx';
 import { api, qk } from '../../lib/api.ts';
 import { useLangFns } from '../../lib/gameData.ts';
 import { useCan, useOverview, usePlayerMutations, useServerUuid } from '../../lib/hooks.ts';
+import { useLivePositions } from '../../lib/stream.ts';
 import type { Location, PlayerDetail } from '../../lib/types.ts';
 import { useExtTranslations } from '../../translations.ts';
 
@@ -38,19 +39,26 @@ export default function LocationTab({ detail }: { detail: PlayerDetail }) {
     y: view.pos[1],
     z: view.pos[2],
   });
-  useEffect(() => setShown(view.dimension), [view.dimension]);
+  // the fast positions (4 a second, while this tab is open) win over the player data's
+  const live = useLivePositions(server)?.players.find((p) => p.uuid === view.uuid);
+  const here = {
+    pos: live?.pos ?? view.pos,
+    yaw: live?.yaw ?? view.rotation[0],
+    dimension: live?.dimension ?? view.dimension,
+  };
+  useEffect(() => setShown(here.dimension), [here.dimension]);
 
   const dims = overview?.info.layout?.dimensions.map((d) => d.id) ?? [view.dimension];
   const dim = index?.dimensions.find((d) => d.id === shown);
 
   const markers: MapMarker[] = useMemo(() => {
     const list: MapMarker[] = [];
-    if (view.dimension === shown) {
+    if (here.dimension === shown) {
       list.push({
         id: 'player',
-        x: view.pos[0],
-        z: view.pos[2],
-        yaw: view.rotation[0],
+        x: here.pos[0],
+        z: here.pos[2],
+        yaw: here.yaw,
         label: detail.summary.name ?? view.uuid,
         highlight: true,
         icon: <PlayerHead uuid={view.uuid} name={detail.summary.name} texture={detail.summary.skin} size={26} />,
@@ -75,7 +83,7 @@ export default function LocationTab({ detail }: { detail: PlayerDetail }) {
       });
     }
     return list;
-  }, [view, shown, detail.summary, t]);
+  }, [view, shown, detail.summary, t, here.pos[0], here.pos[2], here.yaw, here.dimension]);
 
   const teleport = (loc: Location) => m.update({ location: loc }).catch(() => undefined);
 
@@ -120,7 +128,7 @@ export default function LocationTab({ detail }: { detail: PlayerDetail }) {
             dimension={shown}
             regions={dim.regions}
             markers={markers}
-            center={view.dimension === shown ? [view.pos[0], view.pos[2]] : undefined}
+            center={here.dimension === shown ? [here.pos[0], here.pos[2]] : undefined}
             initialZoom={2}
             height={520}
             onPick={editable ? (x, z) => setTarget({ dimension: shown, x, y: '', z }) : undefined}
@@ -133,21 +141,21 @@ export default function LocationTab({ detail }: { detail: PlayerDetail }) {
       <Stack>
         <TitleCard title={t('location.current', {})} icon={<FontAwesomeIcon icon={faLocationDot} />}>
           <Stack gap={6}>
-            <Text size='sm'>{names.dimension(view.dimension)}</Text>
+            <Text size='sm'>{names.dimension(here.dimension)}</Text>
             <Text size='xl' fw={700} ff='monospace'>
-              {view.pos.map((v) => v.toFixed(1)).join(' / ')}
+              {here.pos.map((v) => v.toFixed(1)).join(' / ')}
             </Text>
             <Text size='xs' c='dimmed'>
               {t('location.facing', {
-                direction: t(`location.directions.${facing(view.rotation[0])}`, {}),
-                yaw: view.rotation[0].toFixed(0),
+                direction: t(`location.directions.${facing(here.yaw)}`, {}),
+                yaw: here.yaw.toFixed(0),
                 pitch: view.rotation[1].toFixed(0),
               })}
             </Text>
             <Text
               size='xs'
               c='dimmed'
-            >{`${t('location.chunk', {})}: ${Math.floor(view.pos[0] / 16)}, ${Math.floor(view.pos[2] / 16)} · ${t('location.region', {})}: r.${Math.floor(view.pos[0] / 512)}.${Math.floor(view.pos[2] / 512)}.mca`}</Text>
+            >{`${t('location.chunk', {})}: ${Math.floor(here.pos[0] / 16)}, ${Math.floor(here.pos[2] / 16)} · ${t('location.region', {})}: r.${Math.floor(here.pos[0] / 512)}.${Math.floor(here.pos[2] / 512)}.mca`}</Text>
           </Stack>
         </TitleCard>
         <TitleCard title={t('location.places', {})} icon={<FontAwesomeIcon icon={faBed} />}>
