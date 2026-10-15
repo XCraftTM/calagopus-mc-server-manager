@@ -1,4 +1,5 @@
 import {
+  faCodeBranch,
   faCube,
   faEarthEurope,
   faFileCode,
@@ -27,6 +28,7 @@ const LazyWorlds = lazy(() => import('./pages/WorldsPage.tsx'));
 const LazySettings = lazy(() => import('./pages/QuickSettingsPage.tsx'));
 const LazyContent = lazy(() => import('./pages/ContentPage.tsx'));
 const LazyConfigs = lazy(() => import('./pages/ConfigsPage.tsx'));
+const LazyVersions = lazy(() => import('./pages/VersionsPage.tsx'));
 const LazyPacks = lazy(() => import('./pages/TexturePacksPage.tsx'));
 // every server page waits for the viewer's texture pack version (it is part of all asset URLs)
 const PlayersPage = () => (
@@ -55,6 +57,11 @@ const QuickSettingsPage = () => (
     <PackGate>
       <LazySettings />
     </PackGate>
+  </ModuleGate>
+);
+const VersionsPage = () => (
+  <ModuleGate module='versions'>
+    <LazyVersions />
   </ModuleGate>
 );
 const ConfigsPage = () => (
@@ -123,6 +130,14 @@ class DevXcrafttmMcmanagerExtension extends Extension {
           exact: true,
           element: ContentPage,
           permission: PERMS.content,
+        })
+        .addServerRoute({
+          name: () => tr().t('sidebar.versions', {}),
+          icon: faCodeBranch,
+          path: '/minecraft/versions',
+          exact: true,
+          element: VersionsPage,
+          permission: PERMS.settings,
         })
         .addServerRoute({
           name: () => tr().t('sidebar.configs', {}),

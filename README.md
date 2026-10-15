@@ -94,8 +94,8 @@ helper mod for Fabric, Quilt, Forge and NeoForge.
   single players (they answer with `/panelreply`)
 - Quick Settings: MOTD (with preview), difficulty, default game mode, whitelist, view distance, … each with a
   description; applied live where possible, otherwise with a restart button; the server icon
-- Quick Settings has tabs: **Settings**, **Resource pack**, **Server version**, **Server information**
-- **Server version**: every server software [mcjars.app](https://mcjars.app) knows (Paper, Purpur, Fabric, Forge,
+- Quick Settings has tabs: **Settings**, **Resource pack**, **Server information**
+- **Server Version** (its own page): every server software [mcjars.app](https://mcjars.app) knows (Paper, Purpur, Fabric, Forge,
   NeoForge, Velocity, …) by category, their versions and builds with change notes; the running build is marked and
   newer builds offered. Installing stops the server, runs the build's install steps, follows the build's Java
   version with the Docker image, optionally accepts the EULA or starts clean, and starts the server again. Admins can

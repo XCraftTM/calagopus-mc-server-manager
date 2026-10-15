@@ -18,6 +18,7 @@ export const SIDEBAR_ROUTES = [
   { path: '/minecraft/map', permission: [PERMS.map], module: 'map' },
   { path: '/minecraft/worlds', permission: [PERMS.settings], module: 'worlds' },
   { path: '/minecraft/content', permission: [PERMS.content], module: 'content' },
+  { path: '/minecraft/versions', permission: [PERMS.settings], module: 'versions' },
   { path: '/minecraft/configs', permission: [PERMS.configs], module: 'configs' },
   {
     path: '/minecraft/settings',
@@ -80,6 +81,7 @@ export default function SidebarCategory({ to, children }: { to: string; children
     useServerCan([...SIDEBAR_ROUTES[3].permission], true),
     useServerCan([...SIDEBAR_ROUTES[4].permission], true),
     useServerCan([...SIDEBAR_ROUTES[5].permission], true),
+    useServerCan([...SIDEBAR_ROUTES[6].permission], true),
   ];
   const visible = allowed.map((can, i) => can && mod[SIDEBAR_ROUTES[i].module]);
 

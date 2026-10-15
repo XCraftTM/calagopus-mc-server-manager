@@ -1,7 +1,6 @@
 import {
   faArrowDown,
   faArrowUp,
-  faCodeBranch,
   faEarthEurope,
   faFloppyDisk,
   faGamepad,
@@ -47,7 +46,6 @@ import McText from '../components/McText.tsx';
 import NumberInput from '../components/NumberField.tsx';
 import PluginBanner from '../components/PluginBanner.tsx';
 import ResourcePack from '../components/ResourcePack.tsx';
-import ServerVersion from '../components/ServerVersion.tsx';
 import WorldControls from '../components/WorldControls.tsx';
 import { api, qk } from '../lib/api.ts';
 import { parseFormatted } from '../lib/format.ts';
@@ -574,11 +572,6 @@ export default function QuickSettingsPage() {
                   {t('quick.tabs.pack', {})}
                 </Tabs.Tab>
               )}
-              {can.settings && can.mod.versions && (
-                <Tabs.Tab value='version' leftSection={<FontAwesomeIcon icon={faCodeBranch} />}>
-                  {t('quick.tabs.version', {})}
-                </Tabs.Tab>
-              )}
               <Tabs.Tab value='info' leftSection={<FontAwesomeIcon icon={faServer} />}>
                 {t('quick.tabs.info', {})}
               </Tabs.Tab>
@@ -588,9 +581,6 @@ export default function QuickSettingsPage() {
             </Tabs.Panel>
             <Tabs.Panel value='pack' pt='md'>
               {can.settings && !info.is_proxy && <ResourcePack />}
-            </Tabs.Panel>
-            <Tabs.Panel value='version' pt='md'>
-              {can.settings && can.mod.versions && <ServerVersion />}
             </Tabs.Panel>
             <Tabs.Panel value='info' pt='md'>
               <div className='grid grid-cols-1 lg:grid-cols-2 gap-4'>

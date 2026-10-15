@@ -10,6 +10,7 @@ const translations = defineTranslations({
       worlds: 'Worlds',
       settings: 'Quick Settings',
       content: 'Content',
+      versions: 'Server Version',
       configs: 'Configs',
       texturePacks: 'Texture Packs',
     },
@@ -1048,7 +1049,7 @@ const translations = defineTranslations({
       },
     },
     quick: {
-      tabs: { settings: 'Settings', pack: 'Resource pack', version: 'Server version', info: 'Server information' },
+      tabs: { settings: 'Settings', pack: 'Resource pack', info: 'Server information' },
       sections: {
         general: 'General',
         gameplay: 'Gameplay',
@@ -1372,7 +1373,7 @@ const translations = defineTranslations({
       eggs: 'Eggs',
       eggsSearch: 'Search eggs',
       versions: 'Server versions',
-      versionsHelp: 'The server software users can install from mcjars.app in Quick Settings.',
+      versionsHelp: 'The server software users can install from mcjars.app on the Server Version page.',
       versionsHidden: 'Hidden software',
       versionsHiddenHelp: 'Not offered to users.',
       versionsEggs: 'Egg per software',
@@ -1384,6 +1385,8 @@ const translations = defineTranslations({
       eggDetected: 'detected',
     },
     versions: {
+      title: 'Server Version',
+      subtitle: 'The server software and Minecraft version, from mcjars.app',
       experimental: 'Experimental: may not be stable',
       deprecated: 'Deprecated: no longer maintained',
       categories: {

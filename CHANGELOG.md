@@ -25,11 +25,11 @@ All notable changes to this project are documented here. The format follows
 - Bulk actions on players and broadcasts (message, title, action bar) to everyone online; whitelisting several
   names at once; action bar messages for single players.
 - Admin settings: switch modules off, and choose which eggs get the Minecraft section (auto, allow list, block list).
-- Server versions (a tab of Quick Settings): every server software from mcjars.app, their versions and builds (with
+- Server Version page: every server software from mcjars.app, their versions and builds (with
   change notes), the running build and newer ones; installing a build stops the server, runs its install steps,
   switches the Docker image to the build's Java version, can accept the EULA or start clean, and starts the server
   again. Admins can hide software and assign an egg per software.
-- Quick Settings are split into tabs: settings, resource pack, server version, server information.
+- Quick Settings are split into tabs: settings, resource pack, server information.
 - New permission `mc-manager.configs`.
 
 ### Changed
