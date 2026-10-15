@@ -146,8 +146,11 @@ pub struct ConfigFile {
     /// SHA-256 of the text read (saves are refused when the file changed since).
     pub sha256: String,
     pub entries: Vec<Entry>,
-    /// The file as a fresh server of this build writes it (for the diff), from mcjars.app.
+    /// The file as a fresh server of this build writes it, from mcjars.app.
     pub defaults_text: Option<String>,
+    /// Both sides with sorted keys and without comments, so the diff shows only values.
+    pub diff_current: Option<String>,
+    pub diff_default: Option<String>,
     pub parse_error: Option<String>,
     pub running: bool,
 }
@@ -311,6 +314,8 @@ pub async fn read(ctx: &Ctx, path: &str) -> anyhow::Result<ConfigFile> {
             missing,
         });
     };
+    // mcjars.app writes random values (structure seeds) as "xxx": no default for those
+    defaults_flat.retain(|(_, v)| v.as_str() != Some("xxx"));
     for (p, v) in &current {
         let d = defaults_flat.iter().find(|(k, _)| k == p).map(|(_, v)| v.clone());
         add(p.clone(), v.clone(), d, false);
@@ -320,7 +325,13 @@ pub async fn read(ctx: &Ctx, path: &str) -> anyhow::Result<ConfigFile> {
             add(p.clone(), Value::Null, Some(d.clone()), true);
         }
     }
+    let (diff_current, diff_default) = match &default_tree {
+        Some(d) if parse_error.is_none() => (normalized(format, &tree), normalized(format, d)),
+        _ => (None, None),
+    };
     Ok(ConfigFile {
+        diff_current,
+        diff_default,
         sha256: sha256_hex(text.as_bytes()),
         path,
         format,
@@ -330,6 +341,34 @@ pub async fn read(ctx: &Ctx, path: &str) -> anyhow::Result<ConfigFile> {
         parse_error,
         running: crate::quick_settings::running(ctx).await,
     })
+}
+
+fn sort_keys(v: &Value) -> Value {
+    match v {
+        Value::Object(m) => {
+            let mut keys: Vec<&String> = m.keys().collect();
+            keys.sort();
+            Value::Object(keys.into_iter().map(|k| (k.clone(), sort_keys(&m[k]))).collect())
+        }
+        Value::Array(a) => Value::Array(a.iter().map(sort_keys).collect()),
+        // `2048.0` and `2048` are the same setting
+        Value::Number(n) if n.is_f64() && n.as_f64().is_some_and(|f| f.fract() == 0.0 && f.abs() < 1e15) => Value::from(n.as_f64().unwrap() as i64),
+        other => other.clone(),
+    }
+}
+
+/// The tree in its format with sorted keys (for a diff of values only).
+fn normalized(format: Format, tree: &Value) -> Option<String> {
+    let sorted = sort_keys(tree);
+    match format {
+        Format::Properties => Some(
+            sorted.as_object()?.iter().map(|(k, v)| format!("{k}={}\n", v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string()))).collect(),
+        ),
+        Format::Yaml => serde_norway::to_string(&sorted).ok(),
+        Format::Toml => toml::to_string(&serde_json::from_value::<toml::Table>(sorted).ok()?).ok(),
+        Format::Json => serde_json::to_string_pretty(&sorted).ok(),
+        _ => None,
+    }
 }
 
 // ---------------------------------------------------------------- writing

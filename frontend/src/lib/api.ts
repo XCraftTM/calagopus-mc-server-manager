@@ -4,6 +4,9 @@ import type {
   Advancements,
   BulkResult,
   ChatHistory,
+  ConfigDirEntry,
+  ConfigFileData,
+  ConfigValue,
   ContentFilters,
   ContentHit,
   ContentKind,
@@ -22,6 +25,8 @@ import type {
   ItemView,
   MapIndex,
   ModpackStatus,
+  NbtFileData,
+  NbtNode,
   Note,
   Overview,
   PlayerAction,
@@ -243,6 +248,28 @@ export const api = {
 };
 
 type ContentTargetResponse = { target: ContentTarget; software: string[] };
+
+export const configsApi = {
+  dir: async (server: string, path: string) =>
+    (await axiosInstance.get<{ entries: ConfigDirEntry[] }>(`${base(server)}/configs/dir`, { params: { path } })).data
+      .entries,
+  file: async (server: string, path: string) =>
+    (await axiosInstance.get<ConfigFileData>(`${base(server)}/configs/file`, { params: { path } })).data,
+  saveText: async (server: string, path: string, text: string, baseSha: string) =>
+    (await axiosInstance.put<{ sha256: string }>(`${base(server)}/configs/file`, { path, text, base: baseSha })).data,
+  saveChanges: async (
+    server: string,
+    path: string,
+    changes: { path: string[]; value: ConfigValue }[],
+    baseSha: string,
+  ) =>
+    (await axiosInstance.patch<{ sha256: string }>(`${base(server)}/configs/file`, { path, changes, base: baseSha }))
+      .data,
+  nbt: async (server: string, path: string) =>
+    (await axiosInstance.get<NbtFileData>(`${base(server)}/configs/nbt`, { params: { path } })).data,
+  saveNbt: async (server: string, path: string, root: NbtNode, baseSha: string) =>
+    (await axiosInstance.put<{ sha256: string }>(`${base(server)}/configs/nbt`, { path, root, base: baseSha })).data,
+};
 
 export const contentApi = {
   changelog: async (

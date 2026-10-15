@@ -20,6 +20,7 @@ export const PERMS = {
   chat: 'mc-manager.chat',
   settings: 'mc-manager.settings',
   content: 'mc-manager.content',
+  configs: 'mc-manager.configs',
 } as const;
 
 export function useServerUuid() {
@@ -78,6 +79,8 @@ export function useModules(): Record<ModuleName, boolean> {
 /** Permissions combined with the modules an admin switched on. */
 export function useCan() {
   const mod = useModules();
+  const readFiles = useServerCan('files.read-content');
+  const updateFiles = useServerCan('files.update');
   return {
     read: useServerCan(PERMS.read) && mod.players,
     edit: useServerCan(PERMS.edit) && mod.players,
@@ -90,6 +93,8 @@ export function useCan() {
     chat: useServerCan(PERMS.chat) && mod.chat,
     settings: useServerCan(PERMS.settings),
     content: useServerCan(PERMS.content) && mod.content,
+    configs: useServerCan(PERMS.configs) && readFiles && mod.configs,
+    configsWrite: updateFiles,
     mod,
   };
 }

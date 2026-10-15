@@ -375,6 +375,76 @@ export interface ModpackStatus {
   } | null;
 }
 
+export type ConfigFormat = 'properties' | 'yaml' | 'toml' | 'json' | 'text' | 'nbt';
+
+export interface ConfigDirEntry {
+  name: string;
+  path: string;
+  directory: boolean;
+  size: number;
+  modified: number;
+  format: ConfigFormat | null;
+  known: boolean;
+}
+
+export type ConfigValue = string | number | boolean | null | ConfigValue[] | { [k: string]: ConfigValue };
+
+export interface ConfigEntry {
+  path: string[];
+  value: ConfigValue;
+  default: ConfigValue | null;
+  kind: 'bool' | 'int' | 'float' | 'string' | 'list' | 'map' | 'null';
+  editable: boolean;
+  description: string | null;
+  choices: string[] | null;
+  min: number | null;
+  max: number | null;
+  missing: boolean;
+}
+
+export interface ConfigFileData {
+  path: string;
+  format: ConfigFormat;
+  text: string;
+  sha256: string;
+  entries: ConfigEntry[];
+  defaults_text: string | null;
+  diff_current: string | null;
+  diff_default: string | null;
+  parse_error: string | null;
+  running: boolean;
+}
+
+export type NbtType =
+  | 'byte'
+  | 'short'
+  | 'int'
+  | 'long'
+  | 'float'
+  | 'double'
+  | 'string'
+  | 'byte_array'
+  | 'int_array'
+  | 'long_array'
+  | 'list'
+  | 'compound';
+
+/** a tag that keeps its type; compounds are [key, tag] pairs, longs are strings */
+export interface NbtNode {
+  type: NbtType;
+  // biome-ignore lint/suspicious/noExplicitAny: the value's shape depends on the type
+  value: any;
+}
+
+export interface NbtFileData {
+  path: string;
+  root_name: string;
+  root: NbtNode;
+  sha256: string;
+  running: boolean;
+  needs_stop: boolean;
+}
+
 export interface BulkResult {
   results: { uuid?: string; name?: string; ok: boolean; channel?: string; error?: string }[];
   succeeded: number;

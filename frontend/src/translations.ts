@@ -11,6 +11,7 @@ const translations = defineTranslations({
       worlds: 'Worlds',
       settings: 'Quick Settings',
       content: 'Content',
+      configs: 'Configs',
       texturePacks: 'Texture Packs',
     },
     common: {
@@ -1400,6 +1401,39 @@ const translations = defineTranslations({
       eggsSearch: 'Search eggs',
       eggDetected: 'detected',
       eggsNone: 'No eggs selected.',
+    },
+    configs: {
+      title: 'Configs',
+      subtitle: 'Server, plugin and mod settings, and NBT data',
+      filter: 'Filter files…',
+      pickTitle: 'Pick a file',
+      pickHelp:
+        'Known server configs open as settings with descriptions and the defaults of your server build; every config also opens as text, and .dat files as an NBT tree.',
+      search: 'Search settings…',
+      changedOnly: 'Changed from default only',
+      modified: 'Changed (default: {default})',
+      notSet: 'not set',
+      default: 'Default: {value}',
+      reset: 'Back to the default ({value})',
+      noMatch: 'No setting matches.',
+      restart: 'Most settings apply after a restart.',
+      saved: 'Saved.',
+      parseError: 'The file can’t be read as settings ({error}); edit it as text.',
+      readOnly: 'You can view this file, but saving needs the permission to update files.',
+      defaultsKnown: 'Defaults known',
+      defaultsHelp: 'The values a fresh server of this exact build writes, from mcjars.app.',
+      diffHelp:
+        'Left: a fresh server of this build (mcjars.app). Right: this server. Both sorted by key and without comments, so only values differ.',
+      tabs: { settings: 'Settings', text: 'Text', diff: 'Changes from default' },
+      nbt: {
+        key: 'Name',
+        add: 'Add',
+        remove: 'Remove',
+        entries: '{count} entries',
+        stopFirst: 'The server keeps this file in memory and writes it back: stop the server to edit it.',
+        runningHint:
+          'The server is running: player data is overwritten when that player is saved; edit files of offline players.',
+      },
     },
     disabled: {
       title: 'Not available',

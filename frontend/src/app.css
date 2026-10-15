@@ -1722,3 +1722,90 @@
 .mcm-changelog a {
   color: var(--mantine-color-blue-4);
 }
+
+/* config editor */
+.mcm-config-browser {
+  max-height: calc(100vh - 12rem);
+  overflow-y: auto;
+  position: sticky;
+  top: 1rem;
+}
+.mcm-config-file {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 3px 8px;
+  border-radius: var(--mantine-radius-sm);
+  font-size: var(--mantine-font-size-sm);
+  text-align: left;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.mcm-config-file:hover {
+  background: var(--mantine-color-default-hover);
+}
+.mcm-config-file-active {
+  background: var(--mantine-primary-color-light);
+}
+.mcm-config-editor {
+  height: min(70vh, 48rem);
+  border: 1px solid var(--mantine-color-default-border);
+  border-radius: var(--mantine-radius-sm);
+  overflow: hidden;
+}
+.mcm-config-readonly {
+  max-width: 22rem;
+  overflow-wrap: anywhere;
+  text-align: right;
+}
+
+/* NBT tree */
+.mcm-nbt {
+  font-size: var(--mantine-font-size-sm);
+}
+.mcm-nbt-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 30px;
+}
+.mcm-nbt-row:hover {
+  background: var(--mantine-color-default-hover);
+}
+.mcm-nbt-toggle {
+  width: 16px;
+  display: inline-flex;
+  justify-content: center;
+}
+.mcm-nbt-type {
+  font-family: var(--mantine-font-family-monospace);
+  font-size: 10px;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: var(--mantine-color-default);
+  color: var(--mantine-color-dimmed);
+  min-width: 28px;
+  text-align: center;
+}
+.mcm-nbt-type-compound,
+.mcm-nbt-type-list {
+  color: var(--mantine-color-blue-4);
+}
+.mcm-nbt-type-string {
+  color: var(--mantine-color-green-4);
+}
+.mcm-nbt-key {
+  white-space: nowrap;
+}
+.mcm-nbt-input {
+  flex: 0 1 22rem;
+  min-width: 8rem;
+}
+.mcm-nbt-value {
+  overflow-wrap: anywhere;
+}
+.mcm-nbt-add {
+  padding: 2px 0 6px;
+}
