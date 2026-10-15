@@ -395,6 +395,7 @@ export interface ConfigEntry {
   default: ConfigValue | null;
   kind: 'bool' | 'int' | 'float' | 'string' | 'list' | 'map' | 'null';
   editable: boolean;
+  item_kind: 'bool' | 'int' | 'float' | 'string' | null;
   description: string | null;
   choices: string[] | null;
   min: number | null;
@@ -453,6 +454,8 @@ export interface McjarsType {
   deprecated: boolean;
   experimental: boolean;
   description: string;
+  categories?: string[];
+  compatibility?: string[];
   builds: number;
   versions: { minecraft: number; project: number };
 }
@@ -796,6 +799,8 @@ export interface BackendServer {
 
 export interface QuickSettings {
   running: boolean;
+  /** while running: the settings that apply in game at once */
+  live: string[] | null;
   properties: { key: string; kind: SettingKind; value: string }[];
   game_rules: { key: string; kind: SettingKind; value: string }[];
   /** Velocity: backend servers and connection order */
@@ -939,8 +944,29 @@ export interface ContentFilters {
   game_versions?: string[];
 }
 
+export interface ProjectGalleryImage {
+  url: string;
+  thumbnail: string | null;
+  title: string | null;
+  description: string | null;
+}
+
+export interface ProjectLink {
+  kind: 'website' | 'source' | 'issues' | 'wiki' | 'discord' | 'donate' | 'other';
+  url: string;
+  label: string | null;
+}
+
+export interface ProjectPage {
+  body: string | null;
+  body_format: 'markdown' | 'html';
+  gallery: ProjectGalleryImage[];
+  links: ProjectLink[];
+}
+
 export interface ContentProject {
   project: ContentHit;
+  page: ProjectPage;
   versions: ContentVersion[];
   recommended: string | null;
 }

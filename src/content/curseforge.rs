@@ -205,6 +205,40 @@ pub async fn project(client: &reqwest::Client, state: &shared::State, key: &str,
     mod_hit(&raw.0["data"], kind).ok_or_else(|| anyhow::anyhow!("unexpected CurseForge response"))
 }
 
+/// The project's description (HTML), screenshots and links.
+pub async fn page(client: &reqwest::Client, state: &shared::State, key: &str, id: &str) -> anyhow::Result<super::ProjectPage> {
+    use super::{GalleryImage, ProjectLink};
+    if key.is_empty() {
+        anyhow::bail!("no CurseForge API key set");
+    }
+    let url = format!("{API}/mods/{}", urlencoding::encode(id));
+    let cache_key = format!("dev.xcrafttm.mcmanager::cf::project::{id}");
+    let raw: Raw = cached(state, &cache_key, 3600, false, || async { Ok(Raw(http::get_json(client, &url, &headers(key)).await?)) }).await?;
+    let m = &raw.0["data"];
+    let desc_url = format!("{API}/mods/{}/description", urlencoding::encode(id));
+    let desc_key = format!("dev.xcrafttm.mcmanager::cf::description::{id}");
+    let desc: Raw = cached(state, &desc_key, 3600, false, || async { Ok(Raw(http::get_json(client, &desc_url, &headers(key)).await?)) }).await?;
+    let gallery = m["screenshots"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|s| {
+            Some(GalleryImage {
+                url: s["url"].as_str()?.to_string(),
+                thumbnail: s["thumbnailUrl"].as_str().map(str::to_string),
+                title: s["title"].as_str().map(str::to_string),
+                description: s["description"].as_str().map(str::to_string),
+            })
+        })
+        .collect();
+    let l = &m["links"];
+    let links = [("source", l["sourceUrl"].as_str()), ("issues", l["issuesUrl"].as_str()), ("wiki", l["wikiUrl"].as_str())]
+        .into_iter()
+        .filter_map(|(k, u)| ProjectLink::new(k, u, None))
+        .collect();
+    Ok(super::ProjectPage { body: desc.0["data"].as_str().map(str::to_string), body_format: "html", gallery, links })
+}
+
 pub async fn projects(client: &reqwest::Client, state: &shared::State, key: &str, ids: &[String], kind: Kind) -> anyhow::Result<Vec<Hit>> {
     let ids: Vec<u64> = ids.iter().filter_map(|i| i.parse().ok()).collect();
     if ids.is_empty() {

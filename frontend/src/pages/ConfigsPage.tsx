@@ -1,5 +1,7 @@
 import {
+  faArrowDown,
   faArrowLeft,
+  faArrowUp,
   faChevronDown,
   faChevronRight,
   faCodeCompare,
@@ -7,10 +9,12 @@ import {
   faFileCode,
   faFloppyDisk,
   faFolder,
+  faPlus,
   faRotate,
   faRotateLeft,
   faSitemap,
   faSliders,
+  faXmark,
 } from '@fortawesome/free-solid-svg-icons';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import { Text } from '@mantine/core';
@@ -147,6 +151,49 @@ function Browser({ selected, onSelect }: { selected: string; onSelect: (e: Confi
 
 // ---------------------------------------------------------------- settings
 
+type Scalar = string | number | boolean | null;
+
+function ScalarInput({
+  kind,
+  value,
+  onChange,
+  className,
+  entry,
+}: {
+  kind: string;
+  value: Scalar;
+  onChange: (v: Scalar) => void;
+  className?: string;
+  entry?: ConfigEntry;
+}) {
+  switch (kind) {
+    case 'bool':
+      return <Switch checked={value === true} onChange={(e) => onChange(e.currentTarget.checked)} />;
+    case 'int':
+    case 'float':
+      return (
+        <NumberInput
+          size='xs'
+          className={className ?? 'w-40'}
+          min={entry?.min ?? undefined}
+          max={entry?.max ?? undefined}
+          decimalScale={kind === 'int' ? 0 : 6}
+          value={typeof value === 'number' ? value : value === null || value === '' ? '' : Number(value)}
+          onChange={(v) => onChange(v === '' ? '' : Number(v))}
+        />
+      );
+    default:
+      return (
+        <TextInput
+          size='xs'
+          className={className ?? 'w-72'}
+          value={value === null ? '' : String(value)}
+          onChange={(e) => onChange(e.currentTarget.value)}
+        />
+      );
+  }
+}
+
 function ValueInput({
   entry,
   value,
@@ -173,36 +220,266 @@ function ValueInput({
       />
     );
   }
-  switch (entry.kind) {
-    case 'bool':
-      return <Switch checked={value === true} onChange={(e) => onChange(e.currentTarget.checked)} />;
-    case 'int':
-    case 'float':
-      return (
-        <NumberInput
-          size='xs'
-          className='w-40'
-          min={entry.min ?? undefined}
-          max={entry.max ?? undefined}
-          decimalScale={entry.kind === 'int' ? 0 : 6}
-          value={typeof value === 'number' ? value : value === null || value === '' ? '' : Number(value)}
-          onChange={(v) => onChange(v === '' ? '' : Number(v))}
-        />
-      );
-    default:
-      return (
-        <TextInput
-          size='xs'
-          className='w-72'
-          value={value === null ? '' : String(value)}
-          onChange={(e) => onChange(e.currentTarget.value)}
-        />
-      );
-  }
+  return <ScalarInput kind={entry.kind} value={value as Scalar} onChange={onChange} entry={entry} />;
 }
 
-const show = (v: ConfigValue | null) =>
-  v === null ? '—' : typeof v === 'object' ? JSON.stringify(v) : v === '' ? '""' : String(v);
+/** A list of single values: one row per item, to change, move, remove and add. */
+function ListInput({
+  kind,
+  value,
+  onChange,
+}: {
+  kind: string;
+  value: ConfigValue[];
+  onChange: (v: ConfigValue[]) => void;
+}) {
+  const { t } = useExtTranslations();
+  const set = (i: number, v: ConfigValue) => onChange(value.map((x, j) => (j === i ? v : x)));
+  const move = (i: number, to: number) => {
+    const next = [...value];
+    const [item] = next.splice(i, 1);
+    next.splice(to, 0, item);
+    onChange(next);
+  };
+  return (
+    <div className='mcm-config-list'>
+      {value.map((item, i) => (
+        <div key={i} className='mcm-config-list-item'>
+          <Text size='xs' c='dimmed' className='mcm-config-list-index'>
+            {i + 1}
+          </Text>
+          <div className='min-w-0 flex-1'>
+            <ScalarInput kind={kind} value={item as Scalar} onChange={(v) => set(i, v)} className='w-full' />
+          </div>
+          <ActionIcon
+            variant='subtle'
+            size='sm'
+            disabled={i === 0}
+            aria-label={t('configs.list.up', {})}
+            onClick={() => move(i, i - 1)}
+          >
+            <FontAwesomeIcon icon={faArrowUp} />
+          </ActionIcon>
+          <ActionIcon
+            variant='subtle'
+            size='sm'
+            disabled={i === value.length - 1}
+            aria-label={t('configs.list.down', {})}
+            onClick={() => move(i, i + 1)}
+          >
+            <FontAwesomeIcon icon={faArrowDown} />
+          </ActionIcon>
+          <ActionIcon
+            variant='subtle'
+            size='sm'
+            color='red'
+            aria-label={t('configs.list.remove', {})}
+            onClick={() => onChange(value.filter((_, j) => j !== i))}
+          >
+            <FontAwesomeIcon icon={faXmark} />
+          </ActionIcon>
+        </div>
+      ))}
+      {value.length === 0 && (
+        <Text size='sm' c='dimmed'>
+          {t('configs.list.empty', {})}
+        </Text>
+      )}
+      <Button
+        size='xs'
+        variant='light'
+        className='w-fit!'
+        leftSection={<FontAwesomeIcon icon={faPlus} />}
+        onClick={() => onChange([...value, kind === 'bool' ? false : kind === 'int' || kind === 'float' ? 0 : ''])}
+      >
+        {t('configs.list.add', {})}
+      </Button>
+    </div>
+  );
+}
+
+const show = (v: ConfigValue | null): string =>
+  v === null
+    ? '—'
+    : Array.isArray(v) && v.every((x) => x === null || typeof x !== 'object')
+      ? v.length
+        ? v.map((x) => show(x)).join(', ')
+        : '[]'
+      : typeof v === 'object'
+        ? JSON.stringify(v)
+        : v === ''
+          ? '""'
+          : String(v);
+
+/** Settings below one key: their own rows and deeper sections. */
+interface SettingsNode {
+  /** The keys this node stands for (several when sections with one child are merged). */
+  label: string[];
+  path: string[];
+  entries: ConfigEntry[];
+  children: Map<string, SettingsNode>;
+}
+
+function buildTree(entries: ConfigEntry[]) {
+  const root: SettingsNode = { label: [], path: [], entries: [], children: new Map() };
+  for (const e of entries) {
+    let node = root;
+    for (const k of e.path.slice(0, -1)) {
+      let child = node.children.get(k);
+      if (!child) {
+        child = { label: [k], path: [...node.path, k], entries: [], children: new Map() };
+        node.children.set(k, child);
+      }
+      node = child;
+    }
+    node.entries.push(e);
+  }
+  // `a` holding only `b` holding settings reads as `a.b`
+  const merge = (n: SettingsNode, top: boolean): SettingsNode => {
+    let node = n;
+    while (!top && node.entries.length === 0 && node.children.size === 1) {
+      const only = [...node.children.values()][0];
+      node = { ...only, label: [...node.label, ...only.label] };
+    }
+    return { ...node, children: new Map([...node.children].map(([k, c]) => [k, merge(c, false)])) };
+  };
+  return { ...root, children: new Map([...root.children].map(([k, c]) => [k, merge(c, true)])) };
+}
+
+function countEntries(n: SettingsNode): number {
+  return n.entries.length + [...n.children.values()].reduce((s, c) => s + countEntries(c), 0);
+}
+
+interface RowProps {
+  values: Record<string, ConfigValue>;
+  setValue: (path: string[], v: ConfigValue) => void;
+  readOnly: boolean;
+}
+
+function SettingRow({ entry: e, values, setValue, readOnly }: RowProps & { entry: ConfigEntry }) {
+  const { t } = useExtTranslations();
+  const k = keyOf(e.path);
+  const v = values[k] ?? e.value;
+  const modified = e.default !== null && !e.missing && !same(v, e.default);
+  const isList = e.kind === 'list' && !!e.item_kind && Array.isArray(v);
+  const editable = e.editable && !readOnly;
+  const control =
+    editable && isList ? null : editable ? (
+      <ValueInput entry={e} value={v} onChange={(nv) => setValue(e.path, nv)} />
+    ) : (
+      <Text size='xs' ff='monospace' c='dimmed' className='mcm-config-readonly'>
+        {e.missing ? show(e.default) : show(e.value)}
+      </Text>
+    );
+  return (
+    <div
+      className={`mcm-rule ${isList && editable ? 'mcm-rule-list' : ''} ${values[k] !== undefined && !same(values[k], e.value) ? 'mcm-rule-dirty' : ''}`}
+    >
+      <div className='min-w-0'>
+        <Group gap={6} wrap='nowrap'>
+          <Text size='sm' fw={600} ff='monospace' className='break-all' title={e.path.join('.')}>
+            {e.path[e.path.length - 1]}
+          </Text>
+          {isList && (
+            <Badge size='xs' variant='light' color='gray'>
+              {t('configs.list.count', { count: String((v as ConfigValue[]).length) })}
+            </Badge>
+          )}
+          {modified && (
+            <Tooltip label={t('configs.modified', { default: show(e.default) })}>
+              <span className='mcm-rule-modified' />
+            </Tooltip>
+          )}
+          {e.missing && (
+            <Badge size='xs' variant='light' color='gray'>
+              {t('configs.notSet', {})}
+            </Badge>
+          )}
+          {modified && editable && (
+            <Tooltip label={t('configs.reset', { value: show(e.default) })}>
+              <ActionIcon
+                variant='subtle'
+                size='sm'
+                className='ml-auto'
+                aria-label={t('configs.reset', { value: show(e.default) })}
+                onClick={() => setValue(e.path, e.default)}
+              >
+                <FontAwesomeIcon icon={faRotateLeft} />
+              </ActionIcon>
+            </Tooltip>
+          )}
+        </Group>
+        {e.description && (
+          <Text size='xs' c='dimmed'>
+            {e.description}
+          </Text>
+        )}
+        {e.default !== null && !e.missing && (
+          <Text size='xs' c='dimmed'>
+            {t('configs.default', { value: show(e.default) })}
+          </Text>
+        )}
+      </div>
+      {isList && editable ? (
+        <ListInput kind={e.item_kind!} value={v as ConfigValue[]} onChange={(nv) => setValue(e.path, nv)} />
+      ) : (
+        <div className='mcm-rule-control'>{control}</div>
+      )}
+    </div>
+  );
+}
+
+function SettingsSection({
+  node,
+  depth,
+  forceOpen,
+  ...rows
+}: RowProps & { node: SettingsNode; depth: number; forceOpen: boolean }) {
+  const [open, setOpen] = useState(true);
+  const shown = open || forceOpen;
+  return (
+    <div className='mcm-config-section'>
+      <button
+        type='button'
+        className='mcm-config-section-head'
+        onClick={() => setOpen(!open)}
+        aria-expanded={shown}
+        style={{ paddingLeft: 14 + (depth - 1) * 2 }}
+      >
+        <FontAwesomeIcon icon={shown ? faChevronDown : faChevronRight} size='xs' className='opacity-60' />
+        <Text size='sm' fw={600} ff='monospace' className='break-all'>
+          {node.label.join('.')}
+        </Text>
+        <Text size='xs' c='dimmed'>
+          {countEntries(node)}
+        </Text>
+      </button>
+      {shown && (
+        <div className='mcm-config-section-body'>
+          <SettingsNodeBody node={node} depth={depth} forceOpen={forceOpen} {...rows} />
+        </div>
+      )}
+    </div>
+  );
+}
+
+function SettingsNodeBody({
+  node,
+  depth,
+  forceOpen,
+  ...rows
+}: RowProps & { node: SettingsNode; depth: number; forceOpen: boolean }) {
+  return (
+    <>
+      {node.entries.map((e) => (
+        <SettingRow key={keyOf(e.path)} entry={e} {...rows} />
+      ))}
+      {[...node.children.values()].map((c) => (
+        <SettingsSection key={keyOf(c.path)} node={c} depth={depth + 1} forceOpen={forceOpen} {...rows} />
+      ))}
+    </>
+  );
+}
 
 function SettingsView({
   entries,
@@ -228,13 +505,9 @@ function SettingsView({
       return e.path.join('.').toLowerCase().includes(q) || (e.description ?? '').toLowerCase().includes(q);
     });
   }, [entries, values, search, changedOnly]);
-  // one card per top-level section; flat files (properties) in one
-  const sections = new Map<string, ConfigEntry[]>();
-  for (const e of rows) {
-    const s = e.path.length > 1 ? e.path[0] : '';
-    if (!sections.has(s)) sections.set(s, []);
-    sections.get(s)!.push(e);
-  }
+  const tree = useMemo(() => buildTree(rows), [rows]);
+  const filtering = !!search.trim() || changedOnly;
+  const rowProps = { values, setValue, readOnly };
   return (
     <Stack>
       <Group gap='sm'>
@@ -252,70 +525,18 @@ function SettingsView({
           />
         )}
       </Group>
-      {[...sections.entries()].map(([section, list]) => (
-        <Card key={section || '_'} withBorder padding={0}>
-          {section && <div className='mcm-rule-category'>{section}</div>}
-          {list.map((e) => {
-            const k = keyOf(e.path);
-            const v = values[k] ?? e.value;
-            const modified = e.default !== null && !e.missing && !same(v, e.default);
-            const name = e.path.length > 1 ? e.path.slice(1).join('.') : e.path[0];
-            return (
-              <div
-                key={k}
-                className={`mcm-rule ${values[k] !== undefined && !same(values[k], e.value) ? 'mcm-rule-dirty' : ''}`}
-              >
-                <div className='min-w-0'>
-                  <Group gap={6} wrap='nowrap'>
-                    <Text size='sm' fw={600} ff='monospace' className='break-all'>
-                      {name}
-                    </Text>
-                    {modified && (
-                      <Tooltip label={t('configs.modified', { default: show(e.default) })}>
-                        <span className='mcm-rule-modified' />
-                      </Tooltip>
-                    )}
-                    {e.missing && (
-                      <Badge size='xs' variant='light' color='gray'>
-                        {t('configs.notSet', {})}
-                      </Badge>
-                    )}
-                  </Group>
-                  {e.description && (
-                    <Text size='xs' c='dimmed'>
-                      {e.description}
-                    </Text>
-                  )}
-                  {e.default !== null && !e.missing && (
-                    <Text size='xs' c='dimmed'>
-                      {t('configs.default', { value: show(e.default) })}
-                    </Text>
-                  )}
-                </div>
-                <Group gap={6} wrap='nowrap' className='mcm-rule-control'>
-                  {modified && e.editable && !readOnly && typeof e.default !== 'object' && (
-                    <Tooltip label={t('configs.reset', { value: show(e.default) })}>
-                      <ActionIcon
-                        variant='subtle'
-                        size='sm'
-                        aria-label={t('configs.reset', { value: show(e.default) })}
-                        onClick={() => setValue(e.path, e.default)}
-                      >
-                        <FontAwesomeIcon icon={faRotateLeft} />
-                      </ActionIcon>
-                    </Tooltip>
-                  )}
-                  {e.editable && !readOnly ? (
-                    <ValueInput entry={e} value={v} onChange={(nv) => setValue(e.path, nv)} />
-                  ) : (
-                    <Text size='xs' ff='monospace' c='dimmed' className='mcm-config-readonly'>
-                      {e.missing ? show(e.default) : show(e.value)}
-                    </Text>
-                  )}
-                </Group>
-              </div>
-            );
-          })}
+      {/* settings at the top level in one card, then one card per section */}
+      {tree.entries.length > 0 && (
+        <Card withBorder padding={0}>
+          {tree.entries.map((e) => (
+            <SettingRow key={keyOf(e.path)} entry={e} {...rowProps} />
+          ))}
+        </Card>
+      )}
+      {[...tree.children.values()].map((section) => (
+        <Card key={keyOf(section.path)} withBorder padding={0}>
+          <div className='mcm-rule-category'>{section.label.join('.')}</div>
+          <SettingsNodeBody node={section} depth={1} forceOpen={filtering} {...rowProps} />
         </Card>
       ))}
       {rows.length === 0 && (

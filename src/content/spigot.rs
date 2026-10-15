@@ -181,6 +181,32 @@ async fn details(client: &reqwest::Client, state: &shared::State, id: &str) -> a
     Ok(raw.0)
 }
 
+/// The resource's description (HTML, from SpigotMC's BBCode) and links.
+pub async fn page(client: &reqwest::Client, state: &shared::State, id: &str) -> anyhow::Result<super::ProjectPage> {
+    use base64::Engine;
+    use super::ProjectLink;
+    let url = format!("{API}/resources/{}?fields=description,sourceCodeLink,donationLink,links", urlencoding::encode(id));
+    let key = format!("dev.xcrafttm.mcmanager::spigot::page::{id}");
+    let raw: Raw = cached(state, &key, 3600, false, || async { Ok(Raw(http::get_json(client, &url, &[]).await?)) }).await?;
+    let p = &raw.0;
+    let b64 = |s: &str| base64::engine::general_purpose::STANDARD.decode(s).ok().and_then(|b| String::from_utf8(b).ok());
+    let body = p["description"].as_str().and_then(b64);
+    let mut links: Vec<ProjectLink> = Vec::new();
+    links.extend(ProjectLink::new("source", p["sourceCodeLink"].as_str(), None));
+    links.extend(ProjectLink::new("donate", p["donationLink"].as_str(), None));
+    // `links` holds every link of the description (the key is its text, base64 encoded): only the
+    // website (`additionalInformation`) and Discord invites become buttons
+    for (name, u) in p["links"].as_object().into_iter().flatten() {
+        let link = if name == "additionalInformation" {
+            ProjectLink::new("website", u.as_str(), None)
+        } else {
+            ProjectLink::named(&b64(name).unwrap_or_default(), u.as_str()).filter(|l| l.kind == "discord")
+        };
+        links.extend(link.filter(|l| !links.iter().any(|x| x.url == l.url || x.kind == l.kind)));
+    }
+    Ok(super::ProjectPage { body, body_format: "html", gallery: Vec::new(), links })
+}
+
 pub async fn project(client: &reqwest::Client, state: &shared::State, id: &str) -> anyhow::Result<Hit> {
     hit(&details(client, state, id).await?).ok_or_else(|| anyhow::anyhow!("unexpected Spiget response"))
 }

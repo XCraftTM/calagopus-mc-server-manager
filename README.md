@@ -56,6 +56,8 @@ helper mod for Fabric, Quilt, Forge and NeoForge.
   at once or one store with all its filters, installed projects marked in the results
 - **Modpacks** from Modrinth (`.mrpack`) and CurseForge (the author's server pack when there is one): the server
   files, checked against the pack's hashes, client-only mods left out, configs merged in; update and remove later
+- **Project pages** in the panel: the store's description (Markdown or HTML, with images and videos), the gallery,
+  and quick links to the website, source, issues, wiki, Discord and donations
 - **Changelogs** of everything between the installed and the new version before you update
 - Installs the right file for the server (Paper before Spigot, Folia-only on Folia, the server's Minecraft version)
   with required dependencies
@@ -81,8 +83,10 @@ helper mod for Fabric, Quilt, Forge and NeoForge.
   descriptions, choices and limits; edits keep the file's comments and layout
 - The defaults of your exact server build from [mcjars.app](https://mcjars.app): which settings you changed, reset
   to default, and a side-by-side diff
-- Every other config (plugins, mods) as text with syntax checks before saving, and NBT files (`level.dat`, player
-  data, saved data) as a typed tree
+- Plugin and mod configs (YAML, TOML, JSON) as settings too: nested sections as a tree to fold, lists edited item by
+  item (add, remove, reorder)
+- Every config as text with syntax checks before saving, and NBT files (`level.dat`, player data, saved data) as a
+  typed tree
 
 **Admin settings**
 - Switch single modules off for the whole panel (players, inventories, moderation, notes, bulk actions, chat, map,
@@ -92,12 +96,16 @@ helper mod for Fabric, Quilt, Forge and NeoForge.
 **Chat and Quick Settings**
 - The players' chat (nothing else from the console), a box to talk as yourself, and private conversations with
   single players (they answer with `/panelreply`)
-- Quick Settings: MOTD (with preview), difficulty, default game mode, whitelist, view distance, … each with a
-  description; applied live where possible, otherwise with a restart button; the server icon
+- Quick Settings: the server icon and MOTD, shown like the game's server list (icon, name, player count, two MOTD
+  lines at the game's width; with a resource pack, also in the vanilla font), difficulty, default game mode,
+  whitelist, view distance, … each with a description; settings that only apply after a restart are marked (the
+  helper applies most of them live, without it difficulty, game mode and whitelist go through console commands)
 - Quick Settings has tabs: **Settings**, **Resource pack**, **Server information**
 - **Server Version** (its own page): every server software [mcjars.app](https://mcjars.app) knows (Paper, Purpur, Fabric, Forge,
-  NeoForge, Velocity, …) by category, their versions and builds with change notes; the running build is marked and
-  newer builds offered. Installing stops the server, runs the build's install steps, follows the build's Java
+  NeoForge, Velocity, …) by category with what they run (plugins, mods, proxy), what they are a fork of and what they
+  are known for, and when they were last updated; their versions (snapshots can be hidden) with release date, Java
+  version and newest build, and builds with change notes; the running build is marked (a click opens its software)
+  and newer builds offered. Installing stops the server, runs the build's install steps, follows the build's Java
   version with the Docker image, optionally accepts the EULA or starts clean, and starts the server again. Admins can
   hide software and move servers to another egg per software (e.g. a proxy egg for Velocity)
 - **Resource pack** (in Quick Settings): what players get (icon, description, format, size, SHA-1 check), its

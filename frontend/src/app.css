@@ -1084,6 +1084,39 @@
   background: #111;
   line-height: 0;
 }
+/* the multiplayer server list, for the MOTD preview */
+.mcm-serverlist {
+  display: flex;
+  justify-content: center;
+  padding: 12px 4px;
+  border-radius: var(--mantine-radius-sm);
+  background-color: #1b1b1b;
+  background-repeat: repeat;
+  image-rendering: pixelated;
+  line-height: 0;
+  overflow: hidden;
+}
+.mcm-serverlist-entry {
+  position: relative;
+  flex-shrink: 0;
+  box-sizing: border-box;
+  border-style: solid;
+  border-color: #fff;
+  background: #000;
+}
+.mcm-serverlist-icon {
+  position: absolute;
+  image-rendering: pixelated;
+}
+.mcm-serverlist-ping {
+  display: inline-flex;
+  align-items: flex-end;
+}
+.mcm-serverlist-ping i {
+  display: block;
+  background: #00ff21;
+  box-shadow: 0 0 0 0 #000;
+}
 /* keep the zoom buttons clear of the open player panel */
 .mcm-map-controls {
   transition: right 0.28s cubic-bezier(0.2, 0.8, 0.2, 1);
@@ -1519,8 +1552,8 @@
   }
 }
 .mcm-world-group + .mcm-world-group {
-  margin-top: 6px;
-  padding-top: 6px;
+  margin-top: 10px;
+  padding-top: 10px;
   border-top: 1px solid var(--mantine-color-default-border);
 }
 .mcm-world-group-head {
@@ -1548,7 +1581,8 @@
   align-items: center;
   gap: 10px;
   width: 100%;
-  padding: 6px 8px 6px 24px;
+  padding: 8px 10px 8px 24px;
+  margin-top: 2px;
   border-radius: var(--mantine-radius-sm);
   text-align: left;
   cursor: pointer;
@@ -1706,7 +1740,153 @@
 }
 
 .mcm-world-group-stats {
-  padding: 0 8px 4px 30px;
+  padding: 0 8px 8px 30px;
+}
+
+/* store descriptions (Markdown or HTML from the store, sanitized) */
+.mcm-project-body {
+  font-size: var(--mantine-font-size-sm);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.mcm-project-body > div > :first-child,
+.mcm-project-body > :first-child {
+  margin-top: 0;
+}
+.mcm-project-body h1,
+.mcm-project-body h2,
+.mcm-project-body h3,
+.mcm-project-body h4 {
+  margin: 1.1em 0 0.5em;
+  font-weight: 700;
+  line-height: 1.3;
+}
+.mcm-project-body h1 {
+  font-size: 1.5em;
+}
+.mcm-project-body h2 {
+  font-size: 1.3em;
+  padding-bottom: 0.25em;
+  border-bottom: 1px solid var(--mantine-color-default-border);
+}
+.mcm-project-body h3 {
+  font-size: 1.15em;
+}
+.mcm-project-body p,
+.mcm-project-body ul,
+.mcm-project-body ol,
+.mcm-project-body table,
+.mcm-project-body blockquote,
+.mcm-project-body pre,
+.mcm-project-body details {
+  margin: 0 0 0.8em;
+}
+.mcm-project-body ul {
+  padding-left: 1.4em;
+  list-style: disc;
+}
+.mcm-project-body ol {
+  padding-left: 1.4em;
+  list-style: decimal;
+}
+.mcm-project-body a {
+  color: var(--mantine-color-anchor);
+}
+.mcm-project-body a:hover {
+  text-decoration: underline;
+}
+.mcm-project-body img,
+.mcm-project-body video {
+  display: inline-block;
+  max-width: 100%;
+  height: auto;
+  border-radius: 4px;
+}
+.mcm-project-body iframe {
+  max-width: 100%;
+  aspect-ratio: 16 / 9;
+  height: auto;
+  border: 0;
+  border-radius: 6px;
+}
+.mcm-project-body center,
+.mcm-project-body [align="center"] {
+  display: block;
+  text-align: center;
+}
+.mcm-project-body blockquote {
+  padding: 0.25em 1em;
+  border-left: 3px solid var(--mantine-color-default-border);
+  color: var(--mantine-color-dimmed);
+}
+.mcm-project-body code {
+  padding: 0.1em 0.35em;
+  border-radius: 4px;
+  background: var(--mantine-color-default);
+  font-size: 0.9em;
+}
+.mcm-project-body pre {
+  padding: 10px 12px;
+  border-radius: 6px;
+  background: var(--mantine-color-default);
+  overflow-x: auto;
+}
+.mcm-project-body pre code {
+  padding: 0;
+  background: none;
+}
+.mcm-project-body table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+  border-collapse: collapse;
+}
+.mcm-project-body th,
+.mcm-project-body td {
+  padding: 4px 10px;
+  border: 1px solid var(--mantine-color-default-border);
+}
+.mcm-project-body hr {
+  margin: 1.2em 0;
+  border-color: var(--mantine-color-default-border);
+}
+.mcm-project-body summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.mcm-gallery {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 14rem), 1fr));
+  gap: 10px;
+}
+.mcm-gallery-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px;
+  border: 1px solid var(--mantine-color-default-border);
+  border-radius: var(--mantine-radius-md);
+  text-align: left;
+  transition: border-color 120ms ease;
+}
+.mcm-gallery-item:hover {
+  border-color: var(--mantine-primary-color-filled);
+}
+.mcm-gallery-item img {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  border-radius: var(--mantine-radius-sm);
+}
+.mcm-gallery-view {
+  width: min(calc(100vw - 5rem), 1200px);
+}
+.mcm-gallery-view img {
+  display: block;
+  width: 100%;
+  max-height: 75vh;
+  object-fit: contain;
+  border-radius: var(--mantine-radius-sm);
 }
 
 /* store changelogs (markdown) */
@@ -1745,9 +1925,11 @@
 .mcm-config-file {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 10px;
   width: 100%;
-  padding: 3px 8px;
+  min-height: 2.25rem;
+  padding: 6px 10px;
+  margin-bottom: 2px;
   border-radius: var(--mantine-radius-sm);
   font-size: var(--mantine-font-size-sm);
   text-align: left;
@@ -1766,6 +1948,52 @@
   border: 1px solid var(--mantine-color-default-border);
   border-radius: var(--mantine-radius-sm);
   overflow: hidden;
+}
+/* nested sections of a config: a header to fold them, the content indented with a guide line */
+.mcm-config-section {
+  border-top: 1px solid var(--mantine-color-default-border);
+}
+.mcm-config-section-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 10px 14px;
+  text-align: left;
+  background: var(--mantine-color-default);
+}
+.mcm-config-section-head:hover {
+  background: var(--mantine-color-default-hover);
+}
+.mcm-config-section-body {
+  margin-left: 18px;
+  border-left: 2px solid var(--mantine-color-default-border);
+}
+.mcm-config-section-body > .mcm-rule:first-child {
+  border-top: 1px solid var(--mantine-color-default-border);
+}
+.mcm-rule-list {
+  flex-direction: column;
+  align-items: stretch;
+}
+.mcm-rule-list > :first-child {
+  flex: none;
+}
+.mcm-config-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: 40rem;
+}
+.mcm-config-list-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.mcm-config-list-index {
+  width: 1.75rem;
+  text-align: right;
+  flex-shrink: 0;
 }
 .mcm-config-readonly {
   max-width: 22rem;
@@ -1825,22 +2053,50 @@
 /* server versions */
 .mcm-version-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(16rem, 1fr));
-  gap: 8px;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 22rem), 1fr));
+  gap: 12px;
 }
 .mcm-version-card {
   cursor: pointer;
-  transition: border-color 120ms ease;
+  transition:
+    border-color 120ms ease,
+    background-color 120ms ease;
 }
 .mcm-version-card:hover {
   border-color: var(--mantine-primary-color-filled);
 }
+/* the installed software and version: a green tint and a green edge */
 .mcm-version-card-installed,
 .mcm-version-current {
+  --mcm-tint: color-mix(in srgb, var(--mantine-color-green-6) 10%, transparent);
+  background-image: linear-gradient(var(--mcm-tint), var(--mcm-tint));
   box-shadow: inset 4px 0 0 var(--mantine-color-green-6);
 }
 .mcm-version-outdated {
+  --mcm-tint: color-mix(in srgb, var(--mantine-color-yellow-6) 9%, transparent);
   box-shadow: inset 4px 0 0 var(--mantine-color-yellow-6);
+}
+.mcm-version-current-arrow {
+  margin-left: auto;
+  opacity: 0.5;
+}
+.mcm-version-current:hover .mcm-version-current-arrow {
+  opacity: 1;
+}
+.mcm-version-card-footer {
+  padding-top: 8px;
+  border-top: 1px solid var(--mantine-color-default-border);
+}
+.mcm-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.mcm-link {
+  color: var(--mantine-color-anchor);
+}
+.mcm-link:hover {
+  text-decoration: underline;
 }
 .mcm-version-changes {
   max-height: 10rem;

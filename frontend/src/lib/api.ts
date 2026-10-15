@@ -260,6 +260,9 @@ export const versionsApi = {
   types: async (server: string) =>
     (await axiosInstance.get<{ types: Record<string, Record<string, McjarsType>> }>(`${base(server)}/versions/types`))
       .data.types,
+  updates: async (server: string) =>
+    (await axiosInstance.get<{ updates: Record<string, string | null> }>(`${base(server)}/versions/updates`)).data
+      .updates,
   installed: async (server: string) =>
     (
       await axiosInstance.get<{
@@ -267,10 +270,10 @@ export const versionsApi = {
         job: VersionJob | null;
       }>(`${base(server)}/versions/installed`)
     ).data,
-  versions: async (server: string, type: string, page: number, search: string) =>
+  versions: async (server: string, type: string, page: number, search: string, releases: boolean) =>
     (
       await axiosInstance.get<McjarsPage<McjarsVersion>>(`${base(server)}/versions/types/${encodeURIComponent(type)}`, {
-        params: { page, search },
+        params: { page, search, releases },
       })
     ).data,
   builds: async (server: string, type: string, version: string) =>

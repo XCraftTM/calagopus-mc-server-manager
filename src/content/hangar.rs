@@ -105,6 +105,32 @@ pub async fn project(client: &reqwest::Client, state: &shared::State, id: &str) 
     project_hit(&raw.0).ok_or_else(|| anyhow::anyhow!("unexpected Hangar response"))
 }
 
+/// The project's main page (Markdown with HTML) and its links.
+pub async fn page(client: &reqwest::Client, state: &shared::State, id: &str) -> anyhow::Result<super::ProjectPage> {
+    let url = format!("{API}/projects/{}", urlencoding::encode(id));
+    let key = format!("dev.xcrafttm.mcmanager::hangar::project::{id}");
+    let raw: Raw = cached(state, &key, 3600, false, || async { Ok(Raw(http::get_json(client, &url, &[]).await?)) }).await?;
+    let p = &raw.0;
+    let links = p["settings"]["links"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|section| section["links"].as_array().cloned().unwrap_or_default())
+        .filter_map(|l| super::ProjectLink::named(l["name"].as_str().unwrap_or_default(), l["url"].as_str()))
+        .collect();
+    // the project itself leaves `mainPageContent` empty; the page has its own endpoint (plain text)
+    let slug = p["namespace"]["slug"].as_str().unwrap_or(id).to_string();
+    let page_url = format!("{API}/pages/main/{}", urlencoding::encode(&slug));
+    let page_key = format!("dev.xcrafttm.mcmanager::hangar::page::{slug}");
+    let body: Raw = cached(state, &page_key, 3600, false, || async {
+        let bytes = http::download(client, &page_url, 2 * 1024 * 1024).await?;
+        Ok(Raw(serde_json::Value::String(String::from_utf8_lossy(&bytes).into_owned())))
+    })
+    .await?;
+    let body = body.0.as_str().or(p["mainPageContent"].as_str()).filter(|b| !b.trim().is_empty()).map(str::to_string);
+    Ok(super::ProjectPage { body, body_format: "markdown", gallery: Vec::new(), links })
+}
+
 fn channel(c: &serde_json::Value) -> String {
     let name = c["name"].as_str().unwrap_or_default().to_lowercase();
     if name.contains("release") || name.contains("stable") || name == "default" {

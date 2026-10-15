@@ -284,6 +284,42 @@ pub async fn project(client: &reqwest::Client, state: &shared::State, id: &str, 
     Ok(project_hit(serde_json::from_value(v.0)?, kind))
 }
 
+/// The project's description (Markdown), gallery and links.
+pub async fn page(client: &reqwest::Client, state: &shared::State, id: &str) -> anyhow::Result<super::ProjectPage> {
+    use super::{GalleryImage, ProjectLink};
+    let url = format!("{API}/project/{}", urlencoding::encode(id));
+    let key = format!("dev.xcrafttm.mcmanager::mr::project::{id}");
+    let v: MrSearchCached = cached(state, &key, 3600, false, || async { Ok(MrSearchCached(http::get_json(client, &url, &[]).await?)) }).await?;
+    let p = &v.0;
+    let s = |k: &str| p[k].as_str();
+    let mut gallery: Vec<(bool, i64, GalleryImage)> = p["gallery"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|g| {
+            Some((
+                g["featured"].as_bool().unwrap_or(false),
+                g["ordering"].as_i64().unwrap_or(0),
+                GalleryImage {
+                    url: g["raw_url"].as_str().or(g["url"].as_str())?.to_string(),
+                    thumbnail: g["url"].as_str().map(str::to_string),
+                    title: g["title"].as_str().map(str::to_string),
+                    description: g["description"].as_str().map(str::to_string),
+                },
+            ))
+        })
+        .collect();
+    gallery.sort_by_key(|(featured, order, _)| (!featured, *order));
+    let mut links: Vec<ProjectLink> = [("source", s("source_url")), ("issues", s("issues_url")), ("wiki", s("wiki_url")), ("discord", s("discord_url"))]
+        .into_iter()
+        .filter_map(|(k, u)| ProjectLink::new(k, u, None))
+        .collect();
+    for d in p["donation_urls"].as_array().into_iter().flatten() {
+        links.extend(ProjectLink::new("donate", d["url"].as_str(), d["platform"].as_str()));
+    }
+    Ok(super::ProjectPage { body: s("body").map(str::to_string), body_format: "markdown", gallery: gallery.into_iter().map(|(_, _, g)| g).collect(), links })
+}
+
 /// Several projects by id (titles and icons for the installed list).
 pub async fn projects(client: &reqwest::Client, state: &shared::State, ids: &[String], kind: Kind) -> anyhow::Result<Vec<Hit>> {
     if ids.is_empty() {

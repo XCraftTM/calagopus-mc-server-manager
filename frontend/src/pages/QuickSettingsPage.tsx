@@ -38,20 +38,22 @@ import TextInput from '@/elements/input/TextInput.tsx';
 import Group from '@/elements/layout/Group.tsx';
 import Stack from '@/elements/layout/Stack.tsx';
 import Tabs from '@/elements/layout/Tabs.tsx';
+import Tooltip from '@/elements/overlays/Tooltip.tsx';
 import Code from '@/elements/typography/Code.tsx';
 import { useKeyboardShortcut } from '@/plugins/quick-actions/useKeyboardShortcuts.ts';
 import { useServerCan } from '@/plugins/usePermissions.ts';
 import { useToast } from '@/providers/ToastProvider.tsx';
 import McText from '../components/McText.tsx';
+import MotdPreview from '../components/MotdPreview.tsx';
 import NumberInput from '../components/NumberField.tsx';
 import PluginBanner from '../components/PluginBanner.tsx';
 import ResourcePack from '../components/ResourcePack.tsx';
-import WorldControls from '../components/WorldControls.tsx';
-import { api, qk } from '../lib/api.ts';
+import ServerIcon from '../components/ServerIcon.tsx';
+import { api, getAssetVersion, qk } from '../lib/api.ts';
 import { parseFormatted } from '../lib/format.ts';
 import { useLangFns } from '../lib/gameData.ts';
 import { formatDuration, useCan, useOverview, usePlayers, useServerUuid } from '../lib/hooks.ts';
-import type { BackendServer, SettingKind } from '../lib/types.ts';
+import type { BackendServer, SettingKind, TextComponent } from '../lib/types.ts';
 import { useExtTranslations } from '../translations.ts';
 
 function Row({ label, children }: { label: string; children: React.ReactNode }) {
@@ -70,11 +72,13 @@ function Row({ label, children }: { label: string; children: React.ReactNode }) 
 const bytes = (n?: number) => (n === undefined ? '—' : `${(n / 1024 / 1024).toFixed(0)} MiB`);
 
 function SettingInput({
-  name,
+  name: plainName,
   setting,
   value,
   onChange,
   proxy,
+  live,
+  motdPreview,
 }: {
   name: string;
   setting: { key: string; kind: SettingKind };
@@ -82,11 +86,28 @@ function SettingInput({
   onChange: (v: string) => void;
   /** Velocity: the MOTD is MiniMessage */
   proxy?: boolean;
+  /** while the server runs: whether a change applies at once (else after a restart) */
+  live?: boolean | null;
+  /** the server list preview under the MOTD */
+  motdPreview?: (motd: TextComponent) => React.ReactNode;
 }) {
   const { t } = useExtTranslations();
   const kind = setting.kind;
   const known = t(`quick.descriptions.${setting.key.replace(/[^a-z0-9]/gi, '_')}` as 'quick.descriptions.motd', {});
   const description = known.startsWith('quick.descriptions.') ? setting.key : known;
+  const name =
+    live === false ? (
+      <span className='inline-flex items-center gap-2'>
+        {plainName}
+        <Tooltip label={t('quick.afterRestartHelp', {})}>
+          <Badge size='xs' variant='light' color='gray'>
+            {t('quick.afterRestart', {})}
+          </Badge>
+        </Tooltip>
+      </span>
+    ) : (
+      plainName
+    );
   switch (kind.type) {
     case 'bool':
       return (
@@ -138,9 +159,7 @@ function SettingInput({
               value={value}
               onChange={(e) => onChange(e.currentTarget.value)}
             />
-            <div className='mcm-motd-preview'>
-              <McText component={parseFormatted(value, { miniMessage: true })} scale={2} />
-            </div>
+            {motdPreview?.(parseFormatted(value, { miniMessage: true }))}
             <Text size='xs' c='dimmed'>
               {t('quick.proxy.motdHint', {})}
             </Text>
@@ -167,9 +186,7 @@ function SettingInput({
           />
           {setting.key === 'motd' && (
             <>
-              <div className='mcm-motd-preview'>
-                <McText component={value} scale={2} />
-              </div>
+              {motdPreview?.(value)}
               <Text size='xs' c='dimmed'>
                 {t('format.hint', {})}
               </Text>
@@ -340,7 +357,7 @@ function sections(keys: string[], proxy: boolean) {
   );
 }
 
-function SettingsForm({ icon }: { icon: boolean }) {
+function SettingsForm({ icon, online, usesPacks }: { icon: boolean; online: number; usesPacks: boolean }) {
   const { t } = useExtTranslations();
   const server = useServerUuid();
   const client = useQueryClient();
@@ -353,6 +370,7 @@ function SettingsForm({ icon }: { icon: boolean }) {
   const [order, setOrder] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
   const [restart, setRestart] = useState<string[]>([]);
+  const [iconVersion, setIconVersion] = useState(() => Date.now());
   const saveRef = useRef<() => Promise<void>>(async () => undefined);
 
   useEffect(() => {
@@ -378,6 +396,9 @@ function SettingsForm({ icon }: { icon: boolean }) {
   if (isLoading) return <Spinner.Centered />;
   if (error || !data) return <Alert color='red'>{error ? httpErrorToHuman(error) : t('quick.failed', {})}</Alert>;
 
+  const maxKey =
+    data.properties.find((p) => /^(max-players|max_players|show-max-players|player_limit)$/.test(p.key))?.key ??
+    'max-players';
   const label = (k: string) => {
     const known = t(`quick.labels.${k.replace(/[^a-z0-9]/gi, '_')}` as 'quick.labels.motd', {});
     return known.startsWith('quick.labels.') ? k : known;
@@ -449,6 +470,11 @@ function SettingsForm({ icon }: { icon: boolean }) {
             icon={<FontAwesomeIcon icon={SECTION_ICONS[section.id]} />}
           >
             <div className='grid grid-cols-1 md:grid-cols-2 gap-4'>
+              {section.id === 'general' && !data.proxy && icon && (
+                <div className='md:col-span-2'>
+                  <ServerIcon version={iconVersion} onChanged={() => setIconVersion(Date.now())} />
+                </div>
+              )}
               {data.properties
                 .filter((p) => section.keys.includes(p.key))
                 .map((p) => (
@@ -459,13 +485,22 @@ function SettingsForm({ icon }: { icon: boolean }) {
                       value={props[p.key] ?? p.value}
                       onChange={(v) => setProps({ ...props, [p.key]: v })}
                       proxy={!!data.proxy}
+                      live={data.live ? data.live.includes(p.key) : null}
+                      motdPreview={(motd) => (
+                        <MotdPreview
+                          motd={motd}
+                          online={online}
+                          max={Number(props[maxKey] ?? data.properties.find((x) => x.key === maxKey)?.value ?? 20)}
+                          iconVersion={iconVersion}
+                          usesPacks={usesPacks}
+                        />
+                      )}
                     />
                   </div>
                 ))}
             </div>
           </TitleCard>
         ))}
-        {!data.proxy && icon && <WorldControls part='icon' />}
         {data.proxy && (
           <TitleCard title={t('quick.proxy.servers', {})} icon={<FontAwesomeIcon icon={faServer} />}>
             <BackendServers servers={servers} order={order} onServers={setServers} onOrder={setOrder} />
@@ -577,7 +612,13 @@ export default function QuickSettingsPage() {
               </Tabs.Tab>
             </Tabs.List>
             <Tabs.Panel value='settings' pt='md'>
-              {can.settings && <SettingsForm icon={!!info.layout} />}
+              {can.settings && (
+                <SettingsForm
+                  icon={!!info.layout}
+                  online={players?.players.filter((p) => p.online).length ?? 0}
+                  usesPacks={!!info.properties['resource-pack'] || !!getAssetVersion()}
+                />
+              )}
             </Tabs.Panel>
             <Tabs.Panel value='pack' pt='md'>
               {can.settings && !info.is_proxy && <ResourcePack />}

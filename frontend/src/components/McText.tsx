@@ -3,7 +3,7 @@ import { useServerStore } from '@/stores/server.ts';
 import { api, assetUrl } from '../lib/api.ts';
 import { useGameLang } from '../lib/gameData.ts';
 import { colorHex, flatten, lines, type Segment, type Style } from '../lib/text.ts';
-import { loadAsset, makeCanvas } from '../lib/textures.ts';
+import { loadAsset, loadImage, makeCanvas } from '../lib/textures.ts';
 import type { TextComponent } from '../lib/types.ts';
 
 /** One glyph from a bitmap sheet: the source cell, its size in game units and its advance. */
@@ -51,13 +51,21 @@ const resourcePath = (id: string, kind: string, ext: string) => {
   return `assets/${ns}/${kind}/${path}${ext}`;
 };
 
-async function providers(server: string, path: string, depth = 0): Promise<Provider[]> {
+/** The game's own file, without texture or resource packs. */
+const vanillaUrl = (server: string, path: string) => `${assetUrl(server, path)}&vanilla=true`;
+
+async function providers(server: string, path: string, vanilla: boolean, depth = 0): Promise<Provider[]> {
   if (depth > 4) return [];
-  const json = await api.json<{ providers?: Provider[] }>(server, path).catch(() => null);
+  const json = await (vanilla
+    ? fetch(vanillaUrl(server, path), { credentials: 'same-origin' }).then((r) =>
+        r.ok ? (r.json() as Promise<{ providers?: Provider[] }>) : null,
+      )
+    : api.json<{ providers?: Provider[] }>(server, path)
+  ).catch(() => null);
   const out: Provider[] = [];
   for (const p of json?.providers ?? []) {
     if (p.type === 'reference' && p.id)
-      out.push(...(await providers(server, resourcePath(p.id, 'font', '.json'), depth + 1)));
+      out.push(...(await providers(server, resourcePath(p.id, 'font', '.json'), vanilla, depth + 1)));
     else out.push(p);
   }
   return out;
@@ -104,14 +112,15 @@ function addSheet(font: BitmapFont, img: HTMLImageElement, rows: string[], heigh
   );
 }
 
-function loadFont(server: string) {
+function loadFont(server: string, vanilla = false) {
   // keyed by URL: it changes with the viewer's texture packs
-  const key = assetUrl(server, FONT);
+  const key = vanilla ? vanillaUrl(server, FONT) : assetUrl(server, FONT);
+  const image = (path: string) => (vanilla ? loadImage(vanillaUrl(server, path)) : loadAsset(server, path));
   let p = fonts.get(key);
   if (!p) {
     p = (async () => {
       const font: BitmapFont = { glyphs: new Map(), spaces: new Map() };
-      const list = await providers(server, FONT);
+      const list = await providers(server, FONT, vanilla);
       for (const pr of list) {
         if (pr.type === 'space') {
           for (const [ch, adv] of Object.entries(pr.advances ?? {})) {
@@ -119,13 +128,13 @@ function loadFont(server: string) {
             if (cp !== undefined && !font.glyphs.has(cp) && !font.spaces.has(cp)) font.spaces.set(cp, adv);
           }
         } else if (pr.type === 'bitmap' && pr.file && pr.chars) {
-          const img = await loadAsset(server, resourcePath(pr.file, 'textures', ''));
+          const img = await image(resourcePath(pr.file, 'textures', ''));
           if (img) addSheet(font, img, pr.chars, pr.height ?? 8, pr.ascent ?? 7);
         }
       }
       if (font.glyphs.size === 0) {
         // before 1.13 (no font definitions): the 16×16 ASCII sheet, printable ASCII only
-        const img = await loadAsset(server, ASCII);
+        const img = await image(ASCII);
         if (!img) return null;
         const rows = Array.from({ length: 16 }, (_, r) =>
           Array.from({ length: 16 }, (_, c) => {
@@ -234,17 +243,17 @@ export function optimalWrap(font: BitmapFont, segs: Segment[], target: number) {
   return best;
 }
 
-/** The game font (null while loading). */
-export function useBitmapFont() {
+/** The game font (null while loading); `vanilla` without texture or resource packs. */
+export function useBitmapFont(vanilla = false) {
   const server = useServerStore((s) => s.server.uuid);
   const [font, setFont] = useState<BitmapFont | null>(null);
   useEffect(() => {
     let alive = true;
-    loadFont(server).then((f) => alive && setFont(f));
+    loadFont(server, vanilla).then((f) => alive && setFont(f));
     return () => {
       alive = false;
     };
-  }, [server]);
+  }, [server, vanilla]);
   return font;
 }
 
@@ -325,6 +334,10 @@ interface Props {
   tight?: boolean;
   /** word-wrap at this many font units */
   wrap?: number;
+  /** the game's own font, not the one of a texture or resource pack */
+  vanilla?: boolean;
+  /** lines after wrapping that are drawn (the server list shows two MOTD lines) */
+  maxLines?: number;
 }
 
 /** Renders Minecraft text with the game's font; falls back to styled HTML until the font has loaded. */
@@ -338,9 +351,11 @@ export default function McText({
   firstLineGap = 0,
   tight = false,
   wrap,
+  vanilla = false,
+  maxLines,
 }: Props) {
   const lang = useGameLang();
-  const font = useBitmapFont();
+  const font = useBitmapFont(vanilla);
   const ref = useRef<HTMLSpanElement>(null);
   const segs = useMemo(() => segments ?? flatten(component, lang, base), [segments, component, lang, base]);
   const rows = useMemo(() => lines(segs), [segs]);
@@ -355,12 +370,13 @@ export default function McText({
 
   useEffect(() => {
     if (!font || !ref.current) return;
-    const canvas = draw(font, wrap ? wrapRows(font, rows, wrap) : rows, scale, shadow, firstLineGap, tight);
+    const wrapped = wrap ? wrapRows(font, rows, wrap) : rows;
+    const canvas = draw(font, maxLines ? wrapped.slice(0, maxLines) : wrapped, scale, shadow, firstLineGap, tight);
     canvas.style.imageRendering = 'pixelated';
     canvas.style.display = 'block';
     canvas.setAttribute('aria-hidden', 'true');
     ref.current.replaceChildren(canvas);
-  }, [font, rows, scale, shadow, firstLineGap, tight, tick, wrap]);
+  }, [font, rows, scale, shadow, firstLineGap, tight, tick, wrap, maxLines]);
 
   const label = segs.map((s) => s.text).join('');
   if (!font) {

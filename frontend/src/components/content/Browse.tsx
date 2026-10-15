@@ -255,7 +255,8 @@ function FilterPanel({
         )}
       </Stack>
 
-      {store === 'modrinth' && kind !== 'datapack' && (
+      {/* client/server side only means something for mods: plugins and datapacks always run on the server */}
+      {store === 'modrinth' && (kind === 'mod' || kind === 'modpack') && (
         <Stack gap={6}>
           <Text size='sm' fw={600}>
             {t('content.filters.environment', {})}
@@ -381,7 +382,7 @@ function searchParams(
     categories: f.categories.join(','),
     loaders: f.loaders?.join(',') ?? '',
     version: f.version ?? '',
-    environments: f.environments.join(','),
+    environments: kind === 'mod' || kind === 'modpack' ? f.environments.join(',') : '',
     open_source: f.openSource,
     show_unsupported: f.showUnsupported,
     hide_installed: f.hideInstalled,

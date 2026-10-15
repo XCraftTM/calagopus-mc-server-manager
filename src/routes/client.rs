@@ -466,6 +466,9 @@ async fn map_tile(state: GetState, permissions: GetPermissionManager, server: Ge
 #[derive(Deserialize)]
 struct AssetQuery {
     path: String,
+    /// Only the game's own assets (no texture or resource packs).
+    #[serde(default)]
+    vanilla: bool,
 }
 
 async fn asset(state: GetState, permissions: GetPermissionManager, server: GetServer, user: GetUser, Query(q): Query<AssetQuery>) -> ApiResponseResult {
@@ -476,7 +479,7 @@ async fn asset(state: GetState, permissions: GetPermissionManager, server: GetSe
         return ApiResponse::error("asset not allowed").ok();
     }
     let ctx = ctx(&state, server).await?;
-    let stack = ctx.assets_for(user.uuid).await.map_err(|e| bad(format!("{e:#}")))?;
+    let stack = if q.vanilla { ctx.vanilla_assets().await } else { ctx.assets_for(user.uuid).await }.map_err(|e| bad(format!("{e:#}")))?;
     let path = q.path.clone();
     let bytes = tokio::task::spawn_blocking(move || stack.read(&path)).await.map_err(bad)?;
     match bytes {
@@ -1561,6 +1564,12 @@ async fn version_types(state: GetState, permissions: GetPermissionManager, serve
     json(json!({ "types": crate::versions::types(&ctx).await.map_err(|e| bad(format!("{e:#}")))? }))
 }
 
+async fn version_updates(state: GetState, permissions: GetPermissionManager, server: GetServer) -> ApiResponseResult {
+    permissions.has_server_permission(P_SETTINGS)?;
+    let ctx = ctx(&state, server).await?;
+    json(json!({ "updates": crate::versions::last_updates(&ctx).await.map_err(|e| bad(format!("{e:#}")))? }))
+}
+
 async fn version_installed(state: GetState, permissions: GetPermissionManager, server: GetServer) -> ApiResponseResult {
     permissions.has_server_permission(P_SETTINGS)?;
     let ctx = ctx(&state, server).await?;
@@ -1573,6 +1582,8 @@ struct VersionListQuery {
     page: Option<u32>,
     #[serde(default)]
     search: String,
+    #[serde(default)]
+    releases: bool,
 }
 
 async fn version_versions(
@@ -1584,7 +1595,7 @@ async fn version_versions(
 ) -> ApiResponseResult {
     permissions.has_server_permission(P_SETTINGS)?;
     let ctx = ctx(&state, server).await?;
-    json(crate::versions::versions(&ctx, &kind, q.page.unwrap_or(1), &q.search).await.map_err(|e| bad(format!("{e:#}")))?)
+    json(crate::versions::versions(&ctx, &kind, q.page.unwrap_or(1), &q.search, q.releases).await.map_err(|e| bad(format!("{e:#}")))?)
 }
 
 async fn version_builds(
@@ -1686,6 +1697,7 @@ pub fn router(state: &State) -> OpenApiRouter<State> {
         .route("/configs/nbt", get(configs_nbt).put(configs_save_nbt))
         .route("/versions/types", get(version_types))
         .route("/versions/installed", get(version_installed))
+        .route("/versions/updates", get(version_updates))
         .route("/versions/install", post(version_install))
         .route("/versions/types/{type}", get(version_versions))
         .route("/versions/types/{type}/{version}", get(version_builds))

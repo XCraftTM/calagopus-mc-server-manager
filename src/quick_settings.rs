@@ -105,6 +105,8 @@ pub struct GameRule {
 #[derive(Serialize, Clone, Debug, utoipa::ToSchema)]
 pub struct QuickSettings {
     pub running: bool,
+    /// While the server runs: the settings that apply in game at once (the rest after a restart).
+    pub live: Option<Vec<String>>,
     pub properties: Vec<Property>,
     pub game_rules: Vec<GameRule>,
     /// Velocity: backend servers and connection order (`properties` are velocity.toml keys then).
@@ -238,11 +240,11 @@ fn as_file_value(key: &str, value: &str, current: Option<&String>) -> String {
 pub async fn read(ctx: &Ctx) -> anyhow::Result<QuickSettings> {
     if is_velocity(ctx).await {
         let (properties, proxy) = crate::proxy_settings::read(ctx).await?;
-        return Ok(QuickSettings { running: running(ctx).await, properties, game_rules: Vec::new(), proxy: Some(proxy) });
+        return Ok(QuickSettings { running: running(ctx).await, live: None, properties, game_rules: Vec::new(), proxy: Some(proxy) });
     }
     if is_bungee(ctx).await {
         let (properties, proxy) = crate::bungee_settings::read(ctx).await?;
-        return Ok(QuickSettings { running: running(ctx).await, properties, game_rules: Vec::new(), proxy: Some(proxy) });
+        return Ok(QuickSettings { running: running(ctx).await, live: None, properties, game_rules: Vec::new(), proxy: Some(proxy) });
     }
     let fs: &dyn ServerFs = &ctx.fs;
     let text = crate::mc::fs::read_string(fs, "server.properties", MAX_PROPERTIES).await?.unwrap_or_default();
@@ -266,7 +268,32 @@ pub async fn read(ctx: &Ctx) -> anyhow::Result<QuickSettings> {
             Some(GameRule { key: name.to_string(), kind: def.kind, value })
         })
         .collect();
-    Ok(QuickSettings { running: running(ctx).await, properties, game_rules, proxy: None })
+    let is_running = running(ctx).await;
+    let live = if is_running { Some(live_keys(ctx).await.iter().map(|k| k.to_string()).collect()) } else { None };
+    Ok(QuickSettings { running: is_running, live, properties, game_rules, proxy: None })
+}
+
+/// What the helper plugin applies through the Bukkit API (some only on Paper, then the save says so).
+const LIVE_BUKKIT: &[&str] = &[
+    "difficulty", "gamemode", "white-list", "enforce-whitelist", "pvp", "spawn-protection", "spawn-monsters", "spawn-animals",
+    "player-idle-timeout", "max-players", "motd", "hardcore", "view-distance", "simulation-distance",
+];
+/// What the helper mod applies through the game.
+const LIVE_MOD: &[&str] = &["difficulty", "gamemode", "white-list", "enforce-whitelist", "motd", "view-distance", "simulation-distance", "player-idle-timeout", "pvp"];
+/// What console commands apply without a helper ([`live_command`]).
+const LIVE_CONSOLE: &[&str] = &["difficulty", "gamemode", "white-list"];
+
+/// The settings a running server takes over at once, with the helper it has (or the console).
+async fn live_keys(ctx: &Ctx) -> &'static [&'static str] {
+    use crate::detect::PluginPlatform;
+    match ctx.info(false).await {
+        Ok(info) if info.plugin.is_some() => match info.plugin_platform {
+            PluginPlatform::Bukkit => LIVE_BUKKIT,
+            PluginPlatform::Fabric | PluginPlatform::Forge | PluginPlatform::NeoForge => LIVE_MOD,
+            _ => LIVE_CONSOLE,
+        },
+        _ => LIVE_CONSOLE,
+    }
 }
 
 pub fn validate(kind: Kind, value: &str) -> anyhow::Result<String> {

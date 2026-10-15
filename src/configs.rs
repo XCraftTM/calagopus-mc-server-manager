@@ -128,8 +128,10 @@ pub struct Entry {
     pub default: Option<Value>,
     /// `bool`, `int`, `float`, `string`, `list`, `map`, `null`
     pub kind: &'static str,
-    /// Editable as a single-line value (else through the text).
+    /// Editable in the settings view: a single-line value or a list of them (else through the text).
     pub editable: bool,
+    /// For lists of single values: the type of their items (`bool`, `int`, `float`, `string`).
+    pub item_kind: Option<&'static str>,
     pub description: Option<String>,
     pub choices: Option<Vec<String>>,
     pub min: Option<f64>,
@@ -187,6 +189,21 @@ fn kind_of(v: &Value) -> &'static str {
         Value::Object(_) => "map",
         Value::Null => "null",
     }
+}
+
+/// The item type of a list of single values; `None` when it holds lists or sections.
+fn list_item_kind(items: &[Value]) -> Option<&'static str> {
+    if items.iter().any(|i| matches!(i, Value::Array(_) | Value::Object(_))) {
+        return None;
+    }
+    let kinds: Vec<&str> = items.iter().filter(|i| !i.is_null()).map(kind_of).collect();
+    Some(match () {
+        _ if kinds.is_empty() => "string",
+        _ if kinds.iter().all(|k| *k == "bool") => "bool",
+        _ if kinds.iter().all(|k| *k == "int") => "int",
+        _ if kinds.iter().all(|k| matches!(*k, "int" | "float")) => "float",
+        _ => "string",
+    })
 }
 
 /// Leaves of the tree (lists count as leaves), in file order.
@@ -300,8 +317,23 @@ pub async fn read(ctx: &Ctx, path: &str) -> anyhow::Result<ConfigFile> {
         let doc = doc_for(docs_file, &path);
         let text_doc = doc.and_then(|d| d.as_str().or_else(|| d["desc"].as_str())).map(str::to_string);
         let choices = doc.and_then(|d| d["choices"].as_array()).map(|a| a.iter().filter_map(|c| c.as_str().map(str::to_string)).collect());
-        let editable = !missing && matches!(kind, "bool" | "int" | "float" | "string" | "null") && !matches!(value, Value::Array(_) | Value::Object(_));
+        // a list's item type: from its items, else from the default's
+        let item_kind = match (&value, &default) {
+            (Value::Array(a), _) if !a.is_empty() => list_item_kind(a),
+            (Value::Array(_), Some(Value::Array(d))) => list_item_kind(d),
+            (Value::Array(_), _) => Some("string"),
+            _ => None,
+        };
+        let editable = !missing
+            && !props
+            && match &value {
+                Value::Array(_) => item_kind.is_some(),
+                Value::Object(_) => false,
+                _ => matches!(kind, "bool" | "int" | "float" | "string" | "null"),
+            }
+            || (props && !missing);
         entries.push(Entry {
+            item_kind,
             min: doc.and_then(|d| d["min"].as_f64()),
             max: doc.and_then(|d| d["max"].as_f64()),
             path,
@@ -418,8 +450,13 @@ pub fn apply(format: Format, text: &str, changes: &[Change]) -> anyhow::Result<S
         if c.path.is_empty() || c.path.iter().any(|k| k.is_empty() || k.contains(['\n', '\r'])) {
             anyhow::bail!("invalid key");
         }
-        if matches!(c.value, Value::Array(_) | Value::Object(_)) {
-            anyhow::bail!("{}: lists and sections are edited as text", c.path.join("."));
+        if matches!(c.value, Value::Object(_)) {
+            anyhow::bail!("{}: sections are edited as text", c.path.join("."));
+        }
+        if let Value::Array(items) = &c.value
+            && (format == Format::Properties || list_item_kind(items).is_none())
+        {
+            anyhow::bail!("{}: this list is edited as text", c.path.join("."));
         }
         text = match format {
             Format::Properties => {
@@ -435,7 +472,10 @@ pub fn apply(format: Format, text: &str, changes: &[Change]) -> anyhow::Result<S
                 changes.insert(c.path.join("."), value);
                 crate::quick_settings::set_properties(&text, &changes)
             }
-            Format::Yaml => yaml_set(&text, &c.path, &yaml_scalar(&c.value)?)?,
+            Format::Yaml => match &c.value {
+                Value::Array(items) => yaml_set_list(&text, &c.path, items)?,
+                v => yaml_set(&text, &c.path, &yaml_scalar(v)?)?,
+            },
             Format::Toml => toml_set(&text, &c.path, &toml_scalar(&c.value)?)?,
             Format::Json => {
                 let mut tree: Value = serde_json::from_str(&text)?;
@@ -533,6 +573,7 @@ fn toml_scalar(v: &Value) -> anyhow::Result<String> {
         Value::Bool(b) => b.to_string(),
         Value::Number(n) => n.to_string(),
         Value::String(s) => toml::Value::String(s.clone()).to_string(),
+        Value::Array(items) => format!("[{}]", items.iter().map(toml_scalar).collect::<anyhow::Result<Vec<_>>>()?.join(", ")),
         _ => anyhow::bail!("not a single value"),
     })
 }
@@ -564,11 +605,11 @@ fn comment_start(s: &str) -> Option<usize> {
     None
 }
 
-/// Replaces the single-line value at `path` in YAML text.
-pub fn yaml_set(text: &str, path: &[String], value: &str) -> anyhow::Result<String> {
+/// The line of the key at `path` in YAML text: (line index, indent, byte offset of the colon in
+/// the trimmed line).
+fn yaml_find(lines: &[String], path: &[String]) -> Option<(usize, usize, usize)> {
     let mut stack: Vec<(usize, String)> = Vec::new();
-    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
-    for line in lines.iter_mut() {
+    for (n, line) in lines.iter().enumerate() {
         let trimmed = line.trim_start();
         if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with('-') || trimmed.starts_with("---") {
             continue;
@@ -598,29 +639,128 @@ pub fn yaml_set(text: &str, path: &[String], value: &str) -> anyhow::Result<Stri
         }
         stack.push((indent, key));
         if stack.len() == path.len() && stack.iter().map(|(_, k)| k).eq(path.iter()) {
-            let rest = &trimmed[colon + 1..];
-            let value_part = rest.trim();
-            if value_part.is_empty() || value_part.starts_with('|') || value_part.starts_with('>') || value_part.starts_with('&') {
-                anyhow::bail!("{} is a block value; edit it as text", path.join("."));
-            }
-            let comment = comment_start(rest).map(|i| rest[i..].to_string()).unwrap_or_default();
-            let comment = if comment.is_empty() { String::new() } else { format!(" {}", comment.trim_start()) };
-            *line = format!("{}{}: {}{}", &line[..indent], &trimmed[..colon], value, comment);
-            let mut out = lines.join("\n");
-            if text.ends_with('\n') {
-                out.push('\n');
-            }
-            return Ok(out);
+            return Some((n, indent, colon));
         }
     }
-    anyhow::bail!("{} not found in the file", path.join("."))
+    None
+}
+
+fn join_lines(lines: &[String], like: &str) -> String {
+    let mut out = lines.join("\n");
+    if like.ends_with('\n') {
+        out.push('\n');
+    }
+    out
+}
+
+/// The trailing comment of a value (` # …`), with a leading space, or nothing.
+fn trailing_comment(rest: &str) -> String {
+    comment_start(rest).map(|i| format!(" {}", rest[i..].trim_start())).unwrap_or_default()
+}
+
+/// Replaces the single-line value at `path` in YAML text.
+pub fn yaml_set(text: &str, path: &[String], value: &str) -> anyhow::Result<String> {
+    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+    let (n, indent, colon) = yaml_find(&lines, path).ok_or_else(|| anyhow::anyhow!("{} not found in the file", path.join(".")))?;
+    let line = &lines[n];
+    let trimmed = &line[indent..];
+    let rest = &trimmed[colon + 1..];
+    let value_part = rest.trim();
+    if value_part.is_empty() || value_part.starts_with('|') || value_part.starts_with('>') || value_part.starts_with('&') {
+        anyhow::bail!("{} is a block value; edit it as text", path.join("."));
+    }
+    lines[n] = format!("{}{}: {}{}", &line[..indent], &trimmed[..colon], value, trailing_comment(rest));
+    Ok(join_lines(&lines, text))
+}
+
+/// A list item for YAML flow style (`[a, 'b, c']`): also quoted when it holds flow syntax.
+fn yaml_flow_scalar(v: &Value) -> anyhow::Result<String> {
+    let s = yaml_scalar(v)?;
+    Ok(if v.is_string() && !s.starts_with('\'') && s.contains([',', '[', ']', '{', '}']) { format!("'{}'", s.replace('\'', "''")) } else { s })
+}
+
+/// Replaces the list at `path` in YAML text: block lists (`- a` lines, comments between them go)
+/// stay block lists, flow lists (`[a, b]`) stay flow lists; an empty list is written as `[]`.
+pub fn yaml_set_list(text: &str, path: &[String], items: &[Value]) -> anyhow::Result<String> {
+    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+    let (n, indent, colon) = yaml_find(&lines, path).ok_or_else(|| anyhow::anyhow!("{} not found in the file", path.join(".")))?;
+    let line = lines[n].clone();
+    let trimmed = &line[indent..];
+    let key = &trimmed[..colon];
+    let rest = &trimmed[colon + 1..];
+    let value_part = rest[..comment_start(rest).unwrap_or(rest.len())].trim();
+    let prefix = &line[..indent];
+    if value_part.starts_with('[') {
+        // flow list, possibly over several lines
+        let mut depth = 0i32;
+        let mut end = n;
+        'scan: for (i, l) in lines.iter().enumerate().skip(n) {
+            let part = if i == n { value_part } else { l.as_str() };
+            let mut quote = None;
+            for c in part.chars() {
+                match (quote, c) {
+                    (None, '\'' | '"') => quote = Some(c),
+                    (Some(q), c) if c == q => quote = None,
+                    (None, '[') => depth += 1,
+                    (None, ']') => {
+                        depth -= 1;
+                        if depth == 0 {
+                            end = i;
+                            break 'scan;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            end = i;
+        }
+        let comment = if end == n { trailing_comment(rest) } else { trailing_comment(&lines[end]) };
+        let flow = items.iter().map(yaml_flow_scalar).collect::<anyhow::Result<Vec<_>>>()?.join(", ");
+        lines.splice(n..=end, [format!("{prefix}{key}: [{flow}]{comment}")]);
+        return Ok(join_lines(&lines, text));
+    }
+    if !value_part.is_empty() {
+        anyhow::bail!("{} is not a list in the file; edit it as text", path.join("."));
+    }
+    // block list: the following lines that are deeper or `- ` at the key's indent
+    let mut last = n;
+    let mut dash_indent = None;
+    for (i, l) in lines.iter().enumerate().skip(n + 1) {
+        let t = l.trim_start();
+        let ind = l.len() - t.len();
+        if t.is_empty() || t.starts_with('#') {
+            continue;
+        }
+        if ind > indent || (ind == indent && (t == "-" || t.starts_with("- "))) {
+            if dash_indent.is_none() && t.starts_with('-') {
+                dash_indent = Some(ind);
+            }
+            last = i;
+        } else {
+            break;
+        }
+    }
+    let comment = trailing_comment(rest);
+    let mut replacement = Vec::new();
+    if items.is_empty() {
+        replacement.push(format!("{prefix}{key}: []{comment}"));
+    } else {
+        replacement.push(format!("{prefix}{key}:{comment}"));
+        let dash = " ".repeat(dash_indent.unwrap_or(indent + 2));
+        for item in items {
+            replacement.push(format!("{dash}- {}", yaml_scalar(item)?));
+        }
+    }
+    lines.splice(n..=last, replacement);
+    Ok(join_lines(&lines, text))
 }
 
 /// Replaces `key = value` at `path` (tables from `[a.b]` headers) in TOML text.
 pub fn toml_set(text: &str, path: &[String], value: &str) -> anyhow::Result<String> {
     let mut table: Vec<String> = Vec::new();
     let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
-    for line in lines.iter_mut() {
+    for n in 0..lines.len() {
+        let line = lines[n].clone();
         let trimmed = line.trim();
         if trimmed.starts_with('[') && !trimmed.starts_with("[[") {
             let inner = trimmed.trim_start_matches('[').split(']').next().unwrap_or("");
@@ -636,17 +776,46 @@ pub fn toml_set(text: &str, path: &[String], value: &str) -> anyhow::Result<Stri
         if full.len() == path.len() && full.iter().zip(path).all(|(a, b)| *a == b) {
             let rest = &trimmed[eq + 1..];
             let v = rest.trim();
-            if v.starts_with("\"\"\"") || v.starts_with("'''") || (v.starts_with('[') && !v.contains(']')) {
+            if v.starts_with("\"\"\"") || v.starts_with("'''") {
                 anyhow::bail!("{} spans several lines; edit it as text", path.join("."));
             }
-            let comment = comment_start(rest).map(|i| format!(" {}", rest[i..].trim_start())).unwrap_or_default();
-            let indent = &line[..line.len() - line.trim_start().len()];
-            *line = format!("{indent}{} = {value}{comment}", trimmed[..eq].trim());
-            let mut out = lines.join("\n");
-            if text.ends_with('\n') {
-                out.push('\n');
+            // an array over several lines ends at its closing bracket
+            let mut end = n;
+            if v.starts_with('[') {
+                let mut depth = 0i32;
+                let mut quote = None;
+                'scan: for (i, l) in lines.iter().enumerate().skip(n) {
+                    let part = if i == n { v } else { l.as_str() };
+                    let mut chars = part.chars().peekable();
+                    while let Some(c) = chars.next() {
+                        match (quote, c) {
+                            (None, '#') => break,
+                            (None, '\'' | '"') => quote = Some(c),
+                            (Some('"'), '\\') => {
+                                chars.next();
+                            }
+                            (Some(q), c) if c == q => quote = None,
+                            (None, '[') => depth += 1,
+                            (None, ']') => {
+                                depth -= 1;
+                                if depth == 0 {
+                                    end = i;
+                                    break 'scan;
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    end = i;
+                }
+                if depth != 0 {
+                    anyhow::bail!("{}: the array never closes", path.join("."));
+                }
             }
-            return Ok(out);
+            let comment = trailing_comment(if end == n { rest } else { &lines[end] });
+            let indent = &line[..line.len() - line.trim_start().len()];
+            lines.splice(n..=end, [format!("{indent}{} = {value}{comment}", trimmed[..eq].trim())]);
+            return Ok(join_lines(&lines, text));
         }
     }
     anyhow::bail!("{} not found in the file", path.join("."))
@@ -814,8 +983,45 @@ mod tests {
         assert!(out.contains("bind = \"0.0.0.0:25565\" # where"));
         let out = toml_set(&out, &["advanced".into(), "compression-threshold".into()], "512").unwrap();
         assert!(out.contains("compression-threshold = 512"));
-        assert!(toml_set(text, &["servers".into(), "try".into()], "[]").is_err());
-        assert!(parse(Format::Toml, &out).is_ok());
+        let out = toml_set(&out, &["servers".into(), "try".into()], &toml_scalar(&json!(["lobby", "hub"])).unwrap()).unwrap();
+        assert!(out.contains("try = [\"lobby\", \"hub\"]\n"));
+        assert!(!out.contains("  \"lobby\""));
+        assert_eq!(parse(Format::Toml, &out).unwrap()["servers"]["try"], json!(["lobby", "hub"]));
+    }
+
+    #[test]
+    fn yaml_lists() {
+        let text = "a:
+  names: # who
+  - x
+  # between
+  - y
+  other: 1
+flow: [1, 2] # nums
+empty: []
+last:
+- q
+";
+        let out = yaml_set_list(text, &["a".into(), "names".into()], &[json!("x"), json!("yes"), json!("z, w")]).unwrap();
+        assert!(out.contains("  names: # who\n  - x\n  - 'yes'\n  - z, w\n  other: 1\n"), "{out}");
+        let out = yaml_set_list(&out, &["flow".into()], &[json!(3), json!("a,b")]).unwrap();
+        assert!(out.contains("flow: [3, 'a,b'] # nums\n"), "{out}");
+        let out = yaml_set_list(&out, &["empty".into()], &[json!(true)]).unwrap();
+        assert!(out.contains("empty: [true]\n"), "{out}");
+        let out = yaml_set_list(&out, &["last".into()], &[]).unwrap();
+        assert!(out.ends_with("last: []\n"), "{out}");
+        let tree = parse(Format::Yaml, &out).unwrap();
+        assert_eq!(tree["a"]["names"], json!(["x", "yes", "z, w"]));
+        assert_eq!(tree["a"]["other"], json!(1));
+        assert_eq!(tree["flow"], json!([3, "a,b"]));
+        let deep = "language:
+  software:
+    german:
+      key: Hallo
+";
+        let out = yaml_set(deep, &["language".into(), "software".into(), "german".into(), "key".into()], "Servus").unwrap();
+        assert!(out.contains("      key: Servus\n"));
+        assert!(apply(Format::Yaml, text, &[Change { path: vec!["a".into(), "names".into()], value: json!([{ "x": 1 }]) }]).is_err());
     }
 
     #[test]

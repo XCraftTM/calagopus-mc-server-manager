@@ -907,10 +907,68 @@ pub async fn search(ctx: &Ctx, q: &SearchQuery) -> anyhow::Result<SearchPage> {
 #[derive(Serialize, Clone, Debug, utoipa::ToSchema)]
 pub struct ProjectDetail {
     pub project: Hit,
+    /// The project's page: description, images and links.
+    pub page: ProjectPage,
     /// Every version (newest first), with `compatible` versions marked.
     pub versions: Vec<VersionView>,
     /// What "Install" picks.
     pub recommended: Option<String>,
+}
+
+#[derive(Serialize, Clone, Debug, Default, utoipa::ToSchema)]
+pub struct ProjectPage {
+    /// The long description: Markdown (Modrinth, Hangar; may hold HTML) or HTML (CurseForge, SpigotMC).
+    pub body: Option<String>,
+    /// `markdown` or `html`
+    pub body_format: &'static str,
+    pub gallery: Vec<GalleryImage>,
+    pub links: Vec<ProjectLink>,
+}
+
+#[derive(Serialize, Clone, Debug, utoipa::ToSchema)]
+pub struct GalleryImage {
+    pub url: String,
+    /// A smaller copy, when the store has one.
+    pub thumbnail: Option<String>,
+    pub title: Option<String>,
+    pub description: Option<String>,
+}
+
+#[derive(Serialize, Clone, Debug, utoipa::ToSchema)]
+pub struct ProjectLink {
+    /// `website`, `source`, `issues`, `wiki`, `discord`, `donate` or `other`
+    pub kind: &'static str,
+    pub url: String,
+    /// The store's name for it (donation platforms, Hangar's own links).
+    pub label: Option<String>,
+}
+
+impl ProjectLink {
+    /// A link from the store, if it is a web address.
+    pub fn new(kind: &'static str, url: Option<&str>, label: Option<&str>) -> Option<Self> {
+        let url = url?.trim();
+        if !(url.starts_with("https://") || url.starts_with("http://")) {
+            return None;
+        }
+        // Discord invites hide behind "Support" or "Chat" links
+        let kind = if kind == "other" && (url.contains("discord.gg/") || url.contains("discord.com/invite")) { "discord" } else { kind };
+        Some(Self { kind, url: url.to_string(), label: label.map(str::to_string).filter(|l| !l.is_empty()) })
+    }
+
+    /// A link by its name on the store (`Issues`, `Source code`, `Wiki`, …).
+    pub fn named(name: &str, url: Option<&str>) -> Option<Self> {
+        let n = name.to_lowercase();
+        let kind = match () {
+            _ if n.contains("issue") || n.contains("bug") => "issues",
+            _ if n.contains("source") || n.contains("github") || n.contains("code") => "source",
+            _ if n.contains("wiki") || n.contains("doc") => "wiki",
+            _ if n.contains("discord") => "discord",
+            _ if n.contains("donat") || n.contains("sponsor") || n.contains("patreon") || n.contains("ko-fi") => "donate",
+            _ if n.contains("home") || n.contains("website") || n.contains("site") => "website",
+            _ => "other",
+        };
+        Self::new(kind, url, Some(name))
+    }
 }
 
 #[derive(Serialize, Clone, Debug, utoipa::ToSchema)]
@@ -945,6 +1003,17 @@ pub async fn project(ctx: &Ctx, store: Store, kind: Kind, id: &str) -> anyhow::R
         .cloned()
         .collect();
     let recommended = pick_install(&compatible, &kt).map(|v| v.id);
+    // the page is extra: a store that fails to deliver it still shows the versions
+    let page = match store {
+        Store::Modrinth => modrinth::page(http, state, id).await,
+        Store::Hangar => hangar::page(http, state, id).await,
+        Store::Curseforge => curseforge::page(http, state, key.as_deref().unwrap_or_default(), &project.id).await,
+        Store::Spigot => spigot::page(http, state, id).await,
+    }
+    .unwrap_or_else(|e| {
+        tracing::debug!("project page of {id}: {e:#}");
+        ProjectPage::default()
+    });
     let (index, names) = installed_index(ctx, kind).await;
     project.installed = index.get(&(store, project.id.clone())).or_else(|| index.get(&(store, project.slug.clone()))).cloned();
     if project.installed.is_none() {
@@ -955,7 +1024,7 @@ pub async fn project(ctx: &Ctx, store: Store, kind: Kind, id: &str) -> anyhow::R
     let mut versions: Vec<VersionView> = all.into_iter().map(|v| VersionView { compatible: ids.contains(&v.id), version: v }).collect();
     versions.sort_by(|a, b| b.version.date.cmp(&a.version.date));
     versions.truncate(200);
-    Ok(ProjectDetail { project, versions, recommended })
+    Ok(ProjectDetail { project, page, versions, recommended })
 }
 
 // ------------------------------------------------------------------------------------------------

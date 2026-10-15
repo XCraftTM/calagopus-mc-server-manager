@@ -3,6 +3,28 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+
+- Server Version: bigger cards with what each software runs (plugins, mods, proxy), what it is a fork of and what it
+  is known for, and when it was last updated; versions with their release date, Java version, newest build and chips
+  (latest, snapshot, experimental build, unsupported). Snapshots can be hidden (remembered per browser). The card of
+  the running software opens its versions.
+- Config editor: plugin and mod configs with nested sections show them as a tree to fold, and lists of values are
+  edited item by item (add, remove, move) in YAML, TOML and JSON, keeping the file's comments.
+- Quick Settings: the server icon moved into General, and the MOTD preview looks like the game's server list (icon,
+  name, player count, two lines at the game's width), with a switch to the vanilla font when a resource or texture
+  pack changes it. Settings that only apply after a restart are marked, by what the server can apply live (the
+  helper plugin or mod applies most settings at once).
+- Content: project pages show the store's description (Markdown or HTML, sanitized; images and videos), the gallery,
+  and links to the website, source, issues, wiki, Discord and donations.
+
+### Changed
+
+- More space between the files of the config editor and the worlds of the World Manager.
+- The Environment filter (client/server) only shows for mods.
+
 ## [0.7.0] - 2026-10-15
 
 ### Added

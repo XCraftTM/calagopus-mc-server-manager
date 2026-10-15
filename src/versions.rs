@@ -48,17 +48,51 @@ pub async fn types(ctx: &Ctx) -> anyhow::Result<Value> {
     Ok(v["types"].clone())
 }
 
-pub async fn versions(ctx: &Ctx, kind: &str, page: u32, search: &str) -> anyhow::Result<Value> {
+/// When each listed software last got a build: the newest build among its newest versions (the
+/// first page of the version list, which the list itself then takes from the cache).
+pub async fn last_updates(ctx: &Ctx) -> anyhow::Result<Value> {
+    use futures_util::StreamExt;
+    let types = types(ctx).await?;
+    let ids: Vec<String> = types.as_object().into_iter().flat_map(|c| c.values()).filter_map(|t| t.as_object()).flat_map(|t| t.keys().cloned()).collect();
+    let found: serde_json::Map<String, Value> = futures_util::stream::iter(ids)
+        .map(|id| async move {
+            let newest = versions(ctx, &id, 1, "", false).await.ok().and_then(|v| {
+                v["data"].as_array()?.iter().filter_map(|v| v["latest"]["created"].as_str().map(str::to_string)).max()
+            });
+            (id, newest.map(Value::String).unwrap_or(Value::Null))
+        })
+        .buffer_unordered(6)
+        .collect()
+        .await;
+    Ok(Value::Object(found))
+}
+
+pub async fn versions(ctx: &Ctx, kind: &str, page: u32, search: &str, releases_only: bool) -> anyhow::Result<Value> {
     if !valid_id(kind) || search.len() > 100 {
         anyhow::bail!("invalid type");
     }
-    let path = format!(
-        "/api/v3/builds/types/{}/versions?page={}&per_page=24&search={}",
-        kind.to_uppercase(),
-        page.max(1),
-        urlencoding::encode(search)
-    );
-    Ok(get_json(ctx, &path, 900).await?["versions"].clone())
+    let url = |page: u32, per_page: u32| {
+        format!("/api/v3/builds/types/{}/versions?page={}&per_page={per_page}&search={}", kind.to_uppercase(), page.max(1), urlencoding::encode(search))
+    };
+    if !releases_only {
+        return Ok(get_json(ctx, &url(page, 24), 900).await?["versions"].clone());
+    }
+    // mcjars.app can't filter by type: every version (100 a page), then this page of releases
+    let mut releases = Vec::new();
+    for p in 1..=20 {
+        let v = get_json(ctx, &url(p, 100), 900).await?;
+        let data = v["versions"]["data"].as_array().cloned().unwrap_or_default();
+        let total = v["versions"]["total"].as_u64().unwrap_or(0);
+        let done = data.len() < 100 || u64::from(p) * 100 >= total;
+        releases.extend(data.into_iter().filter(|v| v["type"].as_str() == Some("RELEASE")));
+        if done {
+            break;
+        }
+    }
+    let total = releases.len();
+    let start = (page.max(1) as usize - 1) * 24;
+    let data: Vec<Value> = releases.into_iter().skip(start).take(24).collect();
+    Ok(json!({ "total": total, "per_page": 24, "page": page.max(1), "data": data }))
 }
 
 pub async fn builds(ctx: &Ctx, kind: &str, version: &str, search: &str) -> anyhow::Result<Value> {

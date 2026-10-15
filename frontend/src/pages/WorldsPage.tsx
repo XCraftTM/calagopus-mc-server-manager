@@ -721,7 +721,7 @@ export default function WorldsPage() {
                   <GameRules key={current.w.id} world={current.w} group={current.g} syncOn={sync.isOn(current.g.id)} />
                 </Tabs.Panel>
                 <Tabs.Panel value='world' pt='md'>
-                  {isMainOverworld && <WorldControls part='world' />}
+                  {isMainOverworld && <WorldControls />}
                 </Tabs.Panel>
                 <Tabs.Panel value='datapacks' pt='md'>
                   {current.g.main ? <DatapackList /> : <OtherWorldDatapacks key={current.g.id} group={current.g} />}
