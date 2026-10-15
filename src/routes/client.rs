@@ -1348,6 +1348,56 @@ async fn content_install_world(
     json(json!({ "title": title }))
 }
 
+#[derive(Deserialize)]
+struct ChangelogQuery {
+    kind: content::Kind,
+    store: content::Store,
+    project: String,
+    #[serde(default)]
+    from: Option<String>,
+    #[serde(default)]
+    to: Option<String>,
+}
+
+async fn content_changelog(state: GetState, permissions: GetPermissionManager, server: GetServer, Query(q): Query<ChangelogQuery>) -> ApiResponseResult {
+    permissions.has_server_permission(P_CONTENT)?;
+    let ctx = ctx(&state, server).await?;
+    let entries = content::changelog(&ctx, q.store, q.kind, &q.project, q.from.as_deref(), q.to.as_deref())
+        .await
+        .map_err(|e| bad(format!("{e:#}")))?;
+    json(json!({ "versions": entries }))
+}
+
+async fn modpack_status(state: GetState, permissions: GetPermissionManager, server: GetServer) -> ApiResponseResult {
+    permissions.has_server_permission(P_CONTENT)?;
+    let ctx = ctx(&state, server).await?;
+    json(content::modpack::status(&ctx).await.map_err(|e| bad(format!("{e:#}")))?)
+}
+
+async fn modpack_remove(state: GetState, permissions: GetPermissionManager, server: GetServer, logger: GetServerActivityLogger) -> ApiResponseResult {
+    permissions.has_server_permission(P_CONTENT)?;
+    let ctx = ctx(&state, server).await?;
+    let removed = content::modpack::remove(&ctx).await.map_err(|e| bad(format!("{e:#}")))?;
+    logger.log("server:mcmanager.modpack-remove", json!({ "files": removed })).await;
+    json(json!({ "removed": removed }))
+}
+
+async fn modpack_install(
+    state: GetState,
+    permissions: GetPermissionManager,
+    server: GetServer,
+    logger: GetServerActivityLogger,
+    shared::Payload(data): shared::Payload<content::modpack::ModpackInstall>,
+) -> ApiResponseResult {
+    permissions.has_server_permission(P_CONTENT)?;
+    let ctx = ctx(&state, server).await?;
+    content::modpack::start(&ctx, data.clone()).await.map_err(|e| bad(format!("{e:#}")))?;
+    logger
+        .log("server:mcmanager.modpack-install", json!({ "store": data.store, "project": data.project_id, "version": data.version_id, "force": data.force }))
+        .await;
+    json(json!({}))
+}
+
 async fn resource_pack(state: GetState, permissions: GetPermissionManager, server: GetServer) -> ApiResponseResult {
     permissions.has_server_permission(P_CONTENT)?;
     let ctx = ctx(&state, server).await?;
@@ -1469,6 +1519,9 @@ pub fn router(state: &State) -> OpenApiRouter<State> {
         .route("/content/toggle", post(content_toggle))
         .route("/content/remove", post(content_remove))
         .route("/content/install-world", post(content_install_world))
+        .route("/content/modpack", get(modpack_status).delete(modpack_remove))
+        .route("/content/changelog", get(content_changelog))
+        .route("/content/modpack/install", post(modpack_install))
         .route("/content/resource-pack", get(resource_pack).put(set_resource_pack))
         .route("/content/resource-pack/icon", get(resource_pack_icon))
         .route("/content/resource-pack/upload", get(resource_pack_upload_target))

@@ -28,6 +28,7 @@ import { contentApi, qk } from '../../lib/api.ts';
 import { useServerUuid } from '../../lib/hooks.ts';
 import type { InstalledContent } from '../../lib/types.ts';
 import { useExtTranslations } from '../../translations.ts';
+import { ChangelogButton } from './Changelog.tsx';
 import { ContentIcon, fileSize, StoreBadge, useContentRefresh, useKind } from './common.tsx';
 import { useInstaller } from './Installer.tsx';
 
@@ -204,6 +205,21 @@ export default function InstalledList({ onChanged }: { onChanged: () => void }) 
                         >
                           {t('content.list.update', {})}
                         </Button>
+                      )}
+                      {i.update && (i.version || i.project) && (
+                        <ChangelogButton
+                          target={{
+                            kind: i.kind,
+                            store: i.update.store,
+                            project:
+                              i.update.store === 'hangar'
+                                ? (i.project?.slug ?? i.update.project_id)
+                                : i.update.project_id,
+                            from: i.version?.id ?? null,
+                            to: i.update.id,
+                            title: i.project?.title ?? i.meta.name ?? i.file,
+                          }}
+                        />
                       )}
                       <Switch
                         size='sm'

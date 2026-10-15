@@ -1699,3 +1699,26 @@
 .mcm-world-group-stats {
   padding: 0 8px 4px 30px;
 }
+
+/* store changelogs (markdown) */
+.mcm-changelog {
+  font-size: var(--mantine-font-size-sm);
+  overflow-wrap: anywhere;
+}
+.mcm-changelog ul,
+.mcm-changelog ol {
+  padding-left: 1.25rem;
+  list-style: revert;
+}
+.mcm-changelog h1,
+.mcm-changelog h2,
+.mcm-changelog h3 {
+  font-weight: 600;
+  margin: 0.5rem 0 0.25rem;
+}
+.mcm-changelog p {
+  margin: 0.25rem 0;
+}
+.mcm-changelog a {
+  color: var(--mantine-color-blue-4);
+}

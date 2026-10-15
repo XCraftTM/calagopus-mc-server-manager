@@ -22,7 +22,8 @@ import { useToast } from '@/providers/ToastProvider.tsx';
 import Browse from '../components/content/Browse.tsx';
 import { KindContext } from '../components/content/common.tsx';
 import InstalledList from '../components/content/InstalledList.tsx';
-import { InstallerProvider } from '../components/content/Installer.tsx';
+import { InstallerProvider, useInstaller } from '../components/content/Installer.tsx';
+import { ModpackCard } from '../components/content/Modpack.tsx';
 import ResourcePack from '../components/content/ResourcePack.tsx';
 import SettingsModal from '../components/content/SettingsModal.tsx';
 import { contentApi, qk } from '../lib/api.ts';
@@ -31,6 +32,12 @@ import { CATALOG_KINDS, type ContentKind } from '../lib/types.ts';
 import { useExtTranslations } from '../translations.ts';
 
 /** Plugins, mods and datapacks: browse the stores, install, update, switch off and remove. */
+/** The installed modpack; its update goes through the installer (with the confirmation). */
+function ModpackCardHost() {
+  const installer = useInstaller();
+  return <ModpackCard onInstall={(target) => void installer.install(target)} />;
+}
+
 export default function ContentPage() {
   const { t } = useExtTranslations();
   const server = useServerUuid();
@@ -190,7 +197,10 @@ export default function ContentPage() {
                 {packTab ? (
                   <ResourcePack />
                 ) : catalog ? (
-                  <Browse target={target} onSettings={() => setSettingsOpen(true)} />
+                  <Stack>
+                    {kt.kind === 'modpack' && <ModpackCardHost />}
+                    <Browse target={target} onSettings={() => setSettingsOpen(true)} />
+                  </Stack>
                 ) : (
                   <Tabs
                     value={tab}

@@ -16,10 +16,11 @@ import { Modal } from '@/elements/modals/Modal.tsx';
 import Code from '@/elements/typography/Code.tsx';
 import { useToast } from '@/providers/ToastProvider.tsx';
 import { contentApi, qk } from '../../lib/api.ts';
-import { useServerUuid } from '../../lib/hooks.ts';
+import { useOverview, useServerUuid } from '../../lib/hooks.ts';
 import type { ContentStore, InstalledRef, InstallPlan } from '../../lib/types.ts';
 import { useExtTranslations } from '../../translations.ts';
 import { ContentIcon, fileSize, StoreBadge, useContentRefresh, useKind } from './common.tsx';
+import { ModpackInstallModal } from './Modpack.tsx';
 
 export interface InstallTarget {
   store: ContentStore;
@@ -55,7 +56,11 @@ function WorldInstallModal({ target, onClose }: { target: InstallTarget; onClose
   const navigate = useNavigate();
   const client = useQueryClient();
   const { addToast } = useToast();
-  const [mode, setMode] = useState<'new' | 'replace'>('new');
+  const { data: overview } = useOverview();
+  // extra worlds need a running Spigot/Paper server with the helper
+  const canNew =
+    overview?.info.plugin_platform === 'bukkit' && !!overview.info.plugin?.capabilities?.includes('worlds');
+  const [mode, setMode] = useState<'new' | 'replace'>(canNew ? 'new' : 'replace');
   const [name, setName] = useState(
     target.title
       .toLowerCase()
@@ -180,6 +185,7 @@ export function InstallerProvider({ children, onChanged }: { children: ReactNode
   } | null>(null);
   const [running, setRunning] = useState(false);
   const [world, setWorld] = useState<{ target: InstallTarget; resolve: (ok: boolean) => void } | null>(null);
+  const [modpack, setModpack] = useState<{ target: InstallTarget; resolve: (ok: boolean) => void } | null>(null);
 
   const mark = (key: string, on: boolean) =>
     setBusy((b) => {
@@ -213,6 +219,7 @@ export function InstallerProvider({ children, onChanged }: { children: ReactNode
   const install: InstallerApi['install'] = async (target, options) => {
     // worlds go through the world import, with its own choices
     if (kind === 'world') return new Promise<boolean>((resolve) => setWorld({ target, resolve }));
+    if (kind === 'modpack') return new Promise<boolean>((resolve) => setModpack({ target, resolve }));
     const key = target.replace ?? target.project_id;
     mark(key, true);
     try {
@@ -262,6 +269,15 @@ export function InstallerProvider({ children, onChanged }: { children: ReactNode
   return (
     <InstallerContext.Provider value={{ install, remove, busy }}>
       {children}
+      {modpack && (
+        <ModpackInstallModal
+          target={modpack.target}
+          onClose={(ok) => {
+            modpack.resolve(ok);
+            setModpack(null);
+          }}
+        />
+      )}
       {world && (
         <WorldInstallModal
           target={world.target}

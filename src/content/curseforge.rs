@@ -329,3 +329,28 @@ pub async fn categories(client: &reqwest::Client, state: &shared::State, key: &s
         })
         .unwrap_or_default())
 }
+
+/// A file's raw API object (for fields the panel doesn't keep, like `serverPackFileId`).
+pub async fn file_raw(client: &reqwest::Client, key: &str, project: &str, file: &str) -> anyhow::Result<serde_json::Value> {
+    let url = format!("{API}/mods/{}/files/{}", urlencoding::encode(project), urlencoding::encode(file));
+    let v: serde_json::Value = http::get_json(client, &url, &headers(key)).await?;
+    Ok(v["data"].clone())
+}
+
+/// Many files at once by id (modpack manifests), as raw API objects.
+pub async fn files_raw(client: &reqwest::Client, key: &str, ids: &[u64]) -> anyhow::Result<Vec<serde_json::Value>> {
+    let mut out = Vec::new();
+    for chunk in ids.chunks(500) {
+        let v: serde_json::Value = http::post_json(client, &format!("{API}/mods/files"), &headers(key), &serde_json::json!({ "fileIds": chunk })).await?;
+        out.extend(v["data"].as_array().cloned().unwrap_or_default());
+    }
+    Ok(out)
+}
+
+/// A file's changelog (HTML on CurseForge).
+pub async fn changelog(client: &reqwest::Client, state: &shared::State, key: &str, project: &str, file: &str) -> anyhow::Result<String> {
+    let url = format!("{API}/mods/{}/files/{}/changelog", urlencoding::encode(project), urlencoding::encode(file));
+    let cache_key = format!("dev.xcrafttm.mcmanager::cf::changelog::{project}::{file}");
+    let raw: Raw = cached(state, &cache_key, 86400, false, || async { Ok(Raw(http::get_json(client, &url, &headers(key)).await?)) }).await?;
+    Ok(raw.0["data"].as_str().unwrap_or_default().to_string())
+}

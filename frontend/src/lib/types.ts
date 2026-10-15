@@ -349,6 +349,32 @@ export interface ServerPack {
   hosting_allowed: boolean;
 }
 
+export interface ModpackStatus {
+  installed: {
+    store: ContentStore | null;
+    project_id: string;
+    version_id: string;
+    title: string;
+    version: string;
+    files: number;
+    installed_at: number;
+  } | null;
+  latest: { id: string; name: string } | null;
+  job: {
+    step: 'downloading' | 'reading' | 'files' | 'overrides' | 'done' | 'failed';
+    title: string;
+    version: string;
+    done: number;
+    total: number;
+    error: string | null;
+    started: number;
+    finished: number | null;
+    installed: number;
+    skipped: number;
+    manual: [string, string][];
+  } | null;
+}
+
 export interface BulkResult {
   results: { uuid?: string; name?: string; ok: boolean; channel?: string; error?: string }[];
   succeeded: number;

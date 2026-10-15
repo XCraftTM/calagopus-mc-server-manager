@@ -11,6 +11,7 @@ pub mod hangar;
 pub mod http;
 pub mod jar;
 pub mod mod_assets;
+pub mod modpack;
 pub mod modrinth;
 pub mod registry;
 pub mod settings;
@@ -978,6 +979,107 @@ pub async fn project(ctx: &Ctx, store: Store, kind: Kind, id: &str) -> anyhow::R
 }
 
 // ------------------------------------------------------------------------------------------------
+// changelogs
+
+#[derive(Serialize, Clone, Debug, utoipa::ToSchema)]
+pub struct ChangelogEntry {
+    pub id: String,
+    pub name: String,
+    pub date: String,
+    /// Markdown (Modrinth, Hangar) or plain text (CurseForge's HTML, converted).
+    pub changelog: Option<String>,
+}
+
+/// HTML as plain text: tags out, line breaks for blocks, the common entities decoded.
+pub fn html_to_text(html: &str) -> String {
+    let mut out = String::new();
+    let mut tag = String::new();
+    let mut in_tag = false;
+    for c in html.chars() {
+        match (in_tag, c) {
+            (false, '<') => {
+                in_tag = true;
+                tag.clear();
+            }
+            (true, '>') => {
+                in_tag = false;
+                let name = tag.trim_start_matches('/').split([' ', '/']).next().unwrap_or("").to_lowercase();
+                match name.as_str() {
+                    "br" | "p" | "div" | "h1" | "h2" | "h3" | "h4" | "tr" => out.push('\n'),
+                    "li" if !tag.starts_with('/') => out.push_str("\n- "),
+                    _ => {}
+                }
+            }
+            (true, c) => tag.push(c),
+            (false, c) => out.push(c),
+        }
+    }
+    let out = out
+        .replace("&nbsp;", " ")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&amp;", "&");
+    // at most one empty line in a row
+    let mut text = String::new();
+    let mut blank = 0;
+    for line in out.lines() {
+        let line = line.trim_end();
+        if line.trim().is_empty() {
+            blank += 1;
+            if blank > 1 {
+                continue;
+            }
+        } else {
+            blank = 0;
+        }
+        text.push_str(line);
+        text.push('\n');
+    }
+    text.trim().to_string()
+}
+
+/// The versions after `from` up to `to` (the newest if not given), newest first, with their
+/// changelogs (at most 15). Only versions sharing a loader and a Minecraft version with `to`
+/// count (one changelog per release, not one per loader or game version build).
+pub async fn changelog(ctx: &Ctx, store: Store, kind: Kind, project_id: &str, from: Option<&str>, to: Option<&str>) -> anyhow::Result<Vec<ChangelogEntry>> {
+    let detail = project(ctx, store, kind, project_id).await?;
+    let all: Vec<VersionInfo> = detail.versions.into_iter().map(|v| v.version).collect();
+    let to_v = match to {
+        Some(id) => all.iter().find(|v| v.id == id).cloned(),
+        None => all.first().cloned(),
+    }
+    .ok_or_else(|| anyhow::anyhow!("unknown version"))?;
+    let from_date = from.and_then(|id| all.iter().find(|v| v.id == id)).map(|v| v.date.clone());
+    let mut picked: Vec<VersionInfo> = all
+        .iter()
+        .filter(|v| v.date <= to_v.date && from_date.as_ref().is_none_or(|f| v.date > *f))
+        .filter(|v| to_v.loaders.is_empty() || v.loaders.is_empty() || v.loaders.iter().any(|l| to_v.loaders.contains(l)))
+        // builds of the same release line (stores publish one per Minecraft version)
+        .filter(|v| to_v.game_versions.is_empty() || v.game_versions.is_empty() || v.game_versions.iter().any(|g| to_v.game_versions.contains(g)))
+        .cloned()
+        .collect();
+    picked.sort_by(|a, b| b.date.cmp(&a.date));
+    picked.truncate(if from_date.is_some() { 15 } else { 5 });
+    let http = client(ctx);
+    let key = curseforge_key(ctx).await;
+    let mut out = Vec::new();
+    for v in picked {
+        let text = match store {
+            Store::Modrinth => modrinth::version(http, &ctx.state, &v.id).await.ok().and_then(|f| f.changelog),
+            Store::Curseforge => match &key {
+                Some(k) => curseforge::changelog(http, &ctx.state, k, project_id, &v.id).await.ok().map(|h| html_to_text(&h)),
+                None => None,
+            },
+            _ => v.changelog.clone(),
+        };
+        out.push(ChangelogEntry { id: v.id, name: v.name, date: v.date, changelog: text.filter(|t| !t.trim().is_empty()) });
+    }
+    Ok(out)
+}
+
+// ------------------------------------------------------------------------------------------------
 // worlds from the stores
 
 #[derive(Deserialize, Clone, Debug, utoipa::ToSchema)]
@@ -1415,6 +1517,12 @@ mod tests {
         assert!(!safe_folder(".hidden"));
         assert!(!safe_folder(""));
         assert!(!safe_folder("a\\b"));
+    }
+
+    #[test]
+    fn changelog_html() {
+        assert_eq!(html_to_text("<p>Fixed <b>crash</b> &amp; lag</p><ul><li>one</li><li>two</li></ul>"), "Fixed crash & lag\n\n- one\n- two");
+        assert_eq!(html_to_text("<script>x</script>a"), "xa");
     }
 
     #[test]

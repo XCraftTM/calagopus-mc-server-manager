@@ -21,6 +21,7 @@ import type {
   InventoryOp,
   ItemView,
   MapIndex,
+  ModpackStatus,
   Note,
   Overview,
   PlayerAction,
@@ -244,6 +245,31 @@ export const api = {
 type ContentTargetResponse = { target: ContentTarget; software: string[] };
 
 export const contentApi = {
+  changelog: async (
+    server: string,
+    target: { kind: ContentKind; store: ContentStore; project: string; from?: string | null; to?: string | null },
+  ) =>
+    (
+      await axiosInstance.get<{ versions: { id: string; name: string; date: string; changelog: string | null }[] }>(
+        `${base(server)}/content/changelog`,
+        {
+          params: {
+            kind: target.kind,
+            store: target.store,
+            project: target.project,
+            ...(target.from ? { from: target.from } : {}),
+            ...(target.to ? { to: target.to } : {}),
+          },
+        },
+      )
+    ).data.versions,
+  modpack: async (server: string) => (await axiosInstance.get<ModpackStatus>(`${base(server)}/content/modpack`)).data,
+  removeModpack: async (server: string) =>
+    (await axiosInstance.delete<{ removed: number }>(`${base(server)}/content/modpack`)).data,
+  installModpack: async (
+    server: string,
+    request: { store: ContentStore; project_id: string; version_id?: string | null; force: boolean },
+  ) => axiosInstance.post(`${base(server)}/content/modpack/install`, request),
   installWorld: async (
     server: string,
     request: {
