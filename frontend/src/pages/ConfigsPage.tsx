@@ -1,4 +1,5 @@
 import {
+  faArrowLeft,
   faChevronDown,
   faChevronRight,
   faCodeCompare,
@@ -413,8 +414,8 @@ function ConfigEditor({ path }: { path: string }) {
   return (
     <Stack>
       <Group justify='space-between'>
-        <Group gap='xs'>
-          <Text fw={700} ff='monospace'>
+        <Group gap='xs' className='min-w-0'>
+          <Text fw={700} ff='monospace' className='break-all'>
             {data.path}
           </Text>
           <Badge variant='light'>{data.format}</Badge>
@@ -557,8 +558,8 @@ function NbtEditor({ path }: { path: string }) {
   return (
     <Stack>
       <Group justify='space-between'>
-        <Group gap='xs'>
-          <Text fw={700} ff='monospace'>
+        <Group gap='xs' className='min-w-0'>
+          <Text fw={700} ff='monospace' className='break-all'>
             {data.path}
           </Text>
           <Badge variant='light'>NBT</Badge>
@@ -624,20 +625,56 @@ export default function ConfigsPage() {
       },
       { replace: true },
     );
+  const editor = !selected ? null : format === 'nbt' ? (
+    <NbtEditor key={selected} path={selected} />
+  ) : (
+    <ConfigEditor key={selected} path={selected} />
+  );
   return (
     <ServerContentContainer title={t('configs.title', {})} subtitle={t('configs.subtitle', {})}>
-      <div className={wide ? 'mcm-worlds-layout' : ''}>
-        <Browser selected={selected} onSelect={select} />
-        <div className='min-w-0'>
-          {!selected ? (
-            <EmptyState icon={faFileCode} title={t('configs.pickTitle', {})} description={t('configs.pickHelp', {})} />
-          ) : format === 'nbt' ? (
-            <NbtEditor key={selected} path={selected} />
-          ) : (
-            <ConfigEditor key={selected} path={selected} />
-          )}
+      {wide ? (
+        <div className='mcm-worlds-layout'>
+          <Browser selected={selected} onSelect={select} />
+          <div className='min-w-0'>
+            {editor ?? (
+              <EmptyState
+                icon={faFileCode}
+                title={t('configs.pickTitle', {})}
+                description={t('configs.pickHelp', {})}
+              />
+            )}
+          </div>
         </div>
-      </div>
+      ) : selected ? (
+        // phones: the file on its own page, with the way back to the list
+        <Stack gap='sm'>
+          <Button
+            className='w-fit!'
+            variant='default'
+            size='xs'
+            leftSection={<FontAwesomeIcon icon={faArrowLeft} />}
+            onClick={() =>
+              setParams(
+                (p) => {
+                  p.delete('file');
+                  return p;
+                },
+                { replace: true },
+              )
+            }
+          >
+            {t('configs.files', {})}
+          </Button>
+          {editor}
+        </Stack>
+      ) : (
+        <Stack gap='sm'>
+          <Text size='sm' c='dimmed'>
+            {t('configs.pickHelp', {})}
+          </Text>
+          <Browser selected={selected} onSelect={select} />
+        </Stack>
+      )}
     </ServerContentContainer>
   );
 }

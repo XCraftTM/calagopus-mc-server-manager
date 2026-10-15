@@ -1375,6 +1375,7 @@ const translations = defineTranslations({
       title: 'Configs',
       subtitle: 'Server, plugin and mod settings, and NBT data',
       filter: 'Filter files…',
+      files: 'Files',
       pickTitle: 'Pick a file',
       pickHelp:
         'Known server configs open as settings with descriptions and the defaults of your server build; every config also opens as text, and .dat files as an NBT tree.',

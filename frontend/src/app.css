@@ -1615,6 +1615,15 @@
 }
 .mcm-rule-control {
   flex-shrink: 0;
+  margin-left: auto;
+  max-width: 100%;
+}
+/* narrow screens: the control goes below the text when both don't fit */
+.mcm-rule {
+  flex-wrap: wrap;
+}
+.mcm-rule > :first-child {
+  flex: 1 1 14rem;
 }
 .mcm-save-bar {
   position: sticky;
@@ -1724,11 +1733,14 @@
 }
 
 /* config editor */
-.mcm-config-browser {
-  max-height: calc(100vh - 12rem);
-  overflow-y: auto;
-  position: sticky;
-  top: 1rem;
+/* next to the editor on wide screens; on phones the list is the page */
+@media (min-width: 1024px) {
+  .mcm-config-browser {
+    max-height: calc(100vh - 12rem);
+    overflow-y: auto;
+    position: sticky;
+    top: 1rem;
+  }
 }
 .mcm-config-file {
   display: flex;
@@ -1750,7 +1762,7 @@
   background: var(--mantine-primary-color-light);
 }
 .mcm-config-editor {
-  height: min(70vh, 48rem);
+  height: min(70dvh, 48rem);
   border: 1px solid var(--mantine-color-default-border);
   border-radius: var(--mantine-radius-sm);
   overflow: hidden;

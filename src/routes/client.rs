@@ -1400,13 +1400,13 @@ async fn modpack_install(
 }
 
 async fn resource_pack(state: GetState, permissions: GetPermissionManager, server: GetServer) -> ApiResponseResult {
-    permissions.has_server_permission(P_CONTENT)?;
+    permissions.has_server_permission(P_SETTINGS)?;
     let ctx = ctx(&state, server).await?;
     json(crate::server_pack::read(&ctx).await.map_err(|e| bad(format!("{e:#}")))?)
 }
 
 async fn resource_pack_icon(state: GetState, permissions: GetPermissionManager, server: GetServer) -> ApiResponseResult {
-    permissions.has_server_permission(P_CONTENT)?;
+    permissions.has_server_permission(P_SETTINGS)?;
     let ctx = ctx(&state, server).await?;
     match crate::server_pack::icon(&ctx).await.map_err(|e| bad(format!("{e:#}")))? {
         Some(png) => ApiResponse::new(axum::body::Body::from(png)).with_header("Content-Type", "image/png").with_header("Cache-Control", "private, max-age=300").ok(),
@@ -1421,7 +1421,7 @@ async fn set_resource_pack(
     logger: GetServerActivityLogger,
     shared::Payload(data): shared::Payload<crate::server_pack::PackSettings>,
 ) -> ApiResponseResult {
-    permissions.has_server_permission(P_CONTENT)?;
+    permissions.has_server_permission(P_SETTINGS)?;
     let ctx = ctx(&state, server).await?;
     let running = crate::server_pack::write(&ctx, &data).await.map_err(|e| bad(format!("{e:#}")))?;
     logger.log("server:mcmanager.resource-pack", json!({ "url": data.url, "sha1": data.sha1, "required": data.required })).await;
@@ -1440,7 +1440,7 @@ async fn host_resource_pack(
     logger: GetServerActivityLogger,
     shared::Payload(data): shared::Payload<HostPayload>,
 ) -> ApiResponseResult {
-    permissions.has_server_permission(P_CONTENT)?;
+    permissions.has_server_permission(P_SETTINGS)?;
     let ctx = ctx(&state, server).await?;
     let (url, sha1) = crate::server_pack::host(&ctx, &data.file).await.map_err(|e| bad(format!("{e:#}")))?;
     logger.log("server:mcmanager.resource-pack-host", json!({ "file": data.file, "url": url, "sha1": sha1 })).await;
@@ -1448,7 +1448,7 @@ async fn host_resource_pack(
 }
 
 async fn unhost_resource_pack(state: GetState, permissions: GetPermissionManager, server: GetServer, logger: GetServerActivityLogger) -> ApiResponseResult {
-    permissions.has_server_permission(P_CONTENT)?;
+    permissions.has_server_permission(P_SETTINGS)?;
     let ctx = ctx(&state, server).await?;
     crate::server_pack::unhost(&ctx).await.map_err(|e| bad(format!("{e:#}")))?;
     logger.log("server:mcmanager.resource-pack-unhost", json!({})).await;
@@ -1457,7 +1457,7 @@ async fn unhost_resource_pack(state: GetState, permissions: GetPermissionManager
 
 /// Where the browser uploads a resource pack to host (with the panel's upload).
 async fn resource_pack_upload_target(permissions: GetPermissionManager) -> ApiResponseResult {
-    permissions.has_server_permission(P_CONTENT)?;
+    permissions.has_server_permission(P_SETTINGS)?;
     permissions.has_server_permission("files.create")?;
     json(json!({ "directory": crate::world_transfer::PACKS }))
 }
@@ -1632,10 +1632,10 @@ pub fn router(state: &State) -> OpenApiRouter<State> {
         .route("/content/modpack", get(modpack_status).delete(modpack_remove))
         .route("/content/changelog", get(content_changelog))
         .route("/content/modpack/install", post(modpack_install))
-        .route("/content/resource-pack", get(resource_pack).put(set_resource_pack))
-        .route("/content/resource-pack/icon", get(resource_pack_icon))
-        .route("/content/resource-pack/upload", get(resource_pack_upload_target))
-        .route("/content/resource-pack/host", post(host_resource_pack).delete(unhost_resource_pack))
+        .route("/quick-settings/resource-pack", get(resource_pack).put(set_resource_pack))
+        .route("/quick-settings/resource-pack/icon", get(resource_pack_icon))
+        .route("/quick-settings/resource-pack/upload", get(resource_pack_upload_target))
+        .route("/quick-settings/resource-pack/host", post(host_resource_pack).delete(unhost_resource_pack))
         .route("/configs/dir", get(configs_dir))
         .route("/configs/file", get(configs_file).put(configs_save_text).patch(configs_save_changes))
         .route("/configs/nbt", get(configs_nbt).put(configs_save_nbt))

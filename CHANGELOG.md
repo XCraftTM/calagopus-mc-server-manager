@@ -19,8 +19,8 @@ All notable changes to this project are documented here. The format follows
 - Modpacks from Modrinth (`.mrpack`) and CurseForge (server packs used when published): files checked against the
   pack's hashes, client-only mods left out, overrides merged, the previous pack's files removed on updates.
 - Changelogs of the versions between the installed and the new one, for every update.
-- Resource pack page: preview of the server's pack (icon, description, format, size, SHA-1 check), its settings,
-  and hosting a pack from the server's files in the panel's assets.
+- Resource pack section in Quick Settings: preview of the server's pack (icon, description, format, size, SHA-1
+  check), its settings, and hosting a pack from the server's files in the panel's assets.
 - Datapacks of other worlds (not loaded by Spigot/Paper) can be moved to the main world.
 - Bulk actions on players and broadcasts (message, title, action bar) to everyone online; whitelisting several
   names at once; action bar messages for single players.
@@ -32,6 +32,8 @@ All notable changes to this project are documented here. The format follows
 - Quick Settings are grouped into cards (general, gameplay, world, access, distances); the card that only linked to
   the Worlds page is gone, the server information is below.
 - The helper plugin and mod save worlds through the game's API before a download (`server.save`).
+- Phones: the config editor shows the file list or the open file (with a way back), setting rows put their control
+  below the text when both don't fit, long URLs wrap.
 
 ### Fixed
 

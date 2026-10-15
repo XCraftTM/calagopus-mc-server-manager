@@ -57,8 +57,6 @@ helper mod for Fabric, Quilt, Forge and NeoForge.
   files, checked against the pack's hashes, client-only mods left out, configs merged in; update and remove later
 - **Worlds** (maps) from CurseForge: downloaded into the server and imported as a new world or the main world
 - **Changelogs** of everything between the installed and the new version before you update
-- **Resource pack**: what players get (icon, description, format, size, SHA-1 check), its `server.properties`
-  settings, and hosting a pack from the server's files in the panel's own assets (one per server)
 - Installs the right file for the server (Paper before Spigot, Folia-only on Folia, the server's Minecraft version)
   with required dependencies
 - Installed list with source, version and updates that keep the same variant (a Paper build stays a Paper build),
@@ -96,6 +94,8 @@ helper mod for Fabric, Quilt, Forge and NeoForge.
   single players (they answer with `/panelreply`)
 - Quick Settings: MOTD (with preview), difficulty, default game mode, whitelist, view distance, … each with a
   description; applied live where possible, otherwise with a restart button; the server icon
+- **Resource pack** (in Quick Settings): what players get (icon, description, format, size, SHA-1 check), its
+  `server.properties` settings, and hosting a pack from the server's files in the panel's own assets (one per server)
 
 **Texture packs**
 - Every user can upload their own resource packs (Faithful 32x/64x, …) in their **account settings**;
@@ -186,8 +186,8 @@ all) and picks the right one. They come from one source with version conditions 
 | `mc-manager.map` | The world map |
 | `mc-manager.plugin` | Installing the helper plugin |
 | `mc-manager.chat` | Reading the chat and sending messages under one's own panel name |
-| `mc-manager.settings` | Changing common server.properties keys, game rules, time, weather, spawn, border and the icon (Quick Settings) |
-| `mc-manager.content` | Browsing, installing, updating, disabling and removing plugins, mods, datapacks and modpacks; content settings; the server resource pack |
+| `mc-manager.settings` | Changing common server.properties keys, game rules, time, weather, spawn, border, the icon and the resource pack (Quick Settings) |
+| `mc-manager.content` | Browsing, installing, updating, disabling and removing plugins, mods, datapacks and modpacks; content settings |
 | `mc-manager.configs` | The config editor (reading also needs the panel's `files.read-content`, saving `files.update`) |
 
 Downloading a world needs the panel's `files.read-content`, importing one `files.create`.

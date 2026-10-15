@@ -24,10 +24,9 @@ import { KindContext } from '../components/content/common.tsx';
 import InstalledList from '../components/content/InstalledList.tsx';
 import { InstallerProvider, useInstaller } from '../components/content/Installer.tsx';
 import { ModpackCard } from '../components/content/Modpack.tsx';
-import ResourcePack from '../components/content/ResourcePack.tsx';
 import SettingsModal from '../components/content/SettingsModal.tsx';
 import { contentApi, qk } from '../lib/api.ts';
-import { useOverview, useServerUuid } from '../lib/hooks.ts';
+import { useServerUuid } from '../lib/hooks.ts';
 import { CATALOG_KINDS, type ContentKind } from '../lib/types.ts';
 import { useExtTranslations } from '../translations.ts';
 
@@ -56,9 +55,7 @@ export default function ContentPage() {
   const target = data?.target;
   const kinds = target?.kinds ?? [];
   const kindParam = params.get('kind') as ContentKind | null;
-  const { data: overview } = useOverview();
-  // the server resource pack is a pseudo-kind next to plugins, mods and datapacks
-  const packTab = !overview?.info.is_proxy && params.get('kind') === 'resourcepack';
+
   const kt = kinds.find((k) => k.kind === kindParam) ?? kinds[0];
   const tab = params.get('tab') === 'installed' ? 'installed' : 'browse';
   const { data: installed } = useQuery({
@@ -183,20 +180,15 @@ export default function ContentPage() {
           ) : (
             <KindContext.Provider value={{ kind: kt.kind, target: kt }}>
               <InstallerProvider onChanged={() => setChanged(true)}>
-                {(kinds.length > 1 || !overview?.info.is_proxy) && (
+                {kinds.length > 1 && (
                   <SegmentedControl
                     className='w-fit'
-                    value={packTab ? 'resourcepack' : kt.kind}
+                    value={kt.kind}
                     onChange={(v) => set('kind', v)}
-                    data={[
-                      ...kinds.map((k) => ({ value: k.kind, label: t(`content.kinds.${k.kind}`, {}) })),
-                      ...(overview?.info.is_proxy ? [] : [{ value: 'resourcepack', label: t('content.pack.tab', {}) }]),
-                    ]}
+                    data={kinds.map((k) => ({ value: k.kind, label: t(`content.kinds.${k.kind}`, {}) }))}
                   />
                 )}
-                {packTab ? (
-                  <ResourcePack />
-                ) : catalog ? (
+                {catalog ? (
                   <Stack>
                     {kt.kind === 'modpack' && <ModpackCardHost />}
                     <Browse target={target} onSettings={() => setSettingsOpen(true)} />

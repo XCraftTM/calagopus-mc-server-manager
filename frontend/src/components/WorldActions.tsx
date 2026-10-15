@@ -460,7 +460,7 @@ export function WorldJobBanner() {
         {d?.resource_pack && (
           <Group gap='xs'>
             <Text size='sm'>{t('worlds.transfer.resourcePack', { file: d.resource_pack })}</Text>
-            {job.step === 'done' && can.content && (
+            {job.step === 'done' && can.settings && (
               <Button
                 size='compact-sm'
                 variant='light'

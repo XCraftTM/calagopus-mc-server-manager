@@ -42,6 +42,7 @@ import { useToast } from '@/providers/ToastProvider.tsx';
 import McText from '../components/McText.tsx';
 import NumberInput from '../components/NumberField.tsx';
 import PluginBanner from '../components/PluginBanner.tsx';
+import ResourcePack from '../components/ResourcePack.tsx';
 import WorldControls from '../components/WorldControls.tsx';
 import { api, qk } from '../lib/api.ts';
 import { parseFormatted } from '../lib/format.ts';
@@ -546,6 +547,14 @@ export default function QuickSettingsPage() {
         <Stack>
           <PluginBanner />
           {can.settings && <SettingsForm icon={!!info.layout} />}
+          {can.settings && !info.is_proxy && (
+            <>
+              <Text fw={600} mt='md'>
+                {t('content.pack.tab', {})}
+              </Text>
+              <ResourcePack />
+            </>
+          )}
           <Text fw={600} mt='md'>
             {t('quick.serverInfo', {})}
           </Text>

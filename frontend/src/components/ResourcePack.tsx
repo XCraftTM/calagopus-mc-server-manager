@@ -27,12 +27,12 @@ import Stack from '@/elements/layout/Stack.tsx';
 import Code from '@/elements/typography/Code.tsx';
 import { useServerCan } from '@/plugins/usePermissions.ts';
 import { useToast } from '@/providers/ToastProvider.tsx';
-import { api, qk } from '../../lib/api.ts';
-import { useServerUuid } from '../../lib/hooks.ts';
-import { uploadToServer } from '../../lib/upload.ts';
-import { useExtTranslations } from '../../translations.ts';
-import McText from '../McText.tsx';
-import { formatBytes } from '../WorldTransfer.tsx';
+import { api, qk } from '../lib/api.ts';
+import { useServerUuid } from '../lib/hooks.ts';
+import { uploadToServer } from '../lib/upload.ts';
+import { useExtTranslations } from '../translations.ts';
+import McText from './McText.tsx';
+import { formatBytes } from './WorldTransfer.tsx';
 
 /**
  * The server resource pack: what players get (icon, description, size, SHA-1 check), the
@@ -168,7 +168,11 @@ export default function ResourcePack() {
                 )}
                 {data.hosted_url === data.url && <Badge color='blue'>{t('content.pack.hostedBadge', {})}</Badge>}
               </Group>
-              {p.sha1_matches === false && <Alert color='red'>{t('content.pack.sha1BadHelp', { sha1: p.sha1 })}</Alert>}
+              {p.sha1_matches === false && (
+                <Alert color='red' className='break-all'>
+                  {t('content.pack.sha1BadHelp', { sha1: p.sha1 })}
+                </Alert>
+              )}
               {p.sha1_matches === null && (
                 <Group gap='xs'>
                   <Text size='xs' c='dimmed'>
@@ -181,7 +185,9 @@ export default function ResourcePack() {
               )}
             </Stack>
           ) : (
-            <Alert color='yellow'>{data.preview_error ?? t('content.pack.noPreview', {})}</Alert>
+            <Alert color='yellow' className='break-all'>
+              {data.preview_error ?? t('content.pack.noPreview', {})}
+            </Alert>
           )}
         </TitleCard>
 
@@ -241,9 +247,9 @@ export default function ResourcePack() {
                 {t('content.pack.hostHelp', {})}
               </Text>
               {data.files.length > 0 && (
-                <Group gap='xs' align='flex-end' wrap='nowrap'>
+                <Group gap='xs' align='flex-end'>
                   <Select
-                    className='flex-1 min-w-0'
+                    className='flex-1 min-w-[14rem]'
                     label={t('content.pack.file', {})}
                     value={file}
                     onChange={setFile}
@@ -291,7 +297,7 @@ export default function ResourcePack() {
               </Group>
               {progress !== null && <Progress value={progress} animated={progress >= 100} />}
               {data.hosted_url && (
-                <Text size='xs' c='dimmed'>
+                <Text size='xs' c='dimmed' className='break-all'>
                   {t('content.pack.hostedAt', {})} <Code>{data.hosted_url}</Code>
                 </Text>
               )}
