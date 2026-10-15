@@ -460,7 +460,12 @@ function WhitelistButton({ icon = false }: { icon?: boolean }) {
           {t('players.whitelistButton', {})}
         </Button>
       )}
-      <Modal opened={opened} onClose={() => setOpened(false)} title={t('players.whitelistButton', {})}>
+      <Modal
+        className='mcm-root'
+        opened={opened}
+        onClose={() => setOpened(false)}
+        title={t('players.whitelistButton', {})}
+      >
         <form
           onSubmit={(e) => {
             e.preventDefault();
@@ -637,6 +642,7 @@ function MobileChat({ player }: { player: string | undefined }) {
         <FontAwesomeIcon icon={faComments} />
       </button>
       <Drawer
+        className='mcm-root'
         opened={opened}
         onClose={() => setOpened(false)}
         position='bottom'

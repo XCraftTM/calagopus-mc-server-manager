@@ -121,8 +121,6 @@ fn project_path(kind: Kind) -> &'static str {
         Kind::Plugin => "plugin",
         Kind::Mod => "mod",
         Kind::Datapack => "datapack",
-        // Modrinth has no worlds; searches for them find nothing
-        Kind::World => "world",
         Kind::Modpack => "modpack",
     }
 }

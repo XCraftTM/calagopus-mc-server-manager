@@ -161,7 +161,13 @@ export function CreateWorldButton() {
       <Button variant='light' leftSection={<FontAwesomeIcon icon={faPlus} />} onClick={() => setOpened(true)}>
         {t('worlds.create', {})}
       </Button>
-      <Modal opened={opened} onClose={() => setOpened(false)} title={t('worlds.create', {})} size='lg'>
+      <Modal
+        className='mcm-root'
+        opened={opened}
+        onClose={() => setOpened(false)}
+        title={t('worlds.create', {})}
+        size='lg'
+      >
         <Stack>
           <TextInput
             label={t('worlds.name', {})}
@@ -244,7 +250,13 @@ export function RecreateWorldButton({ world, running, live }: { world: WorldEntr
       <Button variant='default' leftSection={<FontAwesomeIcon icon={faArrowsRotate} />} onClick={() => setOpened(true)}>
         {t('worlds.recreate', {})}
       </Button>
-      <Modal opened={opened} onClose={() => setOpened(false)} title={t('worlds.recreateTitle', {})} size='lg'>
+      <Modal
+        className='mcm-root'
+        opened={opened}
+        onClose={() => setOpened(false)}
+        title={t('worlds.recreateTitle', {})}
+        size='lg'
+      >
         <Stack>
           <Alert color={live ? 'yellow' : 'orange'}>
             {live

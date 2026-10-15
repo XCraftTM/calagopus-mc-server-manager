@@ -1029,7 +1029,37 @@ pub async fn whitelist_by_name(ctx: &Ctx, name: &str) -> anyhow::Result<(uuid::U
     Ok((uuid, result))
 }
 
+/// Heal, feed and clear effects also work for offline players: as a change to their saved data
+/// (what the player editor does), applied when they join next.
+async fn offline_patch(ctx: &Ctx, uuid: uuid::Uuid, action: &PlayerAction) -> anyhow::Result<Option<PlayerPatch>> {
+    if !matches!(action, PlayerAction::Heal | PlayerAction::Feed | PlayerAction::ClearEffects) {
+        return Ok(None);
+    }
+    let plugin_players = ctx.bridge("players", json!({})).await.ok().map(|v| v["players"].as_array().cloned().unwrap_or_default());
+    if online_state(ctx, uuid, plugin_players.as_deref()).await != OnlineState::Offline {
+        return Ok(None);
+    }
+    let mut patch = PlayerPatch::default();
+    match action {
+        PlayerAction::Heal => {
+            let (root, _, _) = load_saved(ctx, uuid).await?.ok_or_else(|| anyhow::anyhow!("this player has no saved data"))?;
+            let view = crate::mc::player::PlayerView::from_nbt(uuid, &root);
+            patch.health = Some(view.max_health as f32);
+            patch.fire = Some(0);
+        }
+        PlayerAction::Feed => {
+            patch.food = Some(20);
+            patch.saturation = Some(20.0);
+        }
+        _ => patch.effects = Some(Vec::new()),
+    }
+    Ok(Some(patch))
+}
+
 pub async fn action(ctx: &Ctx, uuid: uuid::Uuid, name: Option<&str>, action: &PlayerAction) -> anyhow::Result<EditResult> {
+    if let Some(patch) = offline_patch(ctx, uuid, action).await? {
+        return update(ctx, uuid, name, &patch).await;
+    }
     // the plugin can do everything, for online and offline players
     match ctx.bridge("player.action", json!({ "uuid": uuid, "name": name, "action": action })).await {
         Ok(_) => return Ok(EditResult { channel: "plugin" }),

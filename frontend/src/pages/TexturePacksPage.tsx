@@ -65,7 +65,7 @@ export default function TexturePacksPage() {
 
   return (
     <AccountContentContainer title={t('packs.pageTitle', {})}>
-      <Stack>
+      <Stack className='mcm-root'>
         {error || !data ? (
           <Alert color='red'>{error ? httpErrorToHuman(error) : t('packs.failed', {})}</Alert>
         ) : (

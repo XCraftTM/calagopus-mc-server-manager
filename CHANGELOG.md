@@ -15,7 +15,6 @@ All notable changes to this project are documented here. The format follows
 - Worlds: size and last played; download as a zip (saved first); import from an archive as a new world (Spigot/Paper
   with the helper, while it runs, also its nether and end) or in place of the main world (backup kept, restored on
   failure). Worlds saved by a newer version are refused; resource packs inside are kept for hosting.
-- Worlds from CurseForge, installed the same way.
 - Modpacks from Modrinth (`.mrpack`) and CurseForge (server packs used when published): files checked against the
   pack's hashes, client-only mods left out, overrides merged, the previous pack's files removed on updates.
 - Changelogs of the versions between the installed and the new one, for every update.
@@ -31,6 +30,8 @@ All notable changes to this project are documented here. The format follows
   again. Admins can hide software and assign an egg per software.
 - Quick Settings are split into tabs: settings, resource pack, server information.
 - New permission `mc-manager.configs`.
+- Heal, feed and clear effects also work on offline players (in their saved data, applied when they join), one
+  at a time or as bulk actions.
 
 ### Changed
 
@@ -39,12 +40,16 @@ All notable changes to this project are documented here. The format follows
 - The helper plugin and mod save worlds through the game's API before a download (`server.save`).
 - Phones: the config editor shows the file list or the open file (with a way back), setting rows put their control
   below the text when both don't fit, long URLs wrap.
+- Larger text throughout the extension: secondary text is 14px instead of 12px, small text 15px, and the Server
+  Version page uses headings for the software names and the running build.
+- Content no longer installs worlds.
 
 ### Fixed
 
 - Moving files on the server reported success when Wings skipped the move (the target existed).
 - Bedrock eggs whose names contain "Minecraft" no longer get the Minecraft section.
 - Compiled class files were tracked in the repository.
+- Choosing a bulk action on phones (the list opened off-screen and zoomed the page out).
 
 ## [0.6.0] - 2026-10-14
 

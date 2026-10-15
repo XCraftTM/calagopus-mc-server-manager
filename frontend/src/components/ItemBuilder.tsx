@@ -202,6 +202,7 @@ export default function ItemBuilder({ opened, initial, onClose, onSave }: Props)
   return (
     <>
       <Modal
+        className='mcm-root'
         opened={opened}
         onClose={onClose}
         title={initial ? t('builder.editTitle', {}) : t('builder.createTitle', {})}

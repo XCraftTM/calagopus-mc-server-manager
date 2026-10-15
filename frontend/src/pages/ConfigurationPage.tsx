@@ -295,7 +295,7 @@ export default function ConfigurationPage() {
     setSettings({ ...settings, [k]: v });
 
   return (
-    <Stack>
+    <Stack className='mcm-root'>
       <Button
         className='w-fit!'
         leftSection={<FontAwesomeIcon icon={faFloppyDisk} />}

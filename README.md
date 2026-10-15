@@ -41,6 +41,7 @@ helper mod for Fabric, Quilt, Forge and NeoForge.
   - **Notes**: staff notes per player
 - **Actions**: message, title, action bar, heal, feed, clear effects, teleport to player or spawn, lightning, kill,
   kick, (temporary) ban, IP ban, unban, op/deop, whitelist, freeze, mute; send to server on Velocity
+  (heal, feed and clear effects also on offline players, in their saved data)
 - **Bulk actions**: select players (online, all listed, or one by one) and message, title, kick, heal, whitelist, op,
   ban, freeze or mute them at once; **broadcast** a message, title or action bar to everyone online; whitelist
   several names at once
@@ -55,7 +56,6 @@ helper mod for Fabric, Quilt, Forge and NeoForge.
   at once or one store with all its filters, installed projects marked in the results
 - **Modpacks** from Modrinth (`.mrpack`) and CurseForge (the author's server pack when there is one): the server
   files, checked against the pack's hashes, client-only mods left out, configs merged in; update and remove later
-- **Worlds** (maps) from CurseForge: downloaded into the server and imported as a new world or the main world
 - **Changelogs** of everything between the installed and the new version before you update
 - Installs the right file for the server (Paper before Spigot, Folia-only on Folia, the server's Minecraft version)
   with required dependencies

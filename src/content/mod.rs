@@ -31,8 +31,6 @@ pub enum Kind {
     Plugin,
     Mod,
     Datapack,
-    /// Maps and worlds (CurseForge): installed through the world import.
-    World,
     /// Modpacks (Modrinth `.mrpack`, CurseForge): their mods and configs go into the server.
     Modpack,
 }
@@ -40,7 +38,7 @@ pub enum Kind {
 impl Kind {
     /// Kinds that are installed as a whole (not files in a folder).
     pub fn is_catalog(self) -> bool {
-        matches!(self, Kind::World | Kind::Modpack)
+        matches!(self, Kind::Modpack)
     }
 }
 
@@ -305,17 +303,6 @@ pub fn kinds_for(software: Option<&str>, level_name: Option<&str>) -> Vec<KindTa
             hangar_platform: None,
         });
     }
-    // Modrinth has no worlds
-    if level_name.is_some() {
-        out.push(KindTarget {
-            kind: Kind::World,
-            folder: crate::world_transfer::IMPORTS.into(),
-            default_folder: crate::world_transfer::IMPORTS.into(),
-            loaders: Vec::new(),
-            stores: vec![Store::Curseforge],
-            hangar_platform: None,
-        });
-    }
     out
 }
 
@@ -352,7 +339,6 @@ pub fn kind_key(kind: Kind) -> &'static str {
         Kind::Plugin => "plugin",
         Kind::Mod => "mod",
         Kind::Datapack => "datapack",
-        Kind::World => "world",
         Kind::Modpack => "modpack",
     }
 }
@@ -404,7 +390,7 @@ fn content_file(kind: Kind, name: &str, directory: bool) -> bool {
         Kind::Plugin | Kind::Mod => !directory && base.ends_with(".jar"),
         Kind::Datapack => directory || base.ends_with(".zip"),
         // not files in a folder
-        Kind::World | Kind::Modpack => false,
+        Kind::Modpack => false,
     }
 }
 
@@ -636,11 +622,6 @@ fn compatible(v: &VersionInfo, kt: &KindTarget, mc: Option<&str>, store: Store) 
     };
     let version_ok = match (mc, store) {
         (_, Store::Spigot) => true,
-        // a world from this version or older (the server upgrades it)
-        (Some(mc), _) if kt.kind == Kind::World => {
-            let server = crate::plugin_jar::version_key(mc);
-            v.game_versions.is_empty() || v.game_versions.iter().any(|g| crate::plugin_jar::version_key(g) <= server)
-        }
         (Some(mc), _) => v.game_versions.is_empty() || v.game_versions.iter().any(|g| g == mc),
         (None, _) => true,
     };
@@ -869,8 +850,7 @@ pub async fn search(ctx: &Ctx, q: &SearchQuery) -> anyhow::Result<SearchPage> {
                 &curseforge::SearchParams {
                     kind: q.kind,
                     query: &q.query,
-                    // worlds of older versions work too (the server upgrades them)
-                    game_version: if q.show_unsupported || q.kind == Kind::World { "" } else { &mc },
+                    game_version: if q.show_unsupported { "" } else { &mc },
                     loader,
                     category: q.categories.parse().ok(),
                     sort: &q.sort,
@@ -1080,43 +1060,6 @@ pub async fn changelog(ctx: &Ctx, store: Store, kind: Kind, project_id: &str, fr
 }
 
 // ------------------------------------------------------------------------------------------------
-// worlds from the stores
-
-#[derive(Deserialize, Clone, Debug, utoipa::ToSchema)]
-pub struct WorldInstall {
-    pub store: Store,
-    pub project_id: String,
-    /// A specific file (else the newest one for this server's version or older).
-    pub version_id: Option<String>,
-    /// `new` or `replace`, like an upload.
-    pub mode: String,
-    pub name: Option<String>,
-    #[serde(default = "yes")]
-    pub keep_backup: bool,
-    #[serde(default = "yes")]
-    pub dimensions: bool,
-}
-
-/// Downloads a world from CurseForge into the server and imports it (a world job).
-pub async fn install_world(ctx: &Ctx, req: &WorldInstall) -> anyhow::Result<String> {
-    let detail = project(ctx, req.store, Kind::World, &req.project_id).await?;
-    let version_id = req.version_id.clone().or(detail.recommended.clone()).ok_or_else(|| anyhow::anyhow!("no file of this world fits the server's version"))?;
-    let v = detail.versions.iter().find(|v| v.version.id == version_id).ok_or_else(|| anyhow::anyhow!("unknown file"))?;
-    let download = v.version.download.clone().ok_or_else(|| anyhow::anyhow!("the author only allows downloading this world on the store's website"))?;
-    let mut file: String = v.version.file_name.clone().unwrap_or_else(|| format!("{}.zip", detail.project.slug));
-    file = file.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ' ') { c } else { '_' }).collect();
-    let file = file.trim_start_matches('.').to_string();
-    let file = if crate::world_transfer::valid_archive_name(&file) { file } else { format!("{file}.zip") };
-    crate::world_transfer::start_import_url(
-        ctx,
-        &download.url,
-        crate::world_transfer::ImportRequest { file, mode: req.mode.clone(), name: req.name.clone(), keep_backup: req.keep_backup, dimensions: req.dimensions },
-    )
-    .await?;
-    Ok(detail.project.title)
-}
-
-// ------------------------------------------------------------------------------------------------
 // install, update, enable/disable, remove
 
 #[derive(Deserialize, Clone, Debug, utoipa::ToSchema)]
@@ -1177,7 +1120,7 @@ fn safe_file_name(name: &str, kind: Kind) -> anyhow::Result<String> {
     let ok_ext = match kind {
         Kind::Plugin | Kind::Mod => name.to_lowercase().ends_with(".jar"),
         Kind::Datapack => name.to_lowercase().ends_with(".zip") || name.to_lowercase().ends_with(".jar"),
-        Kind::World | Kind::Modpack => false,
+        Kind::Modpack => false,
     };
     if !fs::safe_segment(name) || name.starts_with('.') || name.len() > 200 || !ok_ext {
         anyhow::bail!("refusing to write the file name {name:?}");
@@ -1528,7 +1471,7 @@ mod tests {
     #[test]
     fn hybrids_get_plugins_and_mods() {
         let kinds: Vec<Kind> = kinds_for(Some("MAGMA"), Some("world")).iter().map(|k| k.kind).collect();
-        assert_eq!(kinds, vec![Kind::Plugin, Kind::Mod, Kind::Datapack, Kind::Modpack, Kind::World]);
+        assert_eq!(kinds, vec![Kind::Plugin, Kind::Mod, Kind::Datapack, Kind::Modpack]);
     }
 
     #[test]

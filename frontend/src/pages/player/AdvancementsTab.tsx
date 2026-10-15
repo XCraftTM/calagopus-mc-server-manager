@@ -188,6 +188,7 @@ function DetailModal({ node, onClose }: { node: Node | null; onClose: () => void
   const last = criteria[criteria.length - 1]?.[1];
   return (
     <Modal
+      className='mcm-root'
       opened={!!node}
       onClose={onClose}
       title={

@@ -13,7 +13,6 @@ pub fn class_id(kind: Kind) -> u32 {
         Kind::Plugin => 5,
         Kind::Mod => 6,
         Kind::Datapack => 6945,
-        Kind::World => 17,
         Kind::Modpack => 4471,
     }
 }
@@ -23,7 +22,6 @@ fn class_path(kind: Kind) -> &'static str {
         Kind::Plugin => "bukkit-plugins",
         Kind::Mod => "mc-mods",
         Kind::Datapack => "data-packs",
-        Kind::World => "worlds",
         Kind::Modpack => "modpacks",
     }
 }

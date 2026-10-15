@@ -1853,3 +1853,12 @@
   padding-left: 1rem;
   list-style: disc;
 }
+
+/*
+ * The extension's type scale: Mantine's small sizes one step up (xs 12 → 14 px, sm 14 → 15 px), so
+ * secondary text and descriptions read like the panel's body text. Pages and dialogs carry it.
+ */
+.mcm-root {
+  --mantine-font-size-xs: 0.875rem;
+  --mantine-font-size-sm: 0.9375rem;
+}

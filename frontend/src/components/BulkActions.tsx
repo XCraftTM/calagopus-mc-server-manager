@@ -45,16 +45,8 @@ type Kind =
 
 const BROADCAST: Kind[] = ['message', 'title', 'action_bar'];
 /** Actions on the player's state, which need them online. */
-const ONLINE_ONLY: Kind[] = [
-  'message',
-  'title',
-  'action_bar',
-  'heal',
-  'feed',
-  'clear_effects',
-  'teleport_to_spawn',
-  'kick',
-];
+/** Heal, feed and clear effects change offline players' saved data instead. */
+const ONLINE_ONLY: Kind[] = ['message', 'title', 'action_bar', 'teleport_to_spawn', 'kick'];
 const MODERATION: Kind[] = [
   'kick',
   'whitelist_add',
@@ -203,6 +195,7 @@ function BulkModal({ opened, onClose, broadcast }: { opened: boolean; onClose: (
 
   return (
     <Modal
+      className='mcm-root'
       opened={opened}
       onClose={onClose}
       title={broadcast ? t('bulk.broadcastTitle', {}) : t('bulk.title', {})}
@@ -255,6 +248,8 @@ function BulkModal({ opened, onClose, broadcast }: { opened: boolean; onClose: (
           </Text>
           <Select
             label={t('bulk.action', {})}
+            // inside the dialog: in a portal the list was placed off-screen on phones (and the page zoomed out)
+            comboboxProps={{ withinPortal: false }}
             value={kind}
             onChange={(v) => {
               if (v) setKind(v as Kind);

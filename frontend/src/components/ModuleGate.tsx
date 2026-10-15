@@ -24,5 +24,6 @@ export default function ModuleGate({ module, children }: { module: ModuleName; c
       </Alert>
     );
   }
-  return <>{children}</>;
+  // the extension's own type scale (see .mcm-root)
+  return <div className='mcm-root'>{children}</div>;
 }

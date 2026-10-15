@@ -150,6 +150,7 @@ export function ImportWorldButton({ canNew }: { canNew: boolean }) {
         </Tooltip>
       )}
       <Modal
+        className='mcm-root'
         opened={opened}
         onClose={() => {
           abort.current?.abort();

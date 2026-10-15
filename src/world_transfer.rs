@@ -1,6 +1,6 @@
 //! Worlds in and out: sizes and last played, saving before a download (the browser downloads the
-//! folders through the panel's own file download), and importing an archive (an upload or a
-//! download from Modrinth/CurseForge) as a new world or in place of the main world.
+//! folders through the panel's own file download), and importing an uploaded archive as a new world
+//! or in place of the main world.
 //!
 //! An import runs as a world job: the archive is unpacked into `.mcmanager/imports/<job>`, the
 //! world inside is found by its `level.dat` (singleplayer saves, server folders with `_nether` /
@@ -303,18 +303,6 @@ async fn world_container(fs: &dyn ServerFs) -> String {
 
 /// Imports `req.file` in a background job; `job` reports progress and the result.
 pub async fn start_import(ctx: &Ctx, req: ImportRequest) -> anyhow::Result<()> {
-    start(ctx, req, None).await
-}
-
-/// Downloads an archive (a world from CurseForge) into the imports folder, then imports it.
-pub async fn start_import_url(ctx: &Ctx, url: &str, req: ImportRequest) -> anyhow::Result<()> {
-    if !url.starts_with("https://") {
-        anyhow::bail!("downloads must use https");
-    }
-    start(ctx, req, Some(url.to_string())).await
-}
-
-async fn start(ctx: &Ctx, req: ImportRequest, download: Option<String>) -> anyhow::Result<()> {
     if !valid_archive_name(&req.file) {
         anyhow::bail!("unsupported archive name");
     }
@@ -329,7 +317,7 @@ async fn start(ctx: &Ctx, req: ImportRequest, download: Option<String>) -> anyho
     if info.is_proxy {
         anyhow::bail!("a proxy has no worlds");
     }
-    if download.is_none() && !exists(&ctx.fs, &fs::join(&[IMPORTS, &req.file])).await {
+    if !exists(&ctx.fs, &fs::join(&[IMPORTS, &req.file])).await {
         anyhow::bail!("the uploaded archive is missing");
     }
     // what can be checked before unpacking (the archive is gone once a job ran)
@@ -358,28 +346,7 @@ async fn start(ctx: &Ctx, req: ImportRequest, download: Option<String>) -> anyho
             Err(e) => return tracing::warn!("world import: {e:#}"),
         };
         let work = fs::join(&[IMPORTS, &format!("job-{}", uuid::Uuid::new_v4().simple())]);
-        let result = async {
-            if let Some(url) = &download {
-                set_step(ctx.uuid(), "downloading");
-                ctx.fs.create_dir(IMPORTS).await.ok();
-                remove(&ctx.fs, &fs::join(&[IMPORTS, &req.file])).await;
-                ctx.client
-                    .post_servers_server_files_pull(
-                        ctx.uuid(),
-                        &wings_api::servers_server_files_pull::post::RequestBody {
-                            root: IMPORTS.into(),
-                            url: url.as_str().into(),
-                            file_name: Some(req.file.as_str().into()),
-                            use_header: false,
-                            foreground: true,
-                        },
-                    )
-                    .await
-                    .map_err(|e| anyhow::anyhow!("downloading the world: {e:?}"))?;
-            }
-            import(&ctx, &req, name.as_deref(), &work).await
-        }
-        .await;
+        let result = import(&ctx, &req, name.as_deref(), &work).await;
         remove(&ctx.fs, &work).await;
         ctx.info(true).await.ok();
         finish_job(ctx.uuid(), result);

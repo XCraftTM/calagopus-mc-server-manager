@@ -52,7 +52,7 @@ export default function ProjectModal({
   const p = data?.project;
   const versions = (data?.versions ?? []).filter((v) => all || v.compatible).slice(0, 60);
   return (
-    <Modal opened={!!id} onClose={onClose} size='xl' title={p?.title ?? ''}>
+    <Modal className='mcm-root' opened={!!id} onClose={onClose} size='xl' title={p?.title ?? ''}>
       {isLoading ? (
         <Spinner.Centered />
       ) : error || !data || !p ? (

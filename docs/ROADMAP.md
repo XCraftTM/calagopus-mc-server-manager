@@ -31,7 +31,6 @@ The sidebar section **Minecraft** is built to grow. Done so far: **Players** (li
 - [x] Override of the detected software and Minecraft version
 - [x] Datapacks of other worlds than the main one, resource pack preview from `server.properties` and hosting
 - [x] Modpacks (Modrinth `.mrpack`, CurseForge) and changelogs between installed and new versions
-- [x] Worlds from CurseForge
 
 ## Configs
 

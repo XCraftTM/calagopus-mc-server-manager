@@ -879,7 +879,7 @@ const translations = defineTranslations({
       settings: 'Settings',
       browse: 'Browse',
       installed: 'Installed',
-      kinds: { plugin: 'Plugins', mod: 'Mods', datapack: 'Datapacks', modpack: 'Modpacks', world: 'Worlds' },
+      kinds: { plugin: 'Plugins', mod: 'Mods', datapack: 'Datapacks', modpack: 'Modpacks' },
       changelog: {
         button: 'Changelog',
         title: 'Changes in {name}',
@@ -913,12 +913,6 @@ const translations = defineTranslations({
           done: '{title} is installed.',
           failed: 'Failed.',
         },
-      },
-      worldInstall: {
-        title: 'Install {name}',
-        help: 'The world is downloaded into the server and imported like an upload; the Worlds page shows the progress.',
-        run: 'Download and import',
-        started: 'Downloading {name}; see the Worlds page for the progress.',
       },
       stores: {
         all: 'All stores',

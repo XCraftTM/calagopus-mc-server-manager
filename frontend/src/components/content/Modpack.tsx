@@ -64,6 +64,7 @@ export function ModpackInstallModal({ target, onClose }: { target: InstallTarget
   };
   return (
     <Modal
+      className='mcm-root'
       opened
       onClose={() => onClose(false)}
       title={t('content.modpack.installTitle', { name: target.title })}

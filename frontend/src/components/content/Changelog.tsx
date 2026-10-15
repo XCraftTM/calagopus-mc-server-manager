@@ -82,6 +82,7 @@ export function ChangelogButton({ target, size = 'xs' }: { target: ChangelogTarg
         {t('content.changelog.button', {})}
       </Button>
       <Modal
+        className='mcm-root'
         opened={opened}
         onClose={() => setOpened(false)}
         title={t('content.changelog.title', { name: target.title })}

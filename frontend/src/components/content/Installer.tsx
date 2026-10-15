@@ -1,22 +1,18 @@
 import { faArrowUpRightFromSquare, faCheck, faDownload, faTrash } from '@fortawesome/free-solid-svg-icons';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
-import { Button as MantineButton, Radio, Text } from '@mantine/core';
-import { useQueryClient } from '@tanstack/react-query';
+import { Button as MantineButton, Text } from '@mantine/core';
 import { createContext, type ReactNode, useContext, useRef, useState } from 'react';
-import { useNavigate } from 'react-router';
 import { httpErrorToHuman } from '@/api/axios.ts';
 import Button from '@/elements/buttons/Button.tsx';
 import Badge from '@/elements/data-display/Badge.tsx';
 import Alert from '@/elements/feedback/Alert.tsx';
-import Switch from '@/elements/input/Switch.tsx';
-import TextInput from '@/elements/input/TextInput.tsx';
 import Group from '@/elements/layout/Group.tsx';
 import Stack from '@/elements/layout/Stack.tsx';
 import { Modal } from '@/elements/modals/Modal.tsx';
 import Code from '@/elements/typography/Code.tsx';
 import { useToast } from '@/providers/ToastProvider.tsx';
-import { contentApi, qk } from '../../lib/api.ts';
-import { useOverview, useServerUuid } from '../../lib/hooks.ts';
+import { contentApi } from '../../lib/api.ts';
+import { useServerUuid } from '../../lib/hooks.ts';
 import type { ContentStore, InstalledRef, InstallPlan } from '../../lib/types.ts';
 import { useExtTranslations } from '../../translations.ts';
 import { ContentIcon, fileSize, StoreBadge, useContentRefresh, useKind } from './common.tsx';
@@ -49,127 +45,6 @@ export const useInstaller = () => {
   return i;
 };
 
-/** A world from a store: imported as a new world or in place of the main world (a world job). */
-function WorldInstallModal({ target, onClose }: { target: InstallTarget; onClose: (ok: boolean) => void }) {
-  const { t } = useExtTranslations();
-  const server = useServerUuid();
-  const navigate = useNavigate();
-  const client = useQueryClient();
-  const { addToast } = useToast();
-  const { data: overview } = useOverview();
-  // extra worlds need a running Spigot/Paper server with the helper
-  const canNew =
-    overview?.info.plugin_platform === 'bukkit' && !!overview.info.plugin?.capabilities?.includes('worlds');
-  const [mode, setMode] = useState<'new' | 'replace'>(canNew ? 'new' : 'replace');
-  const [name, setName] = useState(
-    target.title
-      .toLowerCase()
-      .replace(/[^a-z0-9_-]+/g, '_')
-      .replace(/^_+|_+$/g, '')
-      .slice(0, 32),
-  );
-  const [keepBackup, setKeepBackup] = useState(true);
-  const [dimensions, setDimensions] = useState(true);
-  const [busy, setBusy] = useState(false);
-  const validName = /^[a-z0-9_-]{1,32}$/.test(name);
-  const run = async () => {
-    setBusy(true);
-    try {
-      await contentApi.installWorld(server, {
-        store: target.store,
-        project_id: target.project_id,
-        version_id: target.version_id ?? null,
-        mode,
-        ...(mode === 'new' ? { name } : {}),
-        keep_backup: keepBackup,
-        dimensions,
-      });
-      addToast(t('content.worldInstall.started', { name: target.title }), 'success');
-      client.invalidateQueries({ queryKey: qk(server, 'world-job') });
-      onClose(true);
-      navigate(`/server/${server}/minecraft/worlds`);
-    } catch (e) {
-      addToast(httpErrorToHuman(e), 'error');
-    } finally {
-      setBusy(false);
-    }
-  };
-  return (
-    <Modal
-      opened
-      onClose={() => onClose(false)}
-      title={t('content.worldInstall.title', { name: target.title })}
-      size='lg'
-    >
-      <Stack>
-        <Text size='sm' c='dimmed'>
-          {t('content.worldInstall.help', {})}
-        </Text>
-        <Radio.Group
-          value={mode}
-          onChange={(v) => setMode(v as 'new' | 'replace')}
-          label={t('worlds.transfer.mode', {})}
-        >
-          <Stack gap='xs' mt='xs'>
-            <Radio
-              value='new'
-              label={t('worlds.transfer.modeNew', {})}
-              description={t('worlds.transfer.modeNewHelp', {})}
-            />
-            <Radio
-              value='replace'
-              label={t('worlds.transfer.modeReplace', {})}
-              description={t('worlds.transfer.modeReplaceHelp', {})}
-            />
-          </Stack>
-        </Radio.Group>
-        {mode === 'new' ? (
-          <>
-            <TextInput
-              label={t('worlds.name', {})}
-              description={t('worlds.nameHelp', {})}
-              value={name}
-              maxLength={32}
-              onChange={(e) => setName(e.currentTarget.value.toLowerCase())}
-              error={name && !validName ? t('worlds.transfer.nameInvalid', {}) : undefined}
-            />
-            <Switch
-              label={t('worlds.transfer.dimensions', {})}
-              description={t('worlds.transfer.dimensionsHelp', { name: name || 'name' })}
-              checked={dimensions}
-              onChange={(e) => setDimensions(e.currentTarget.checked)}
-            />
-          </>
-        ) : (
-          <>
-            <Switch
-              label={t('worlds.transfer.keepBackup', {})}
-              description={t('worlds.transfer.keepBackupHelp', {})}
-              checked={keepBackup}
-              onChange={(e) => setKeepBackup(e.currentTarget.checked)}
-            />
-            <Alert color='yellow'>{t('worlds.transfer.replaceWarning', {})}</Alert>
-          </>
-        )}
-        <Group gap='xs'>
-          <Button
-            color={mode === 'replace' ? 'red' : undefined}
-            leftSection={<FontAwesomeIcon icon={faDownload} />}
-            loading={busy}
-            disabled={mode === 'new' && !validName}
-            onClick={() => void run()}
-          >
-            {t('content.worldInstall.run', {})}
-          </Button>
-          <Button variant='default' onClick={() => onClose(false)}>
-            {t('common.cancel', {})}
-          </Button>
-        </Group>
-      </Stack>
-    </Modal>
-  );
-}
-
 /** Install / update flow; optionally with a confirmation listing every file (dependencies, replaced files). */
 export function InstallerProvider({ children, onChanged }: { children: ReactNode; onChanged: () => void }) {
   const { t } = useExtTranslations();
@@ -184,7 +59,6 @@ export function InstallerProvider({ children, onChanged }: { children: ReactNode
     resolve: (ok: boolean) => void;
   } | null>(null);
   const [running, setRunning] = useState(false);
-  const [world, setWorld] = useState<{ target: InstallTarget; resolve: (ok: boolean) => void } | null>(null);
   const [modpack, setModpack] = useState<{ target: InstallTarget; resolve: (ok: boolean) => void } | null>(null);
 
   const mark = (key: string, on: boolean) =>
@@ -218,7 +92,6 @@ export function InstallerProvider({ children, onChanged }: { children: ReactNode
 
   const install: InstallerApi['install'] = async (target, options) => {
     // worlds go through the world import, with its own choices
-    if (kind === 'world') return new Promise<boolean>((resolve) => setWorld({ target, resolve }));
     if (kind === 'modpack') return new Promise<boolean>((resolve) => setModpack({ target, resolve }));
     const key = target.replace ?? target.project_id;
     mark(key, true);
@@ -278,16 +151,8 @@ export function InstallerProvider({ children, onChanged }: { children: ReactNode
           }}
         />
       )}
-      {world && (
-        <WorldInstallModal
-          target={world.target}
-          onClose={(ok) => {
-            world.resolve(ok);
-            setWorld(null);
-          }}
-        />
-      )}
       <Modal
+        className='mcm-root'
         opened={pending !== null}
         onClose={() => !running && close(false)}
         size='lg'

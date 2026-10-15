@@ -100,6 +100,7 @@ function InstallModal({
   };
   return (
     <Modal
+      className='mcm-root'
       opened
       onClose={onClose}
       title={t('versions.installTitle', { type: typeMeta?.name ?? type, version })}
@@ -255,10 +256,10 @@ function VersionList({
           >
             <Group justify='space-between' wrap='nowrap'>
               <div className='min-w-0'>
-                <Text fw={600} truncate>
+                <Text fw={700} size='lg' truncate>
                   {v.id}
                 </Text>
-                <Text size='xs' c='dimmed'>
+                <Text size='sm' c='dimmed'>
                   {t('versions.buildsJava', { builds: String(v.builds), java: String(v.java) })}
                 </Text>
               </div>
@@ -360,15 +361,15 @@ export default function ServerVersion() {
       {installed && (
         <Card withBorder className={outdated ? 'mcm-version-current mcm-version-outdated' : 'mcm-version-current'}>
           <Group wrap='nowrap' align='flex-start'>
-            {installedType && <img src={installedType.icon} alt='' width={56} height={56} className='rounded' />}
+            {installedType && <img src={installedType.icon} alt='' width={64} height={64} className='rounded' />}
             <Stack gap={2} className='min-w-0 flex-1'>
               <Group gap={6}>
-                <Text fw={700} size='lg'>
+                <Text fw={700} size='xl'>
                   {t('versions.running', { type: installedType?.name ?? installed.build.type })}
                 </Text>
                 {installedType && <TypeBadges type={installedType} />}
               </Group>
-              <Text size='sm'>
+              <Text>
                 {t('versions.runningVersion', { version: installedVersion ?? '?', build: installed.build.name })}
               </Text>
               {outdated && (
@@ -422,18 +423,18 @@ export default function ServerVersion() {
                   onClick={() => setType(id)}
                 >
                   <Group wrap='nowrap' align='flex-start'>
-                    <img src={tp.icon} alt='' width={40} height={40} className='rounded' />
+                    <img src={tp.icon} alt='' width={48} height={48} className='rounded' />
                     <div className='min-w-0'>
                       <Group gap={6} wrap='nowrap'>
-                        <Text fw={600} truncate>
+                        <Text fw={700} size='lg' truncate>
                           {tp.name}
                         </Text>
                         <TypeBadges type={tp} />
                       </Group>
-                      <Text size='xs' c='dimmed' lineClamp={2}>
+                      <Text size='sm' c='dimmed' lineClamp={2}>
                         {tp.description}
                       </Text>
-                      <Text size='xs' c='dimmed'>
+                      <Text size='sm' c='dimmed'>
                         {tp.versions.minecraft > 0
                           ? t('versions.countMinecraft', {
                               count: String(tp.versions.minecraft),

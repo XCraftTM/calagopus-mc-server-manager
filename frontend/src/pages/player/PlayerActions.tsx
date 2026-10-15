@@ -206,7 +206,8 @@ export function usePlayerActions() {
           group: 'health',
           icon: faHeartPulse,
           label: t('actions.heal', {}),
-          disabled: off,
+          // offline: changes the saved data
+          disabled: false,
           run: () => void run(tg, { action: 'heal' }),
         });
         add({
@@ -214,7 +215,8 @@ export function usePlayerActions() {
           group: 'health',
           icon: faBowlFood,
           label: t('actions.feed', {}),
-          disabled: off,
+          // offline: changes the saved data
+          disabled: false,
           run: () => void run(tg, { action: 'feed' }),
         });
         add({
@@ -222,7 +224,8 @@ export function usePlayerActions() {
           group: 'health',
           icon: faFlask,
           label: t('actions.clearEffects', {}),
-          disabled: off,
+          // offline: changes the saved data
+          disabled: false,
           run: () => void run(tg, { action: 'clear_effects' }),
         });
         add({
@@ -383,6 +386,7 @@ export function usePlayerActions() {
   const who = target?.name ?? target?.uuid ?? '';
   const modal = (
     <Modal
+      className='mcm-root'
       opened={dialog !== null}
       onClose={() => setDialog(null)}
       title={dialog ? t(`actions.dialog.${dialog}`, { name: who }) : ''}

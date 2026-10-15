@@ -134,7 +134,7 @@ export default function ItemPicker({
   };
 
   return (
-    <Modal opened={opened} onClose={onClose} title={t('builder.pickItem', {})} size='xl'>
+    <Modal className='mcm-root' opened={opened} onClose={onClose} title={t('builder.pickItem', {})} size='xl'>
       <TextInput
         leftSection={<FontAwesomeIcon icon={faMagnifyingGlass} />}
         placeholder={t('builder.searchItems', {})}

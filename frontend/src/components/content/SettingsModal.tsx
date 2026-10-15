@@ -74,7 +74,13 @@ export default function SettingsModal({
 
   const nothing = t('content.settingsModal.nothingDetected', {});
   return (
-    <Modal opened={opened} onClose={onClose} title={t('content.settingsModal.title', {})} size='lg'>
+    <Modal
+      className='mcm-root'
+      opened={opened}
+      onClose={onClose}
+      title={t('content.settingsModal.title', {})}
+      size='lg'
+    >
       <form
         onSubmit={(e) => {
           e.preventDefault();
