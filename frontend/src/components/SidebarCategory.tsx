@@ -18,7 +18,7 @@ export const SIDEBAR_ROUTES = [
   { path: '/minecraft/map', permission: [PERMS.map], module: 'map' },
   { path: '/minecraft/worlds', permission: [PERMS.settings], module: 'worlds' },
   { path: '/minecraft/content', permission: [PERMS.content], module: 'content' },
-  { path: '/minecraft/versions', permission: [PERMS.settings], module: 'versions' },
+  { path: '/minecraft/server-version', permission: [PERMS.settings], module: 'versions' },
   { path: '/minecraft/configs', permission: [PERMS.configs], module: 'configs' },
   {
     path: '/minecraft/settings',

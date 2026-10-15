@@ -134,7 +134,7 @@ class DevXcrafttmMcmanagerExtension extends Extension {
         .addServerRoute({
           name: () => tr().t('sidebar.versions', {}),
           icon: faCodeBranch,
-          path: '/minecraft/versions',
+          path: '/minecraft/server-version',
           exact: true,
           element: VersionsPage,
           permission: PERMS.settings,
