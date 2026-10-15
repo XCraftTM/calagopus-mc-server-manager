@@ -480,7 +480,7 @@ pub async fn write_changes(ctx: &Ctx, path: &str, changes: &[Change], base: Opti
                 anyhow::bail!("{}: between {} and {}", c.path.join("."), doc["min"], doc["max"]);
             }
             if let (Some(choices), Some(v)) = (doc["choices"].as_array(), c.value.as_str())
-                && !choices.iter().any(|ch| ch.as_str() == Some(v))
+                && !choices.iter().any(|ch| ch.as_str().is_some_and(|c| c.eq_ignore_ascii_case(v)))
             {
                 anyhow::bail!("{}: one of {}", c.path.join("."), choices.iter().filter_map(|c| c.as_str()).collect::<Vec<_>>().join(", "));
             }

@@ -446,10 +446,10 @@
   "player-info-forwarding-mode": {
    "desc": "How player IPs and UUIDs reach the servers: modern needs Paper's velocity settings, legacy BungeeCord forwarding, bungeeguard a token.",
    "choices": [
-    "none",
-    "legacy",
-    "bungeeguard",
-    "modern"
+    "NONE",
+    "LEGACY",
+    "BUNGEEGUARD",
+    "MODERN"
    ]
   },
   "forwarding-secret-file": "File with the forwarding secret.",

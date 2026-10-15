@@ -157,11 +157,16 @@ function ValueInput({
 }) {
   if (entry.choices?.length) {
     const asNumber = entry.kind === 'int' || entry.kind === 'float';
+    // files differ in case (Velocity writes NONE, docs may say none)
+    const current =
+      value === null
+        ? null
+        : (entry.choices.find((c) => c.toLowerCase() === String(value).toLowerCase()) ?? String(value));
     return (
       <Select
         size='xs'
         className='w-48'
-        value={value === null ? null : String(value)}
+        value={current}
         onChange={(v) => v !== null && onChange(asNumber ? Number(v) : v)}
         data={entry.choices}
       />
