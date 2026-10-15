@@ -2,7 +2,7 @@ import { skinUrl } from '../lib/api.ts';
 import { getModel, idPath } from '../lib/gameData.ts';
 import type { Holder } from '../lib/holder.ts';
 import { hasHat, loadAsset, loadImage, makeCanvas, tintCanvas } from '../lib/textures.ts';
-import type { BlockElement, ItemView, ResolvedModel } from '../lib/types.ts';
+import type { BlockElement, DisplayTransform, ItemView, ResolvedModel } from '../lib/types.ts';
 import { entityBox, renderBlock } from './block.ts';
 import {
   asItem,
@@ -15,6 +15,8 @@ import {
   HALF_TURN,
   potElements,
   shieldElements,
+  shieldHandElements,
+  tridentElements,
 } from './special.ts';
 
 export const EFFECT_COLORS: Record<string, number> = {
@@ -297,15 +299,56 @@ function specialElements(
 export interface ItemGeometry {
   kind: 'flat' | 'block' | 'special';
   special: string | null;
+  /** the model's third-person hand transforms (see `DisplayTransform`) */
+  hand: DisplayTransform | null;
+  handLeft: DisplayTransform | null;
   elements: BlockElement[];
   textures: Map<string, HTMLImageElement>;
   tint: (index: number) => number | null;
 }
 
-/** An item as 3D elements in model space (0..16), e.g. to place it in a player's hand. Flat items become planes. */
-export async function itemGeometry(server: string, item: IconInput): Promise<ItemGeometry | null> {
-  const model = await getModel(server, modelId(item), item.trim?.material ?? null, item.model_state ?? null, item.id);
+/** Where an item is drawn: the inventory, a hand, or worn on the head (picks the model and its transform). */
+export type DisplayContext = 'gui' | 'thirdperson_righthand' | 'thirdperson_lefthand' | 'head';
+
+/**
+ * An item as 3D elements in model space (0..16), e.g. to place it in a player's hand. Flat items
+ * become planes. `context` picks the model the game shows there (a held trident is the 3D one).
+ */
+export async function itemGeometry(
+  server: string,
+  item: IconInput,
+  context: DisplayContext = 'gui',
+): Promise<ItemGeometry | null> {
+  const model = await getModel(
+    server,
+    modelId(item),
+    item.trim?.material ?? null,
+    item.model_state ?? null,
+    item.id,
+    null,
+    context,
+  );
   if (!model) return null;
+  const held = context.startsWith('thirdperson');
+  // held shields and tridents in the game's own frame, where their hand transforms fit
+  if (
+    model.kind === 'special' &&
+    held &&
+    model.special_texture &&
+    (model.special === 'shield' || model.special === 'trident')
+  ) {
+    const elements =
+      model.special === 'shield' ? shieldHandElements(model.special_texture) : tridentElements(model.special_texture);
+    return {
+      kind: 'special',
+      special: model.special,
+      hand: model.hand ?? null,
+      handLeft: model.hand_left ?? null,
+      elements,
+      textures: await texturesFor(server, elements),
+      tint: () => null,
+    };
+  }
   if (model.kind === 'special') {
     const special = specialElements(model, item, server);
     if (!special) return null;
@@ -313,6 +356,8 @@ export async function itemGeometry(server: string, item: IconInput): Promise<Ite
     return {
       kind: 'special',
       special: special.kind ?? model.special,
+      hand: model.hand ?? null,
+      handLeft: model.hand_left ?? null,
       // on the player model block entities face the way the entity models do (heads look forward)
       elements: special.elements.map((e) => (e.matrix === HALF_TURN ? { ...e, matrix: undefined } : e)),
       textures,
@@ -321,7 +366,15 @@ export async function itemGeometry(server: string, item: IconInput): Promise<Ite
   }
   if (model.kind === 'block') {
     const textures = await texturesFor(server, model.elements);
-    return { kind: 'block', special: null, elements: model.elements, textures, tint: tintFor(model, item) };
+    return {
+      kind: 'block',
+      special: null,
+      hand: model.hand ?? null,
+      handLeft: model.hand_left ?? null,
+      elements: model.elements,
+      textures,
+      tint: tintFor(model, item),
+    };
   }
   if (model.layers.length === 0) return null;
   // like the game's generated item models: front and back 1/16 apart, with side faces along every
@@ -340,7 +393,15 @@ export async function itemGeometry(server: string, item: IconInput): Promise<Ite
     const img = textures.get(texture);
     return img ? extrusion(img, texture, i) : [];
   });
-  return { kind: 'flat', special: null, elements: [...planes, ...sides], textures, tint: tintFor(model, item) };
+  return {
+    kind: 'flat',
+    special: null,
+    hand: model.hand ?? null,
+    handLeft: model.hand_left ?? null,
+    elements: [...planes, ...sides],
+    textures,
+    tint: tintFor(model, item),
+  };
 }
 
 const extrusions = new Map<string, BlockElement[]>();
@@ -474,8 +535,9 @@ async function render(server: string, item: IconInput, slot: number, holder: Hol
   if (model.layers.length === 0) return null;
   const { canvas, ctx } = makeCanvas(size, size);
   const tint = tintFor(model, item);
-  for (const [i, layer] of model.layers.entries()) {
-    const img = await loadAsset(server, layer);
+  // every layer at once, drawn in order
+  const images = await Promise.all(model.layers.map((layer) => loadAsset(server, layer)));
+  for (const [i, img] of images.entries()) {
     if (!img) continue;
     const frame = Math.min(img.naturalWidth, img.naturalHeight);
     const { canvas: tmp, ctx: tctx } = makeCanvas(slot, slot);

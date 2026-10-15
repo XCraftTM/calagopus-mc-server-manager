@@ -10,70 +10,58 @@ import {
   faSliders,
 } from '@fortawesome/free-solid-svg-icons';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
-import { lazy, type ReactElement } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
+import { lazy, type ReactElement, useState } from 'react';
 import { Navigate, useParams } from 'react-router';
 import { Extension, type ExtensionContext } from 'shared';
 import Sidebar from '@/elements/navigation/Sidebar.tsx';
 import ModuleGate from './components/ModuleGate.tsx';
 import PackGate from './components/PackGate.tsx';
 import SidebarCategory, { AccountCategory, isOurAccountLink, isOurLink } from './components/SidebarCategory.tsx';
+import { packsApi, qk } from './lib/api.ts';
 import { PERMS } from './lib/hooks.ts';
+import type { ModuleName } from './lib/types.ts';
 import ConfigurationPage from './pages/ConfigurationPage.tsx';
 import { getExtTranslations } from './translations.ts';
 
 // pages are split into their own chunks; the panel renders routes inside <Suspense>
-const LazyPlayers = lazy(() => import('./pages/PlayersPage.tsx'));
-const LazyMap = lazy(() => import('./pages/MapPage.tsx'));
-const LazyWorlds = lazy(() => import('./pages/WorldsPage.tsx'));
-const LazySettings = lazy(() => import('./pages/QuickSettingsPage.tsx'));
-const LazyContent = lazy(() => import('./pages/ContentPage.tsx'));
-const LazyConfigs = lazy(() => import('./pages/ConfigsPage.tsx'));
-const LazyVersions = lazy(() => import('./pages/VersionsPage.tsx'));
+type PageModule = Promise<{ default: React.ComponentType }>;
+
+/**
+ * A server page: the module check, the viewer's texture packs (part of every asset URL) and the
+ * page's own code are fetched at the same time, not one after another.
+ */
+function serverPage(module: ModuleName, load: () => PageModule, packs: boolean) {
+  const Lazy = lazy(load);
+  return function Page() {
+    const client = useQueryClient();
+    useState(() => {
+      void load();
+      if (packs) void client.prefetchQuery({ queryKey: qk('texture-packs'), queryFn: () => packsApi.list(), retry: 0 });
+      return null;
+    });
+    return (
+      <ModuleGate module={module}>
+        {packs ? (
+          <PackGate>
+            <Lazy />
+          </PackGate>
+        ) : (
+          <Lazy />
+        )}
+      </ModuleGate>
+    );
+  };
+}
+
+const PlayersPage = serverPage('players', () => import('./pages/PlayersPage.tsx'), true);
+const MapPage = serverPage('map', () => import('./pages/MapPage.tsx'), true);
+const WorldsPage = serverPage('worlds', () => import('./pages/WorldsPage.tsx'), true);
+const QuickSettingsPage = serverPage('quick_settings', () => import('./pages/QuickSettingsPage.tsx'), true);
+const VersionsPage = serverPage('versions', () => import('./pages/VersionsPage.tsx'), false);
+const ConfigsPage = serverPage('configs', () => import('./pages/ConfigsPage.tsx'), false);
+const ContentPage = serverPage('content', () => import('./pages/ContentPage.tsx'), false);
 const LazyPacks = lazy(() => import('./pages/TexturePacksPage.tsx'));
-// every server page waits for the viewer's texture pack version (it is part of all asset URLs)
-const PlayersPage = () => (
-  <ModuleGate module='players'>
-    <PackGate>
-      <LazyPlayers />
-    </PackGate>
-  </ModuleGate>
-);
-const MapPage = () => (
-  <ModuleGate module='map'>
-    <PackGate>
-      <LazyMap />
-    </PackGate>
-  </ModuleGate>
-);
-const WorldsPage = () => (
-  <ModuleGate module='worlds'>
-    <PackGate>
-      <LazyWorlds />
-    </PackGate>
-  </ModuleGate>
-);
-const QuickSettingsPage = () => (
-  <ModuleGate module='quick_settings'>
-    <PackGate>
-      <LazySettings />
-    </PackGate>
-  </ModuleGate>
-);
-const VersionsPage = () => (
-  <ModuleGate module='versions'>
-    <LazyVersions />
-  </ModuleGate>
-);
-const ConfigsPage = () => (
-  <ModuleGate module='configs'>
-    <LazyConfigs />
-  </ModuleGate>
-);
-const ContentPage = () => (
-  <ModuleGate module='content'>
-    <LazyContent />
-  </ModuleGate>
-);
 const TexturePacksPage = () => <LazyPacks />;
 /** Old links (overview) land on the players page. */
 const ToPlayers = () => {

@@ -39,10 +39,12 @@ async function fetchBatch(server: string, entries: [string, (img: HTMLImageEleme
       `${base(server)}/assets/files`,
       { paths: entries.map(([p]) => p) },
     );
+    // decoded side by side, not one after another
     for (const [path, done] of entries) {
       const file = data.files[path];
       if (file === undefined) loadImage(assetUrl(server, path)).then(done);
-      else done(file ? await decode(file, path) : null);
+      else if (file) decode(file, path).then(done);
+      else done(null);
     }
   } catch {
     // one at a time like before
@@ -57,6 +59,25 @@ function flush() {
     for (let i = 0; i < entries.length; i += BATCH) void fetchBatch(server, entries.slice(i, i + BATCH));
   }
   waiting.clear();
+}
+
+/** Textures that came with another answer (item models): kept, so nobody asks for them again. */
+export function seedAssets(server: string, files: Record<string, string | null>) {
+  for (const [path, file] of Object.entries(files)) {
+    const key = `${server}|${getAssetVersion()}|${path}`;
+    if (!assets.has(key)) assets.set(key, file ? decode(file, path) : Promise.resolve(null));
+  }
+}
+
+/** Paths already loaded or loading for this server (so answers can leave them out). */
+export function knownAssets(server: string, limit = 400): string[] {
+  const prefix = `${server}|${getAssetVersion()}|`;
+  const out: string[] = [];
+  for (const key of assets.keys()) {
+    if (key.startsWith(prefix)) out.push(key.slice(prefix.length));
+    if (out.length >= limit) break;
+  }
+  return out;
 }
 
 export function loadAsset(server: string, path: string): Promise<HTMLImageElement | null> {

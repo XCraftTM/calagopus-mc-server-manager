@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useServerStore } from '@/stores/server.ts';
-import { api, assetUrl } from '../lib/api.ts';
+import { assetUrl, base, getAssetVersion } from '../lib/api.ts';
 import { useGameLang } from '../lib/gameData.ts';
 import { colorHex, flatten, lines, type Segment, type Style } from '../lib/text.ts';
 import { loadAsset, loadImage, makeCanvas } from '../lib/textures.ts';
@@ -54,21 +54,14 @@ const resourcePath = (id: string, kind: string, ext: string) => {
 /** The game's own file, without texture or resource packs. */
 const vanillaUrl = (server: string, path: string) => `${assetUrl(server, path)}&vanilla=true`;
 
-async function providers(server: string, path: string, vanilla: boolean, depth = 0): Promise<Provider[]> {
-  if (depth > 4) return [];
-  const json = await (vanilla
-    ? fetch(vanillaUrl(server, path), { credentials: 'same-origin' }).then((r) =>
-        r.ok ? (r.json() as Promise<{ providers?: Provider[] }>) : null,
-      )
-    : api.json<{ providers?: Provider[] }>(server, path)
-  ).catch(() => null);
-  const out: Provider[] = [];
-  for (const p of json?.providers ?? []) {
-    if (p.type === 'reference' && p.id)
-      out.push(...(await providers(server, resourcePath(p.id, 'font', '.json'), vanilla, depth + 1)));
-    else out.push(p);
-  }
-  return out;
+/** Every provider of the game font, `reference`s followed by the server (one request). */
+async function providers(server: string, vanilla: boolean): Promise<Provider[]> {
+  const v = getAssetVersion();
+  const url = `${base(server)}/assets/font?${vanilla ? 'vanilla=true&' : ''}${v ? `v=${v}` : ''}`;
+  const json = await fetch(url, { credentials: 'same-origin' })
+    .then((r) => (r.ok ? (r.json() as Promise<{ providers?: Provider[] }>) : null))
+    .catch(() => null);
+  return json?.providers ?? [];
 }
 
 function addSheet(font: BitmapFont, img: HTMLImageElement, rows: string[], height: number, ascent: number) {
@@ -120,16 +113,21 @@ function loadFont(server: string, vanilla = false) {
   if (!p) {
     p = (async () => {
       const font: BitmapFont = { glyphs: new Map(), spaces: new Map() };
-      const list = await providers(server, FONT, vanilla);
-      for (const pr of list) {
+      const list = await providers(server, vanilla);
+      // every sheet at once; applied in the providers' order (the first one that has a character wins)
+      const sheets = await Promise.all(
+        list.map((pr) =>
+          pr.type === 'bitmap' && pr.file && pr.chars ? image(resourcePath(pr.file, 'textures', '')) : null,
+        ),
+      );
+      for (const [i, pr] of list.entries()) {
         if (pr.type === 'space') {
           for (const [ch, adv] of Object.entries(pr.advances ?? {})) {
             const cp = ch.codePointAt(0);
             if (cp !== undefined && !font.glyphs.has(cp) && !font.spaces.has(cp)) font.spaces.set(cp, adv);
           }
-        } else if (pr.type === 'bitmap' && pr.file && pr.chars) {
-          const img = await image(resourcePath(pr.file, 'textures', ''));
-          if (img) addSheet(font, img, pr.chars, pr.height ?? 8, pr.ascent ?? 7);
+        } else if (sheets[i] && pr.chars) {
+          addSheet(font, sheets[i]!, pr.chars, pr.height ?? 8, pr.ascent ?? 7);
         }
       }
       if (font.glyphs.size === 0) {

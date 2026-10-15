@@ -251,3 +251,31 @@ export function copperGolemElements(tex: string): BlockElement[] {
     box([0, -5, -2], [4, 0, 2], 16, 27), // left leg
   ]);
 }
+
+/** Half a turn about y at the origin: with `vanillaBox`'s flip of x and y, the game's `scale(1, -1, -1)`. */
+const TURN_Y = [-1, 0, 0, 0, 0, 1, 0, 0, 0, 0, -1, 0];
+const inItemFrame = (els: BlockElement[]) => els.map((e) => ({ ...e, matrix: TURN_Y }));
+
+/**
+ * The shield as the game draws it held (ShieldModel under `scale(1, -1, -1)` at the item's origin, which
+ * its third-person transforms expect): the 12×22×1 plate and the 2×6×6 handle.
+ */
+export function shieldHandElements(tex: string): BlockElement[] {
+  const o: V3 = [0, 0, 0];
+  return inItemFrame([
+    vanillaBox(-6, -11, -2, 12, 22, 1, tex, 0, 0, 64, o),
+    vanillaBox(-1, -3, -1, 2, 6, 6, tex, 26, 0, 64, o),
+  ]);
+}
+
+/** The trident held (TridentModel on its 32×32 texture, in the same frame as the shield). */
+export function tridentElements(tex: string): BlockElement[] {
+  const o: V3 = [0, 0, 0];
+  return inItemFrame([
+    vanillaBox(-0.5, 2, -0.5, 1, 25, 1, tex, 0, 6, 32, o),
+    vanillaBox(-1.5, 0, -0.5, 3, 2, 1, tex, 4, 0, 32, o),
+    vanillaBox(-2.5, -3, -0.5, 1, 4, 1, tex, 4, 3, 32, o),
+    vanillaBox(-0.5, -4, -0.5, 1, 4, 1, tex, 0, 0, 32, o),
+    vanillaBox(1.5, -3, -0.5, 1, 4, 1, tex, 4, 3, 32, o, true),
+  ]);
+}

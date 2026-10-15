@@ -151,10 +151,16 @@ export const api = {
       key?: string;
       item?: string;
       holder?: Holder;
+      context?: string;
     }[],
+    have: string[] = [],
   ) =>
-    (await axiosInstance.post<{ models: Record<string, ResolvedModel> }>(`${base(server)}/assets/models`, { items }))
-      .data.models,
+    (
+      await axiosInstance.post<{ models: Record<string, ResolvedModel>; files?: Record<string, string | null> }>(
+        `${base(server)}/assets/models`,
+        { items, have },
+      )
+    ).data,
   lang: async (server: string) =>
     (
       await axiosInstance.get<Record<string, string>>(`${base(server)}/assets/lang`, {

@@ -4,6 +4,7 @@ import { useServerStore } from '@/stores/server.ts';
 import { api, getAssetVersion, qk } from './api.ts';
 import type { Holder } from './holder.ts';
 import { flatten } from './text.ts';
+import { knownAssets, seedAssets } from './textures.ts';
 import type { ModelState, ResolvedModel } from './types.ts';
 
 export type Lang = Record<string, string>;
@@ -117,6 +118,7 @@ type Pending = {
   state: ModelState | null;
   item: string | null;
   holder: Holder | null;
+  context: string;
   resolve: (m: ResolvedModel | null) => void;
 };
 
@@ -130,8 +132,20 @@ const queues = new Map<string, Pending[]>();
 const timers = new Map<string, number>();
 
 /** One model per item model, trim and stack state (custom model data, damage, …). */
-export const modelKey = (id: string, trim?: string | null, state?: ModelState | null, holder?: Holder | null) =>
-  [id, trim ?? '', state ? JSON.stringify(state) : '', holder ? JSON.stringify(holder) : '']
+export const modelKey = (
+  id: string,
+  trim?: string | null,
+  state?: ModelState | null,
+  holder?: Holder | null,
+  context = 'gui',
+) =>
+  [
+    id,
+    trim ?? '',
+    state ? JSON.stringify(state) : '',
+    holder ? JSON.stringify(holder) : '',
+    context === 'gui' ? '' : context,
+  ]
     .join('|')
     .replace(/\|+$/, '');
 
@@ -142,7 +156,15 @@ function flush(server: string) {
   if (batch.length === 0) return;
   const unique = new Map<
     string,
-    { id: string; trim: string | null; state?: ModelState; key: string; item?: string; holder?: Holder }
+    {
+      id: string;
+      trim: string | null;
+      state?: ModelState;
+      key: string;
+      item?: string;
+      holder?: Holder;
+      context?: string;
+    }
   >();
   for (const p of batch)
     unique.set(p.key, {
@@ -152,10 +174,13 @@ function flush(server: string) {
       ...(p.state ? { state: p.state } : {}),
       ...(p.item && p.item !== p.id ? { item: p.item } : {}),
       ...(p.holder ? { holder: p.holder } : {}),
+      ...(p.context !== 'gui' ? { context: p.context } : {}),
     });
   api
-    .models(server, [...unique.values()])
-    .then((models) => {
+    .models(server, [...unique.values()], knownAssets(server))
+    .then(({ models, files }) => {
+      // the textures came along: drawing needs no second round trip
+      if (files) seedAssets(server, files);
       for (const p of batch) p.resolve(models[p.key] ?? null);
     })
     .catch(() => {
@@ -174,14 +199,15 @@ export function getModel(
   state: ModelState | null = null,
   item: string | null = null,
   holder: Holder | null = null,
+  context = 'gui',
 ): Promise<ResolvedModel | null> {
-  const key = modelKey(id, trim, state, holder);
+  const key = modelKey(id, trim, state, holder, context);
   const cacheKey = `${server}|${key}`;
   let p = modelCache.get(cacheKey);
   if (!p) {
     p = new Promise((resolve) => {
       const q = queues.get(server) ?? [];
-      q.push({ key, id, trim, state, item, holder, resolve });
+      q.push({ key, id, trim, state, item, holder, context, resolve });
       queues.set(server, q);
       if (!timers.has(server))
         timers.set(

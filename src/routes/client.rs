@@ -493,6 +493,48 @@ async fn asset(state: GetState, permissions: GetPermissionManager, server: GetSe
 }
 
 #[derive(Deserialize)]
+struct FontQuery {
+    #[serde(default)]
+    vanilla: bool,
+}
+
+/// The game font's providers with every `reference` followed (one request instead of a chain).
+async fn font(state: GetState, permissions: GetPermissionManager, server: GetServer, user: GetUser, Query(q): Query<FontQuery>) -> ApiResponseResult {
+    if [P_READ, P_MAP].iter().all(|p| permissions.has_server_permission(p).is_err()) {
+        permissions.has_server_permission(P_READ)?;
+    }
+    let ctx = ctx(&state, server).await?;
+    let stack = if q.vanilla { ctx.vanilla_assets().await } else { ctx.assets_for(user.uuid).await }.map_err(|e| bad(format!("{e:#}")))?;
+    let providers = tokio::task::spawn_blocking(move || {
+        fn collect(stack: &crate::mc::assets::AssetStack, path: &str, depth: usize, out: &mut Vec<serde_json::Value>) {
+            if depth > 4 {
+                return;
+            }
+            let Some(json) = stack.read_json(path) else { return };
+            for p in json.get("providers").and_then(|p| p.as_array()).into_iter().flatten() {
+                let kind = p.get("type").and_then(|t| t.as_str()).unwrap_or("").trim_start_matches("minecraft:");
+                match (kind, p.get("id").and_then(|i| i.as_str())) {
+                    ("reference", Some(id)) => {
+                        let (ns, name) = id.split_once(':').unwrap_or(("minecraft", id));
+                        collect(stack, &format!("assets/{ns}/font/{name}.json"), depth + 1, out);
+                    }
+                    _ => out.push(p.clone()),
+                }
+            }
+        }
+        let mut out = Vec::new();
+        collect(&stack, "assets/minecraft/font/default.json", 0, &mut out);
+        out
+    })
+    .await
+    .map_err(bad)?;
+    ApiResponse::new(axum::body::Body::from(serde_json::to_vec(&json!({ "providers": providers })).map_err(bad)?))
+        .with_header("Content-Type", "application/json")
+        .with_header("Cache-Control", "private, max-age=300")
+        .ok()
+}
+
+#[derive(Deserialize)]
 struct AssetsPayload {
     paths: Vec<String>,
 }
@@ -550,11 +592,17 @@ struct ModelRequest {
     /// The player holding it (compass, clock, dimension, selected slot).
     #[serde(default)]
     holder: Option<crate::mc::model_state::Holder>,
+    /// Where it is shown: `gui` (default), `thirdperson_righthand`, `thirdperson_lefthand`, `head`.
+    #[serde(default)]
+    context: Option<String>,
 }
 
 #[derive(Deserialize)]
 struct ModelsPayload {
     items: Vec<ModelRequest>,
+    /// Textures the client has already (left out of the answer).
+    #[serde(default)]
+    have: Vec<String>,
 }
 
 async fn item_models(state: GetState, permissions: GetPermissionManager, server: GetServer, user: GetUser, shared::Payload(data): shared::Payload<ModelsPayload>) -> ApiResponseResult {
@@ -565,7 +613,8 @@ async fn item_models(state: GetState, permissions: GetPermissionManager, server:
     let ctx = ctx(&state, server).await?;
     let stack = ctx.assets_for(user.uuid).await.map_err(|e| bad(format!("{e:#}")))?;
     let models = tokio::task::spawn_blocking(move || {
-        data.items
+        let models = data
+            .items
             .iter()
             .filter(|r| r.id.len() <= 128)
             .map(|r| {
@@ -585,15 +634,39 @@ async fn item_models(state: GetState, permissions: GetPermissionManager, server:
                     state,
                     id: r.item.clone().unwrap_or_default(),
                     holder: r.holder.clone(),
+                    display: r.context.clone().filter(|c| {
+                        ["gui", "thirdperson_righthand", "thirdperson_lefthand", "firstperson_righthand", "firstperson_lefthand", "head", "ground", "fixed"].contains(&c.as_str())
+                    }),
                     ..Default::default()
                 };
                 (key, models::resolve(&stack, &r.id, &ctx))
             })
-            .collect::<indexmap::IndexMap<_, _>>()
+            .collect::<indexmap::IndexMap<_, _>>();
+        // the textures the models use come along, so drawing them needs no second round trip
+        // (unless the client says it has them already)
+        let have: std::collections::HashSet<&String> = data.have.iter().collect();
+        let mut files = serde_json::Map::new();
+        let mut total = 0usize;
+        for path in models.values().flat_map(crate::mc::models::textures_of) {
+            if files.contains_key(&path) || have.contains(&path) || !crate::mc::assets::is_servable(&path) {
+                continue;
+            }
+            use base64::Engine;
+            let v = match stack.read(&path) {
+                Some(b) if total + b.len() <= 4 * 1024 * 1024 => {
+                    total += b.len();
+                    serde_json::Value::String(base64::engine::general_purpose::STANDARD.encode(b))
+                }
+                Some(_) => continue,
+                None => serde_json::Value::Null,
+            };
+            files.insert(path, v);
+        }
+        (models, files)
     })
     .await
     .map_err(bad)?;
-    json(json!({ "models": models }))
+    json(json!({ "models": models.0, "files": models.1 }))
 }
 
 /// The game's English strings with every mod's and pack's own (item, block, enchantment names).
@@ -1717,6 +1790,7 @@ pub fn router(state: &State) -> OpenApiRouter<State> {
         .route("/assets/models", post(item_models))
         .route("/assets/items", get(item_ids))
         .route("/assets/lang", get(lang))
+        .route("/assets/font", get(font))
         .route("/registry/enchantments", get(enchantments))
         .route("/map/surface", get(map_surface))
         .route("/map/pregenerate", get(pregen_status).post(pregen_start))

@@ -38,6 +38,12 @@ pub struct ResolvedModel {
     /// `display.gui` transform.
     #[schema(value_type = Option<Object>)]
     pub gui: Option<Value>,
+    /// `display.thirdperson_righthand` / `thirdperson_lefthand` (the left one falls back to the right,
+    /// mirrored, like the game).
+    #[schema(value_type = Option<Object>)]
+    pub hand: Option<Value>,
+    #[schema(value_type = Option<Object>)]
+    pub hand_left: Option<Value>,
     /// Special renderer type (`shulker_box`, `chest`, `player_head`, `head`, `shield`, `banner`, ...).
     pub special: Option<String>,
     /// Texture used by the special renderer (asset path).
@@ -58,6 +64,8 @@ pub struct Context {
     pub id: String,
     /// Who holds it, when known.
     pub holder: Option<Holder>,
+    /// Where the item is shown (`gui` unless set: `thirdperson_righthand`, `head`, …).
+    pub display: Option<String>,
     /// Set when a property that needs the holder was read.
     pub used_holder: Cell<bool>,
 }
@@ -136,6 +144,7 @@ impl Clone for Context {
             state: self.state.clone(),
             id: self.id.clone(),
             holder: self.holder.clone(),
+            display: self.display.clone(),
             used_holder: Cell::new(self.used_holder.get()),
         }
     }
@@ -203,7 +212,7 @@ impl Context {
         let index = v.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
         Some(match property {
             "trim_material" => Value::String(self.trim_material.clone()?),
-            "display_context" => Value::String("gui".into()),
+            "display_context" => Value::String(self.display.clone().unwrap_or_else(|| "gui".into())),
             "main_hand" => Value::String("right".into()),
             "charge_type" => Value::String(self.state.charge_type.clone().unwrap_or_else(|| "none".into())),
             "local_time" => Value::String(local_time(v.get("pattern").and_then(Value::as_str).unwrap_or(""), v.get("time_zone").and_then(Value::as_str))),
@@ -463,6 +472,9 @@ fn resolve_model(assets: &AssetStack, model: &str) -> ResolvedModel {
         .any(|(name, _)| name == "minecraft:builtin/generated" || name == "minecraft:item/generated");
     let builtin_entity = chain.iter().any(|(name, _)| name == "minecraft:builtin/entity");
     let gui = chain.iter().find_map(|(_, j)| j.pointer("/display/gui").cloned());
+    // every display context is inherited on its own: the nearest model in the chain that has it
+    let hand = chain.iter().find_map(|(_, j)| j.pointer("/display/thirdperson_righthand").cloned());
+    let hand_left = chain.iter().find_map(|(_, j)| j.pointer("/display/thirdperson_lefthand").cloned());
     // loader-specific models (`fabric:type`, `loader`) can keep the particle outside `textures`
     let particle = textures
         .get("particle")
@@ -479,7 +491,7 @@ fn resolve_model(assets: &AssetStack, model: &str) -> ResolvedModel {
                 _ => break,
             }
         }
-        return ResolvedModel { kind: "flat".into(), layers, gui, particle, ..Default::default() };
+        return ResolvedModel { kind: "flat".into(), layers, gui, hand: hand.clone(), hand_left: hand_left.clone(), particle, ..Default::default() };
     }
 
     if let Some(elements) = chain.iter().find_map(|(_, j)| j.get("elements").and_then(Value::as_array)) {
@@ -499,14 +511,14 @@ fn resolve_model(assets: &AssetStack, model: &str) -> ResolvedModel {
                 e
             })
             .collect();
-        return ResolvedModel { kind: "block".into(), elements: resolved, gui, particle, ..Default::default() };
+        return ResolvedModel { kind: "block".into(), elements: resolved, gui, hand: hand.clone(), hand_left: hand_left.clone(), particle, ..Default::default() };
     }
 
     if builtin_entity {
-        return ResolvedModel { kind: "special".into(), gui, particle, ..Default::default() };
+        return ResolvedModel { kind: "special".into(), gui, hand: hand.clone(), hand_left: hand_left.clone(), particle, ..Default::default() };
     }
 
-    ResolvedModel { kind: if particle.is_some() { "flat".into() } else { "missing".into() }, layers: particle.iter().cloned().collect(), gui, particle, ..Default::default() }
+    ResolvedModel { kind: if particle.is_some() { "flat".into() } else { "missing".into() }, layers: particle.iter().cloned().collect(), gui, hand: hand.clone(), hand_left: hand_left.clone(), particle, ..Default::default() }
 }
 
 /// Spawn eggs before 1.21.5 were one template tinted twice (shell, spots); the colours as the
@@ -624,6 +636,13 @@ fn special_texture(assets: &AssetStack, kind: &str, texture: Option<&str>, id: &
         .into_iter()
         .find(|p| assets.read(p).is_some())
         .map(str::to_string);
+    }
+    if kind == "trident" {
+        // moved into entity/trident/ in 26.x
+        return ["assets/minecraft/textures/entity/trident/trident.png", "assets/minecraft/textures/entity/trident.png"]
+            .into_iter()
+            .find(|p| assets.read(p).is_some())
+            .map(str::to_string);
     }
     if kind == "banner" {
         // the pole, bar and plain cloth; moved into entity/banner/ in 26.x
@@ -925,7 +944,12 @@ pub fn resolve(assets: &AssetStack, id: &str, ctx: &Context) -> ResolvedModel {
             None => ResolvedModel { kind: "missing".into(), ..Default::default() },
         }
     } else {
-        let base = format!("{ns}:item/{path}");
+        // before 1.21.4 the game swapped these models in code when they are held
+        let held = ctx.display.as_deref().is_some_and(|d| d.contains("person"));
+        let base = match path {
+            "trident" | "spyglass" if held && assets.read(&colors::model_path(&format!("{ns}:item/{path}_in_hand"))).is_some() => format!("{ns}:item/{path}_in_hand"),
+            _ => format!("{ns}:item/{path}"),
+        };
         // custom model data, damage, trims (1.19.4–1.21.3 armor), … through the model's overrides
         let model = legacy_override(assets, &base, ctx).unwrap_or(base);
         let mut r = resolve_model(assets, &model);
@@ -935,6 +959,8 @@ pub fn resolve(assets: &AssetStack, id: &str, ctx: &Context) -> ResolvedModel {
                 Some("bed")
             } else if path == "shield" {
                 Some("shield")
+            } else if path == "trident" {
+                Some("trident")
             } else if path.ends_with("shulker_box") {
                 Some("shulker_box")
             } else if matches!(path, "chest" | "trapped_chest" | "ender_chest") {
@@ -970,6 +996,20 @@ pub fn resolve(assets: &AssetStack, id: &str, ctx: &Context) -> ResolvedModel {
     }
     resolved.holder = ctx.used_holder.get();
     resolved
+}
+
+/// The texture files a resolved model draws with (layers, faces, the special renderer's texture).
+pub fn textures_of(m: &ResolvedModel) -> Vec<String> {
+    let mut out: Vec<String> = m.layers.clone();
+    for e in &m.elements {
+        if let Some(faces) = e.get("faces").and_then(Value::as_object) {
+            out.extend(faces.values().filter_map(|f| f.get("texture").and_then(Value::as_str).map(str::to_string)));
+        }
+    }
+    out.extend(m.special_texture.clone());
+    out.sort();
+    out.dedup();
+    out
 }
 
 /// All item ids known to the asset stack (for the item builder's picker).

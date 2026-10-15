@@ -14,18 +14,33 @@ export function isSlim(skin: HTMLImageElement) {
   return ctx.getImageData(Math.floor(54 * k), Math.floor(20 * k), 1, 1).data[3] === 0;
 }
 
-export function playerElements(skin: string, legacy: boolean, slim: boolean, pose: number): BlockElement[] {
+/**
+ * The arms' swing about x: `pose` back and forth, or, holding something, the game's item pose (half
+ * the swing, raised 18° forward).
+ */
+export function armAngles(pose: number, holding: { right: boolean; left: boolean }) {
+  return { right: holding.right ? 18 - pose / 2 : -pose, left: holding.left ? 18 + pose / 2 : pose };
+}
+
+export function playerElements(
+  skin: string,
+  legacy: boolean,
+  slim: boolean,
+  pose: number,
+  holding = { right: false, left: false },
+): BlockElement[] {
   const aw = slim ? 3 : 4;
+  const arms = armAngles(pose, holding);
   // model space: feet at y=-8, head top at y=24, facing north (-z)
   const rot = (origin: [number, number, number], angle: number) => ({ origin, axis: 'x' as const, angle });
   const tex = 64;
   const parts: BlockElement[] = [
     entityBox([4, 16, 4], [12, 24, 12], skin, 0, 0, tex),
     entityBox([4, 4, 6], [12, 16, 10], skin, 16, 16, tex),
-    { ...entityBox([12, 4, 6], [12 + aw, 16, 10], skin, 40, 16, tex), rotation: rot([14, 15, 8], -pose) },
+    { ...entityBox([12, 4, 6], [12 + aw, 16, 10], skin, 40, 16, tex), rotation: rot([14, 15, 8], arms.right) },
     {
       ...entityBox([4 - aw, 4, 6], [4, 16, 10], skin, legacy ? 40 : 32, legacy ? 16 : 48, tex),
-      rotation: rot([2, 15, 8], pose),
+      rotation: rot([2, 15, 8], arms.left),
     },
     { ...entityBox([8, -8, 6], [12, 4, 10], skin, 0, 16, tex), rotation: rot([10, 4, 8], pose) },
     {
@@ -40,11 +55,11 @@ export function playerElements(skin: string, legacy: boolean, slim: boolean, pos
       entityBox([4 - o, 4 - o, 6 - o], [12 + o, 16 + o, 10 + o], skin, 16, 32, tex, [8, 12, 4]),
       {
         ...entityBox([12 - o, 4 - o, 6 - o], [12 + aw + o, 16 + o, 10 + o], skin, 40, 32, tex, [aw, 12, 4]),
-        rotation: rot([14, 15, 8], -pose),
+        rotation: rot([14, 15, 8], arms.right),
       },
       {
         ...entityBox([4 - aw - o, 4 - o, 6 - o], [4 + o, 16 + o, 10 + o], skin, 48, 48, tex, [aw, 12, 4]),
-        rotation: rot([2, 15, 8], pose),
+        rotation: rot([2, 15, 8], arms.left),
       },
       {
         ...entityBox([8 - o, -8 - o, 6 - o], [12 + o, 4 + o, 10 + o], skin, 0, 32, tex, [4, 12, 4]),

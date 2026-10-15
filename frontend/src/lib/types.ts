@@ -676,10 +676,20 @@ export interface TintSource {
   color: number;
 }
 
+/** A model's `display` transform for one context (translation in pixels, rotation in degrees). */
+export interface DisplayTransform {
+  rotation?: number[];
+  translation?: number[];
+  scale?: number[];
+}
+
 export interface ResolvedModel {
   kind: 'flat' | 'block' | 'special' | 'missing';
   /** the choice depended on who holds the item (ask again with the holder) */
   holder?: boolean;
+  /** `display.thirdperson_righthand` / `thirdperson_lefthand` of the model */
+  hand?: DisplayTransform | null;
+  hand_left?: DisplayTransform | null;
   layers: string[];
   tints: (TintSource | null)[];
   elements: BlockElement[];

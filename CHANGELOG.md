@@ -34,8 +34,15 @@ All notable changes to this project are documented here. The format follows
 - Resource pack overlays (folders per game version in `pack.mcmeta`) apply for the server's version, in packs,
   texture packs and mods.
 
+- Held items on the player model are placed like the game does it: the arm's pivot, the game's hand offset and
+  each model's own third-person transform (also for custom and modded items), the arm raised like the game's
+  item pose, the model the game shows in a hand (the 3D trident, the spyglass), shields and tridents in their own
+  entity frame.
+
 ### Changed
 
+- Faster loading: item models bring their textures in the same answer, layers and trim palettes load at once,
+  the game font is one request, and a page's code, module check and texture packs load at the same time.
 - More space between the files of the config editor and the worlds of the World Manager.
 - The Environment filter (client/server) only shows for mods.
 

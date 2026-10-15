@@ -3,9 +3,10 @@
 import { api } from '../lib/api.ts';
 import { idPath } from '../lib/gameData.ts';
 import { loadAsset, makeCanvas } from '../lib/textures.ts';
-import type { BlockElement, BlockFace, Equipment, ItemView } from '../lib/types.ts';
+import type { BlockElement, BlockFace, DisplayTransform, Equipment, ItemView } from '../lib/types.ts';
 import { entityBox, type TextureSource } from './block.ts';
 import { hasGlint, type ItemGeometry, itemGeometry } from './item.ts';
+import { armAngles } from './player.ts';
 
 type V3 = [number, number, number];
 type Slot = 'head' | 'chest' | 'legs' | 'feet';
@@ -115,8 +116,8 @@ export async function loadWorn(server: string, equipment: Equipment | null, main
   const headItem = equipment?.head && !armor.some((p) => p.slot === 'head') ? equipment.head : null;
   const [head, main, off] = await Promise.all([
     headItem ? itemGeometry(server, headItem).catch(() => null) : null,
-    mainHand ? itemGeometry(server, mainHand).catch(() => null) : null,
-    equipment?.offhand ? itemGeometry(server, equipment.offhand).catch(() => null) : null,
+    mainHand ? itemGeometry(server, mainHand, 'thirdperson_righthand').catch(() => null) : null,
+    equipment?.offhand ? itemGeometry(server, equipment.offhand, 'thirdperson_lefthand').catch(() => null) : null,
   ]);
 
   const textures = new Map<string, TextureSource>();
@@ -154,12 +155,11 @@ export async function loadWorn(server: string, equipment: Equipment | null, main
 
 const split = (id: string) => (id.includes(':') ? id.split(':', 2) : ['minecraft', id]);
 
+/** The first of several possible paths that exists (all asked for at once, in one batch). */
 async function firstImage(server: string, paths: string[]): Promise<[string, HTMLImageElement] | null> {
-  for (const path of paths) {
-    const img = await loadAsset(server, path);
-    if (img) return [path, img];
-  }
-  return null;
+  const images = await Promise.all(paths.map((p) => loadAsset(server, p)));
+  const i = images.findIndex(Boolean);
+  return i < 0 ? null : [paths[i], images[i]!];
 }
 
 function pixels(img: HTMLImageElement) {
@@ -319,9 +319,13 @@ const RY = (deg: number): M => {
     s = Math.sin((deg * Math.PI) / 180);
   return [c, 0, s, 0, 0, 1, 0, 0, -s, 0, c, 0];
 };
+const RZ = (deg: number): M => {
+  const c = Math.cos((deg * Math.PI) / 180),
+    s = Math.sin((deg * Math.PI) / 180);
+  return [c, -s, 0, 0, s, c, 0, 0, 0, 0, 1, 0];
+};
+const SC = (x: number, y: number, z: number): M => [x, 0, 0, 0, 0, y, 0, 0, 0, 0, z, 0];
 const about = (o: V3, m: M) => chain(T(o[0], o[1], o[2]), m, T(-o[0], -o[1], -o[2]));
-/** Mirror across the body's centre plane (right hand → left hand). */
-const MIRROR: M = [-1, 0, 0, 16, 0, 1, 0, 0, 0, 0, 1, 0];
 
 function place(elements: BlockElement[], m: M, tintBase: number, glint: Set<string> | null): BlockElement[] {
   return elements.map((e) => {
@@ -421,21 +425,48 @@ function armorElements(
   return out;
 }
 
-const TOOL_RE =
-  /_(sword|pickaxe|axe|shovel|hoe|spear)$|^(stick|blaze_rod|breeze_rod|bone|fishing_rod|carrot_on_a_stick|warped_fungus_on_a_stick|trident|mace|bamboo|debug_stick)$/;
+/** The game's defaults when a model has no hand transform (item/generated, block/block). */
+const FLAT_HAND: DisplayTransform = { rotation: [0, 0, 0], translation: [0, 3, 1], scale: [0.55, 0.55, 0.55] };
+const BLOCK_HAND: DisplayTransform = { rotation: [75, 45, 0], translation: [0, 2.5, 0], scale: [0.375, 0.375, 0.375] };
 
-/** Placement of an item model (0..16) in the right hand, before the arm swing. */
-function handPlacement(g: ItemGeometry, id: string, armX: number): M {
-  if (g.special === 'shield') {
-    // plate along the outside of the arm, front facing out, handle in the fist
-    const basis: M = [0, 0, 1, 0, 0, 1, 0, 0, -1, 0, 0, 0];
-    return chain(T(armX + 1, 4, 7), basis, S(0.85), T(-8, -4, -5));
-  }
-  if (g.kind !== 'flat') return chain(T(armX, 1, 5), RY(45), S(0.375), T(-8, -8, -8));
-  // flat items stand in the arm's plane: texture right → forward, up → up, front → outwards
-  const basis: M = [0, 0, 1, 0, 0, 1, 0, 0, -1, 0, 0, 0];
-  if (TOOL_RE.test(idPath(id))) return chain(T(armX, 3, 7), basis, S(0.8), T(-4, -4, -8));
-  return chain(T(armX, 2, 4), basis, S(0.55), T(-8, -8, -8));
+const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+
+/**
+ * A model's display transform like the game's `ItemTransform.apply`: translation (pixels, at most
+ * 5 blocks), rotation X then Y then Z, scale (at most 4); in the left hand the translation's x and
+ * the rotations about y and z turn the other way.
+ */
+function displayMatrix(d: DisplayTransform, left: boolean): M {
+  const t = (d.translation ?? [0, 0, 0]).map((v) => clamp(v, -80, 80) / 16);
+  const r = d.rotation ?? [0, 0, 0];
+  const s = (d.scale ?? [1, 1, 1]).map((v) => clamp(v, -4, 4));
+  const side = left ? -1 : 1;
+  return chain(T(side * t[0], t[1], t[2]), RX(r[0]), RY(side * r[1]), RZ(side * r[2]), SC(s[0], s[1], s[2]));
+}
+
+/**
+ * An item model (0..16) in a hand, as the game places it (`ItemInHandLayer`): at the arm's pivot,
+ * turned -90° about x and 180° about y, moved 1/16 sideways, 2/16 down the arm and 10/16 forward,
+ * then the model's own third-person transform, centred. The game's entity space (y down, the
+ * player's right at -x, 16 pixels a block) maps onto this model space by flipping x and y around
+ * (8, 16, 8); the arm swing turns about the drawn arm's shoulder.
+ */
+function handMatrix(g: ItemGeometry, left: boolean, slim: boolean, armAngle: number): M {
+  // arm pivots (-5, 2, 0) and (5, 2, 0); slim arms hold items half a pixel further in
+  const pivotX = left ? (slim ? 3.5 : 3) : slim ? 12.5 : 13;
+  const fallback = g.kind === 'flat' ? FLAT_HAND : BLOCK_HAND;
+  const d = (left ? (g.handLeft ?? g.hand) : g.hand) ?? fallback;
+  return chain(
+    about(left ? [2, 15, 8] : [14, 15, 8], RX(armAngle)),
+    T(pivotX, 14, 8),
+    SC(-16, -16, 16),
+    RX(-90),
+    RY(180),
+    T(left ? -1 / 16 : 1 / 16, 0.125, -0.625),
+    displayMatrix(d, left),
+    T(-0.5, -0.5, -0.5),
+    S(1 / 16),
+  );
 }
 
 /** Everything the player wears or holds, as elements to add to the player model. */
@@ -475,18 +506,10 @@ export function wornElements(
       worn.itemGlint.head,
     );
   }
-  const armX = slim ? 13.5 : 14;
+  const arms = armAngles(pose, { right: !!worn.mainHand, left: !!worn.offHand });
   if (worn.mainHand && worn.mainHandId)
-    addItem(
-      worn.mainHand,
-      chain(about([14, 15, 8], RX(-pose)), handPlacement(worn.mainHand, worn.mainHandId, armX)),
-      worn.itemGlint.main,
-    );
+    addItem(worn.mainHand, handMatrix(worn.mainHand, false, slim, arms.right), worn.itemGlint.main);
   if (worn.offHand && worn.offHandId)
-    addItem(
-      worn.offHand,
-      chain(about([2, 15, 8], RX(pose)), MIRROR, handPlacement(worn.offHand, worn.offHandId, armX)),
-      worn.itemGlint.off,
-    );
+    addItem(worn.offHand, handMatrix(worn.offHand, true, slim, arms.left), worn.itemGlint.off);
   return { elements, tint: (i) => tints[i] ?? null, glint: [...glint] };
 }

@@ -155,7 +155,7 @@ export function PlayerModel({
   useEffect(() => {
     if (!skin || !ref.current) return;
     const legacy = skin.naturalHeight * 2 === skin.naturalWidth;
-    const body = playerElements(skin.src, legacy, slim, pose);
+    const body = playerElements(skin.src, legacy, slim, pose, { right: !!worn?.mainHand, left: !!worn?.offHand });
     const extra = worn ? wornElements(worn, pose, slim) : null;
     const textures = new Map<string, TextureSource>([[skin.src, skin], ...(worn?.textures ?? [])]);
     glinting.current = !!extra?.glint.length;
