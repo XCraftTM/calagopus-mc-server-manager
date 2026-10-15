@@ -709,6 +709,8 @@ pub struct Datapacks {
     pub running: bool,
     pub folder: String,
     pub packs: Vec<Datapack>,
+    /// Another world's folder: the server doesn't load these (only the main world's).
+    pub inactive: bool,
 }
 
 /// Datapacks turned on or off while the server runs: `level.dat` only shows it after the next save.
@@ -774,7 +776,66 @@ pub async fn datapacks(ctx: &Ctx) -> anyhow::Result<Datapacks> {
             overrides.remove(&ctx.uuid());
         }
     }
-    Ok(Datapacks { running: worlds.running, folder, packs })
+    Ok(Datapacks { running: worlds.running, folder, packs, inactive: false })
+}
+
+/// The datapacks folder of another world group (extra Bukkit worlds keep their own level folder;
+/// imported maps often bring packs there). `None` for the main group or a group without a level
+/// folder of its own.
+async fn group_pack_folder(ctx: &Ctx, group: &str) -> anyhow::Result<Option<(Worlds, Option<String>)>> {
+    let (worlds, _) = discover(ctx).await?;
+    let g = worlds.groups.iter().find(|g| g.id == group).ok_or_else(|| anyhow::anyhow!("unknown world {group}"))?;
+    if g.main {
+        return Ok(None);
+    }
+    let level = g.worlds.iter().map(|w| w.world_folder.clone()).find(|f| *f != worlds.level && !f.starts_with(&format!("{}/", worlds.level)));
+    Ok(Some((worlds.clone(), level.map(|l| fs::join(&[&l, "datapacks"])))))
+}
+
+/// Datapacks of `group`: the main world's (loaded) or another world's folder (not loaded).
+pub async fn group_datapacks(ctx: &Ctx, group: Option<&str>) -> anyhow::Result<Datapacks> {
+    let Some(group) = group else { return datapacks(ctx).await };
+    let Some((worlds, folder)) = group_pack_folder(ctx, group).await? else { return datapacks(ctx).await };
+    // a dimension of the main level (26.x): it has the main world's datapacks
+    let Some(folder) = folder else { return Ok(Datapacks { running: worlds.running, folder: String::new(), packs: Vec::new(), inactive: true }) };
+    let fs: &dyn ServerFs = &ctx.fs;
+    let packs = fs
+        .list(&folder)
+        .await?
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|e| e.directory || e.name.to_lowercase().ends_with(".zip"))
+        .map(|e| Datapack {
+            id: format!("file/{}", e.name),
+            enabled: false,
+            kind: "file",
+            size: (!e.directory).then_some(e.size),
+            file: Some(e.name),
+            pending: false,
+        })
+        .collect();
+    Ok(Datapacks { running: worlds.running, folder, packs, inactive: true })
+}
+
+/// Another world's datapack: moved into the main world's folder (loaded at the next start) or removed.
+pub async fn group_datapack_action(ctx: &Ctx, group: &str, id: &str, action: &str) -> anyhow::Result<()> {
+    let (worlds, folder) = group_pack_folder(ctx, group)
+        .await?
+        .and_then(|(w, f)| f.map(|f| (w, f)))
+        .ok_or_else(|| anyhow::anyhow!("this world uses the main world's datapacks"))?;
+    let name = id.strip_prefix("file/").filter(|n| !n.is_empty() && !n.contains(['/', '\\']) && *n != "..").ok_or_else(|| anyhow::anyhow!("invalid datapack"))?;
+    let fs: &dyn ServerFs = &ctx.fs;
+    match action {
+        "move_to_main" => {
+            let main = fs::join(&[&worlds.level, "datapacks"]);
+            fs.create_dir(&main).await.ok();
+            fs.rename("", &fs::join(&[&folder, name]), &fs::join(&[&main, name]))
+                .await
+                .map_err(|_| anyhow::anyhow!("the main world has a datapack named {name} already"))
+        }
+        "remove" => fs.delete(&folder, &[name.to_string()]).await,
+        _ => anyhow::bail!("unknown action"),
+    }
 }
 
 #[derive(Deserialize, Clone, Debug, utoipa::ToSchema)]

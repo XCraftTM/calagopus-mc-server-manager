@@ -197,3 +197,57 @@ impl ServerFs for WingsFs {
         Ok(out)
     }
 }
+
+/// Downloads a server file through Wings' signed download, like the panel's file manager does.
+/// Unlike the contents API this also returns archives (zip resource packs).
+pub async fn download_file(state: &shared::State, server: &shared::models::server::Server, path: &str, max_size: u64) -> anyhow::Result<Vec<u8>> {
+    #[derive(serde::Serialize)]
+    struct FileDownloadJwt<'a> {
+        #[serde(flatten)]
+        base: shared::jwt::BasePayload,
+        file_path: &'a str,
+        ignored_files: &'a [compact_str::CompactString],
+        server_uuid: uuid::Uuid,
+        unique_id: uuid::Uuid,
+    }
+    let node = server.node.fetch_cached(&state.database).await?;
+    let now = chrono::Utc::now().timestamp();
+    let token = node
+        .create_jwt(
+            &state.database,
+            &state.jwt,
+            &FileDownloadJwt {
+                base: shared::jwt::BasePayload {
+                    scope: "file-download".into(),
+                    issuer: "panel".into(),
+                    subject: None,
+                    audience: Vec::new(),
+                    expiration_time: Some(now + 300),
+                    not_before: None,
+                    issued_at: Some(now),
+                    jwt_id: server.uuid.to_string().into(),
+                },
+                file_path: path,
+                ignored_files: &[],
+                server_uuid: server.uuid,
+                unique_id: uuid::Uuid::new_v4(),
+            },
+        )
+        .await?;
+    let mut url = node.url.clone();
+    url.set_path(&format!("{}/download/file", url.path().trim_end_matches('/')));
+    url.set_query(Some(&format!("token={}", urlencoding::encode(&token))));
+    let response = state.client.get(url).send().await?;
+    if response.status() == StatusCode::NOT_FOUND {
+        anyhow::bail!("{path} not found");
+    }
+    let mut response = response.error_for_status()?;
+    let mut buf = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        buf.extend_from_slice(&chunk);
+        if buf.len() as u64 > max_size {
+            anyhow::bail!("{path} is larger than {} MiB", max_size / 1024 / 1024);
+        }
+    }
+    Ok(buf)
+}

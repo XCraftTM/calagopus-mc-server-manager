@@ -23,9 +23,10 @@ import Browse from '../components/content/Browse.tsx';
 import { KindContext } from '../components/content/common.tsx';
 import InstalledList from '../components/content/InstalledList.tsx';
 import { InstallerProvider } from '../components/content/Installer.tsx';
+import ResourcePack from '../components/content/ResourcePack.tsx';
 import SettingsModal from '../components/content/SettingsModal.tsx';
 import { contentApi, qk } from '../lib/api.ts';
-import { useServerUuid } from '../lib/hooks.ts';
+import { useOverview, useServerUuid } from '../lib/hooks.ts';
 import type { ContentKind } from '../lib/types.ts';
 import { useExtTranslations } from '../translations.ts';
 
@@ -48,6 +49,9 @@ export default function ContentPage() {
   const target = data?.target;
   const kinds = target?.kinds ?? [];
   const kindParam = params.get('kind') as ContentKind | null;
+  const { data: overview } = useOverview();
+  // the server resource pack is a pseudo-kind next to plugins, mods and datapacks
+  const packTab = !overview?.info.is_proxy && params.get('kind') === 'resourcepack';
   const kt = kinds.find((k) => k.kind === kindParam) ?? kinds[0];
   const tab = params.get('tab') === 'installed' ? 'installed' : 'browse';
   const { data: installed } = useQuery({
@@ -170,44 +174,51 @@ export default function ContentPage() {
           ) : (
             <KindContext.Provider value={{ kind: kt.kind, target: kt }}>
               <InstallerProvider onChanged={() => setChanged(true)}>
-                {kinds.length > 1 && (
+                {(kinds.length > 1 || !overview?.info.is_proxy) && (
                   <SegmentedControl
                     className='w-fit'
-                    value={kt.kind}
+                    value={packTab ? 'resourcepack' : kt.kind}
                     onChange={(v) => set('kind', v)}
-                    data={kinds.map((k) => ({ value: k.kind, label: t(`content.kinds.${k.kind}`, {}) }))}
+                    data={[
+                      ...kinds.map((k) => ({ value: k.kind, label: t(`content.kinds.${k.kind}`, {}) })),
+                      ...(overview?.info.is_proxy ? [] : [{ value: 'resourcepack', label: t('content.pack.tab', {}) }]),
+                    ]}
                   />
                 )}
-                <Tabs
-                  value={tab}
-                  onChange={(v) => set('tab', v === 'installed' ? 'installed' : null)}
-                  keepMounted={false}
-                >
-                  <Tabs.List>
-                    <Tabs.Tab value='browse' leftSection={<FontAwesomeIcon icon={faMagnifyingGlass} />}>
-                      {t('content.browse', {})}
-                    </Tabs.Tab>
-                    <Tabs.Tab
-                      value='installed'
-                      leftSection={<FontAwesomeIcon icon={faBoxOpen} />}
-                      rightSection={
-                        installed ? (
-                          <Badge size='sm' variant='light' color={updates ? 'yellow' : 'gray'}>
-                            {updates ? t('content.list.updates', { count: String(updates) }) : installed.length}
-                          </Badge>
-                        ) : null
-                      }
-                    >
-                      {t('content.installed', {})}
-                    </Tabs.Tab>
-                  </Tabs.List>
-                  <Tabs.Panel value='browse' pt='md'>
-                    <Browse target={target} onSettings={() => setSettingsOpen(true)} />
-                  </Tabs.Panel>
-                  <Tabs.Panel value='installed' pt='md'>
-                    <InstalledList onChanged={() => setChanged(true)} />
-                  </Tabs.Panel>
-                </Tabs>
+                {packTab ? (
+                  <ResourcePack />
+                ) : (
+                  <Tabs
+                    value={tab}
+                    onChange={(v) => set('tab', v === 'installed' ? 'installed' : null)}
+                    keepMounted={false}
+                  >
+                    <Tabs.List>
+                      <Tabs.Tab value='browse' leftSection={<FontAwesomeIcon icon={faMagnifyingGlass} />}>
+                        {t('content.browse', {})}
+                      </Tabs.Tab>
+                      <Tabs.Tab
+                        value='installed'
+                        leftSection={<FontAwesomeIcon icon={faBoxOpen} />}
+                        rightSection={
+                          installed ? (
+                            <Badge size='sm' variant='light' color={updates ? 'yellow' : 'gray'}>
+                              {updates ? t('content.list.updates', { count: String(updates) }) : installed.length}
+                            </Badge>
+                          ) : null
+                        }
+                      >
+                        {t('content.installed', {})}
+                      </Tabs.Tab>
+                    </Tabs.List>
+                    <Tabs.Panel value='browse' pt='md'>
+                      <Browse target={target} onSettings={() => setSettingsOpen(true)} />
+                    </Tabs.Panel>
+                    <Tabs.Panel value='installed' pt='md'>
+                      <InstalledList onChanged={() => setChanged(true)} />
+                    </Tabs.Panel>
+                  </Tabs>
+                )}
               </InstallerProvider>
             </KindContext.Provider>
           )}

@@ -509,6 +509,83 @@ function DatapackList() {
   );
 }
 
+/** Datapacks in another world's folder: the server only loads the main world's, so they can be moved there. */
+function OtherWorldDatapacks({ group }: { group: WorldGroup }) {
+  const { t } = useExtTranslations();
+  const server = useServerUuid();
+  const client = useQueryClient();
+  const { addToast } = useToast();
+  const key = qk(server, 'datapacks', group.id);
+  const { data, isLoading, error } = useQuery({ queryKey: key, queryFn: () => api.groupDatapacks(server, group.id) });
+  const [busy, setBusy] = useState<string | null>(null);
+
+  if (isLoading) return <Spinner.Centered />;
+  if (error || !data) return <Alert color='red'>{error ? httpErrorToHuman(error) : t('worlds.failed', {})}</Alert>;
+  if (!data.folder)
+    return (
+      <Text size='sm' c='dimmed'>
+        {t('worlds.packs.shared', {})}
+      </Text>
+    );
+
+  const act = async (id: string, action: 'move_to_main' | 'remove') => {
+    setBusy(id);
+    try {
+      await api.groupDatapackAction(server, group.id, id, action);
+      addToast(action === 'remove' ? t('worlds.packs.removed', {}) : t('worlds.packs.moved', {}), 'success');
+      await client.invalidateQueries({ queryKey: key });
+      client.invalidateQueries({ queryKey: qk(server, 'datapacks') });
+    } catch (e) {
+      addToast(httpErrorToHuman(e), 'error');
+    } finally {
+      setBusy(null);
+    }
+  };
+  return (
+    <Stack>
+      <Alert color='yellow'>{t('worlds.packs.inactive', { folder: data.folder })}</Alert>
+      <Card withBorder padding={0}>
+        {data.packs.length === 0 && (
+          <Text size='sm' c='dimmed' p='md'>
+            {t('worlds.packs.empty', {})}
+          </Text>
+        )}
+        {data.packs.map((p) => (
+          <div key={p.id} className='mcm-rule'>
+            <Group gap='sm' wrap='nowrap' className='min-w-0'>
+              <FontAwesomeIcon icon={faBoxArchive} className='opacity-60' />
+              <div className='min-w-0'>
+                <Text size='sm' fw={600} truncate>
+                  {p.file}
+                </Text>
+                <Text size='xs' c='dimmed' ff='monospace'>
+                  {p.size !== null ? `${(p.size / 1024).toFixed(0)} KiB` : t('worlds.packs.folder', {})}
+                </Text>
+              </div>
+            </Group>
+            <Group gap={6} wrap='nowrap'>
+              <Button size='xs' variant='light' loading={busy === p.id} onClick={() => void act(p.id, 'move_to_main')}>
+                {t('worlds.packs.moveToMain', {})}
+              </Button>
+              <Tooltip label={t('worlds.packs.remove', {})}>
+                <ActionIcon
+                  variant='subtle'
+                  color='red'
+                  aria-label={t('worlds.packs.remove', {})}
+                  disabled={busy === p.id}
+                  onClick={() => void act(p.id, 'remove')}
+                >
+                  <FontAwesomeIcon icon={faTrash} />
+                </ActionIcon>
+              </Tooltip>
+            </Group>
+          </div>
+        ))}
+      </Card>
+    </Stack>
+  );
+}
+
 /** Every world of the server, grouped, with game rules, the main world's controls and datapacks. */
 export default function WorldsPage() {
   const { t } = useExtTranslations();
@@ -636,11 +713,9 @@ export default function WorldsPage() {
                       {t('worlds.tabs.world', {})}
                     </Tabs.Tab>
                   )}
-                  {current.g.main && (
-                    <Tabs.Tab value='datapacks' leftSection={<FontAwesomeIcon icon={faBoxArchive} />}>
-                      {t('worlds.tabs.datapacks', {})}
-                    </Tabs.Tab>
-                  )}
+                  <Tabs.Tab value='datapacks' leftSection={<FontAwesomeIcon icon={faBoxArchive} />}>
+                    {t('worlds.tabs.datapacks', {})}
+                  </Tabs.Tab>
                 </Tabs.List>
                 <Tabs.Panel value='rules' pt='md'>
                   <GameRules key={current.w.id} world={current.w} group={current.g} syncOn={sync.isOn(current.g.id)} />
@@ -649,7 +724,7 @@ export default function WorldsPage() {
                   {isMainOverworld && <WorldControls part='world' />}
                 </Tabs.Panel>
                 <Tabs.Panel value='datapacks' pt='md'>
-                  {current.g.main && <DatapackList />}
+                  {current.g.main ? <DatapackList /> : <OtherWorldDatapacks key={current.g.id} group={current.g} />}
                 </Tabs.Panel>
               </Tabs>
             </Stack>

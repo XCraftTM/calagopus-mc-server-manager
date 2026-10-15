@@ -29,6 +29,7 @@ mod plugin_jar;
 mod proxy_settings;
 mod quick_settings;
 mod routes;
+mod server_pack;
 mod settings;
 mod templates;
 mod texture_packs;

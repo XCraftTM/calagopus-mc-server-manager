@@ -5,8 +5,6 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useRef, useState } from 'react';
 import { httpErrorToHuman } from '@/api/axios.ts';
 import downloadFiles from '@/api/server/files/downloadFiles.ts';
-import getFileUploadUrl from '@/api/server/files/getFileUploadUrl.ts';
-import { headUploadOffset, patchUploadChunk, withFileParam } from '@/api/server/files/resumableUpload.ts';
 import Button from '@/elements/buttons/Button.tsx';
 import Alert from '@/elements/feedback/Alert.tsx';
 import Switch from '@/elements/input/Switch.tsx';
@@ -20,10 +18,9 @@ import { useToast } from '@/providers/ToastProvider.tsx';
 import { api, qk } from '../lib/api.ts';
 import { useServerUuid } from '../lib/hooks.ts';
 import type { WorldGroup } from '../lib/types.ts';
+import { uploadToServer } from '../lib/upload.ts';
 import { useExtTranslations } from '../translations.ts';
 
-/** Same chunk size as the panel's file manager. */
-const CHUNK = 95 * 1024 * 1024;
 const ARCHIVES = '.zip,.tar,.gz,.tgz,.xz,.bz2,.zst,.7z,.rar';
 
 export const formatBytes = (n: number | null | undefined) => {
@@ -104,32 +101,14 @@ export function ImportWorldButton({ canNew }: { canNew: boolean }) {
   const validName = /^[a-z0-9_-]{1,32}$/.test(name);
   const ready = !!file && (mode === 'replace' || validName);
 
-  const upload = async (f: File) => {
-    const directory = await api.worldImportTarget(server);
-    // a plain file name: the server picks the folder
-    const remote = f.name.replace(/[/\\]/g, '_').replace(/^\.+/, '');
-    const controller = new AbortController();
-    abort.current = controller;
-    const url = withFileParam((await getFileUploadUrl(server, directory)).url, remote);
-    let offset = await headUploadOffset(url, controller.signal).catch(() => 0);
-    if (offset > f.size) offset = 0;
-    while (offset < f.size || f.size === 0) {
-      const end = Math.min(offset + CHUNK, f.size);
-      const last = end >= f.size;
-      const start = offset;
-      offset = await patchUploadChunk(url, f.slice(start, end), start, f.size, last, controller.signal, (e) =>
-        setProgress(Math.round(((start + (e.loaded ?? 0)) / Math.max(f.size, 1)) * 100)),
-      );
-      if (last) break;
-    }
-    return remote;
-  };
-
   const start = async () => {
     if (!file) return;
     setProgress(0);
     try {
-      const remote = await upload(file);
+      const controller = new AbortController();
+      abort.current = controller;
+      const directory = await api.worldImportTarget(server);
+      const remote = await uploadToServer(server, directory, file, setProgress, controller.signal);
       setProgress(100);
       await api.worldImport(server, {
         file: remote,

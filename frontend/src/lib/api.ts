@@ -31,6 +31,7 @@ import type {
   QuickResult,
   QuickSettings,
   ResolvedModel,
+  ServerPack,
   Stats,
   TextComponentObject,
   TexturePack,
@@ -196,6 +197,10 @@ export const api = {
   worldJob: async (server: string) =>
     (await axiosInstance.get<{ job: WorldJob | null }>(`${base(server)}/worlds/job`)).data.job,
   datapacks: async (server: string) => (await axiosInstance.get<Datapacks>(`${base(server)}/worlds/datapacks`)).data,
+  groupDatapacks: async (server: string, group: string) =>
+    (await axiosInstance.get<Datapacks>(`${base(server)}/worlds/datapacks`, { params: { group } })).data,
+  groupDatapackAction: async (server: string, group: string, id: string, action: 'move_to_main' | 'remove') =>
+    axiosInstance.post(`${base(server)}/worlds/datapacks/other`, { group, id, action }),
   datapackAction: async (server: string, id: string, action: 'enable' | 'disable' | 'remove') =>
     axiosInstance.post(`${base(server)}/worlds/datapacks`, { id, action }),
   quickSettings: async (server: string) =>
@@ -213,6 +218,22 @@ export const api = {
   worldAction: async (server: string, action: WorldAction) =>
     (await axiosInstance.post<{ live: boolean }>(`${base(server)}/quick-settings/world`, action)).data,
   iconUrl: (server: string, version: number) => `${base(server)}/quick-settings/icon?v=${version}`,
+  resourcePack: async (server: string) =>
+    (await axiosInstance.get<ServerPack>(`${base(server)}/content/resource-pack`)).data,
+  resourcePackIconUrl: (server: string, version: string) =>
+    `${base(server)}/content/resource-pack/icon?v=${encodeURIComponent(version)}`,
+  setResourcePack: async (server: string, settings: { url: string; sha1: string; required: boolean; prompt: string }) =>
+    (await axiosInstance.put<{ restart: boolean }>(`${base(server)}/content/resource-pack`, settings)).data,
+  resourcePackUploadTarget: async (server: string) =>
+    (await axiosInstance.get<{ directory: string }>(`${base(server)}/content/resource-pack/upload`)).data.directory,
+  hostResourcePack: async (server: string, file: string) =>
+    (
+      await axiosInstance.post<{ url: string; sha1: string; restart: boolean }>(
+        `${base(server)}/content/resource-pack/host`,
+        { file },
+      )
+    ).data,
+  unhostResourcePack: async (server: string) => axiosInstance.delete(`${base(server)}/content/resource-pack/host`),
   setIcon: async (server: string, data: string) =>
     (await axiosInstance.put<{ restart: boolean }>(`${base(server)}/quick-settings/icon`, { data })).data,
   deleteIcon: async (server: string) =>

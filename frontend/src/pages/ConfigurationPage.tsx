@@ -260,6 +260,12 @@ export default function ConfigurationPage() {
             checked={settings.resource_packs}
             onChange={(e) => set('resource_packs', e.currentTarget.checked)}
           />
+          <Switch
+            label={t('config.packHosting', {})}
+            description={t('config.packHostingHelp', {})}
+            checked={settings.pack_hosting}
+            onChange={(e) => set('pack_hosting', e.currentTarget.checked)}
+          />
           <NumberInput
             label={t('config.maxPack', {})}
             min={1}

@@ -256,28 +256,30 @@ impl AssetManager {
 
     /// Server resource pack, cached by URL (+ sha1 if the server declares one).
     pub async fn resource_pack(&self, url: &str, sha1: Option<&str>, max_mb: u64) -> anyhow::Result<Arc<ZipSource>> {
+        let (key, path) = self.resource_pack_file(url, sha1, max_mb).await?;
+        if let Some(p) = self.packs.lock().get(&key) {
+            return Ok(p.clone());
+        }
+        let source = Arc::new(tokio::task::spawn_blocking(move || ZipSource::open(&path)).await??);
+        self.packs.lock().insert(key, source.clone());
+        Ok(source)
+    }
+
+    /// The downloaded server resource pack on disk (and its cache key).
+    pub async fn resource_pack_file(&self, url: &str, sha1: Option<&str>, max_mb: u64) -> anyhow::Result<(String, std::path::PathBuf)> {
         use sha2::Digest;
         if !(url.starts_with("https://") || url.starts_with("http://")) {
             anyhow::bail!("resource pack url must be http(s)");
         }
         let key = hex::encode(sha2::Sha256::digest(format!("{url}#{}", sha1.unwrap_or_default())));
-        if let Some(p) = self.packs.lock().get(&key) {
-            return Ok(p.clone());
-        }
+        let path = self.cache_dir.join("packs").join(format!("{key}.zip"));
         let lock = self.lock_for(&format!("pack:{key}"));
         let _guard = lock.lock().await;
-        if let Some(p) = self.packs.lock().get(&key) {
-            return Ok(p.clone());
-        }
-        let path = self.cache_dir.join("packs").join(format!("{key}.zip"));
         if tokio::fs::metadata(&path).await.is_err() {
             tracing::info!(url, "downloading server resource pack");
             self.download(url, &path, max_mb * 1024 * 1024).await?;
         }
-        let p = path.clone();
-        let source = Arc::new(tokio::task::spawn_blocking(move || ZipSource::open(&p)).await??);
-        self.packs.lock().insert(key, source.clone());
-        Ok(source)
+        Ok((key, path))
     }
 
     /// A version to preview packs with outside a server: the newest client jar already downloaded,

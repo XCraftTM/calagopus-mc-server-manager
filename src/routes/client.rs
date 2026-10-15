@@ -837,16 +837,44 @@ async fn set_world_rules(
     json(result)
 }
 
-async fn world_datapacks(state: GetState, permissions: GetPermissionManager, server: GetServer) -> ApiResponseResult {
+#[derive(Deserialize)]
+struct GroupQuery {
+    #[serde(default)]
+    group: Option<String>,
+}
+
+async fn world_datapacks(state: GetState, permissions: GetPermissionManager, server: GetServer, Query(q): Query<GroupQuery>) -> ApiResponseResult {
     permissions.has_server_permission(P_SETTINGS)?;
     let ctx = ctx(&state, server).await?;
-    json(crate::worlds::datapacks(&ctx).await.map_err(|e| bad(format!("{e:#}")))?)
+    json(crate::worlds::group_datapacks(&ctx, q.group.as_deref()).await.map_err(|e| bad(format!("{e:#}")))?)
 }
 
 #[derive(Deserialize)]
 struct DatapackPayload {
     id: String,
     action: crate::worlds::PackAction,
+}
+
+#[derive(Deserialize)]
+struct GroupDatapackPayload {
+    group: String,
+    id: String,
+    /// `move_to_main` or `remove`
+    action: String,
+}
+
+async fn world_group_datapack_action(
+    state: GetState,
+    permissions: GetPermissionManager,
+    server: GetServer,
+    logger: GetServerActivityLogger,
+    shared::Payload(data): shared::Payload<GroupDatapackPayload>,
+) -> ApiResponseResult {
+    permissions.has_server_permission(P_SETTINGS)?;
+    let ctx = ctx(&state, server).await?;
+    crate::worlds::group_datapack_action(&ctx, &data.group, &data.id, &data.action).await.map_err(|e| bad(format!("{e:#}")))?;
+    logger.log("server:mcmanager.datapack", json!({ "world": data.group, "datapack": data.id, "action": data.action })).await;
+    json(json!({}))
 }
 
 async fn world_datapack_action(
@@ -1302,6 +1330,69 @@ async fn content_remove(
     json(json!({}))
 }
 
+async fn resource_pack(state: GetState, permissions: GetPermissionManager, server: GetServer) -> ApiResponseResult {
+    permissions.has_server_permission(P_CONTENT)?;
+    let ctx = ctx(&state, server).await?;
+    json(crate::server_pack::read(&ctx).await.map_err(|e| bad(format!("{e:#}")))?)
+}
+
+async fn resource_pack_icon(state: GetState, permissions: GetPermissionManager, server: GetServer) -> ApiResponseResult {
+    permissions.has_server_permission(P_CONTENT)?;
+    let ctx = ctx(&state, server).await?;
+    match crate::server_pack::icon(&ctx).await.map_err(|e| bad(format!("{e:#}")))? {
+        Some(png) => ApiResponse::new(axum::body::Body::from(png)).with_header("Content-Type", "image/png").with_header("Cache-Control", "private, max-age=300").ok(),
+        None => Err(ApiResponse::error("no icon").with_status(axum::http::StatusCode::NOT_FOUND)),
+    }
+}
+
+async fn set_resource_pack(
+    state: GetState,
+    permissions: GetPermissionManager,
+    server: GetServer,
+    logger: GetServerActivityLogger,
+    shared::Payload(data): shared::Payload<crate::server_pack::PackSettings>,
+) -> ApiResponseResult {
+    permissions.has_server_permission(P_CONTENT)?;
+    let ctx = ctx(&state, server).await?;
+    let running = crate::server_pack::write(&ctx, &data).await.map_err(|e| bad(format!("{e:#}")))?;
+    logger.log("server:mcmanager.resource-pack", json!({ "url": data.url, "sha1": data.sha1, "required": data.required })).await;
+    json(json!({ "restart": running }))
+}
+
+#[derive(Deserialize)]
+struct HostPayload {
+    file: String,
+}
+
+async fn host_resource_pack(
+    state: GetState,
+    permissions: GetPermissionManager,
+    server: GetServer,
+    logger: GetServerActivityLogger,
+    shared::Payload(data): shared::Payload<HostPayload>,
+) -> ApiResponseResult {
+    permissions.has_server_permission(P_CONTENT)?;
+    let ctx = ctx(&state, server).await?;
+    let (url, sha1) = crate::server_pack::host(&ctx, &data.file).await.map_err(|e| bad(format!("{e:#}")))?;
+    logger.log("server:mcmanager.resource-pack-host", json!({ "file": data.file, "url": url, "sha1": sha1 })).await;
+    json(json!({ "url": url, "sha1": sha1, "restart": crate::quick_settings::running(&ctx).await }))
+}
+
+async fn unhost_resource_pack(state: GetState, permissions: GetPermissionManager, server: GetServer, logger: GetServerActivityLogger) -> ApiResponseResult {
+    permissions.has_server_permission(P_CONTENT)?;
+    let ctx = ctx(&state, server).await?;
+    crate::server_pack::unhost(&ctx).await.map_err(|e| bad(format!("{e:#}")))?;
+    logger.log("server:mcmanager.resource-pack-unhost", json!({})).await;
+    json(json!({}))
+}
+
+/// Where the browser uploads a resource pack to host (with the panel's upload).
+async fn resource_pack_upload_target(permissions: GetPermissionManager) -> ApiResponseResult {
+    permissions.has_server_permission(P_CONTENT)?;
+    permissions.has_server_permission("files.create")?;
+    json(json!({ "directory": crate::world_transfer::PACKS }))
+}
+
 pub fn router(state: &State) -> OpenApiRouter<State> {
     OpenApiRouter::new()
         .route("/overview", get(overview))
@@ -1335,6 +1426,7 @@ pub fn router(state: &State) -> OpenApiRouter<State> {
         .route("/worlds", get(worlds_list))
         .route("/worlds/rules", get(world_rules).patch(set_world_rules))
         .route("/worlds/datapacks", get(world_datapacks).post(world_datapack_action))
+        .route("/worlds/datapacks/other", post(world_group_datapack_action))
         .route("/worlds/create", post(world_create))
         .route("/worlds/delete", post(world_delete))
         .route("/worlds/recreate", post(world_recreate))
@@ -1358,6 +1450,10 @@ pub fn router(state: &State) -> OpenApiRouter<State> {
         .route("/content/install", post(content_install))
         .route("/content/toggle", post(content_toggle))
         .route("/content/remove", post(content_remove))
+        .route("/content/resource-pack", get(resource_pack).put(set_resource_pack))
+        .route("/content/resource-pack/icon", get(resource_pack_icon))
+        .route("/content/resource-pack/upload", get(resource_pack_upload_target))
+        .route("/content/resource-pack/host", post(host_resource_pack).delete(unhost_resource_pack))
         .route("/features", get(features))
         .route_layer(axum::middleware::from_fn_with_state(state.clone(), crate::modules::guard))
         .with_state(state.clone())

@@ -329,6 +329,26 @@ export type PlayerAction =
   | { action: 'mute'; enabled: boolean; minutes?: number | null }
   | { action: 'send_to_server'; server: string };
 
+export interface ServerPack {
+  running: boolean;
+  url: string;
+  sha1: string;
+  required: boolean;
+  prompt: string;
+  preview: {
+    size: number;
+    sha1: string;
+    sha1_matches: boolean | null;
+    description: TextComponent;
+    format: number | null;
+    has_icon: boolean;
+  } | null;
+  preview_error: string | null;
+  files: { path: string; size: number }[];
+  hosted_url: string | null;
+  hosting_allowed: boolean;
+}
+
 export interface BulkResult {
   results: { uuid?: string; name?: string; ok: boolean; channel?: string; error?: string }[];
   succeeded: number;
@@ -542,6 +562,7 @@ export interface ExtensionSettings {
   game_assets: boolean;
   resource_packs: boolean;
   max_resource_pack_mb: number;
+  pack_hosting: boolean;
   maps: boolean;
   max_region_mb: number;
   cache_directory: string;
@@ -931,4 +952,6 @@ export interface Datapacks {
   running: boolean;
   folder: string;
   packs: Datapack[];
+  /** another world's folder: not loaded by the server */
+  inactive: boolean;
 }

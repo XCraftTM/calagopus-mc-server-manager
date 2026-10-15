@@ -16,6 +16,8 @@ pub struct ExtensionSettingsData {
     /// Download the server's resource pack and layer it over the vanilla assets.
     pub resource_packs: bool,
     pub max_resource_pack_mb: u32,
+    /// Let users host a server resource pack in the panel's storage (Assets).
+    pub pack_hosting: bool,
     /// Render top-down maps from region files.
     pub maps: bool,
     pub max_region_mb: u32,
@@ -72,6 +74,7 @@ impl Default for ExtensionSettingsData {
             game_assets: true,
             resource_packs: true,
             max_resource_pack_mb: 100,
+            pack_hosting: true,
             maps: true,
             max_region_mb: 32,
             cache_directory: compact_str::CompactString::default(),
@@ -135,6 +138,7 @@ impl SettingsSerializeExt for ExtensionSettingsData {
             .write_raw_setting("game_assets", self.game_assets.to_compact_string())
             .write_raw_setting("resource_packs", self.resource_packs.to_compact_string())
             .write_raw_setting("max_resource_pack_mb", self.max_resource_pack_mb.to_compact_string())
+            .write_raw_setting("pack_hosting", self.pack_hosting.to_compact_string())
             .write_raw_setting("maps", self.maps.to_compact_string())
             .write_raw_setting("max_region_mb", self.max_region_mb.to_compact_string())
             .write_raw_setting("cache_directory", self.cache_directory.clone())
@@ -166,6 +170,7 @@ impl SettingsDeserializeExt for ExtensionSettingsDataDeserializer {
             game_assets: parse!("game_assets", defaults.game_assets),
             resource_packs: parse!("resource_packs", defaults.resource_packs),
             max_resource_pack_mb: parse!("max_resource_pack_mb", defaults.max_resource_pack_mb),
+            pack_hosting: parse!("pack_hosting", defaults.pack_hosting),
             maps: parse!("maps", defaults.maps),
             max_region_mb: parse!("max_region_mb", defaults.max_region_mb),
             cache_directory: d.take_raw_setting("cache_directory").unwrap_or_default(),
