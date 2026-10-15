@@ -395,29 +395,7 @@ export default function WorldMap({
         </div>
       )}
       <canvas ref={canvas} className='mcm-map-canvas' style={{ width: size.w, height: size.h }} />
-      {markers.map((m) => {
-        const pos = toScreen(m.x, m.z);
-        if (pos.left < -40 || pos.top < -40 || pos.left > size.w + 40 || pos.top > size.h + 40) return null;
-        return (
-          <Tooltip key={m.id} label={`${m.label} (${Math.floor(m.x)}, ${Math.floor(m.z)})`}>
-            <button
-              type='button'
-              className={`mcm-marker ${m.highlight ? 'mcm-marker-highlight' : ''}`}
-              style={{ left: pos.left, top: pos.top }}
-              onPointerDown={(e) => e.stopPropagation()}
-              onClick={(e) => {
-                e.stopPropagation();
-                m.onClick?.();
-              }}
-            >
-              {m.yaw !== null && m.yaw !== undefined && (
-                <span className='mcm-marker-heading' style={{ transform: `rotate(${m.yaw + 180}deg)` }} />
-              )}
-              {m.icon}
-            </button>
-          </Tooltip>
-        );
-      })}
+      <MarkerLayer markers={markers} view={view} size={size} />
       {pick && onPick && (
         <span className='mcm-map-pick' style={toScreen(pick[0] + 0.5, pick[1] + 0.5)} title={pickLabel}>
           <FontAwesomeIcon icon={faCrosshairs} />
@@ -448,5 +426,93 @@ export default function WorldMap({
         · {Math.round(view.zoom * 100)}%
       </div>
     </div>
+  );
+}
+
+/** How long a head takes to glide to its next position (about the time between position updates). */
+const GLIDE_MS = 280;
+type Pose = { x: number; z: number; yaw: number | null };
+
+/**
+ * Markers that glide from where they were to where they are now (in world coordinates, so panning and
+ * zooming stay instant). Big jumps (teleports, another dimension) are not animated. Only this layer
+ * redraws while heads move.
+ */
+function MarkerLayer({
+  markers,
+  view,
+  size,
+}: {
+  markers: MapMarker[];
+  view: { x: number; z: number; zoom: number };
+  size: { w: number; h: number };
+}) {
+  const glides = useRef(new Map<string, { from: Pose; to: Pose; start: number }>());
+  const [, setFrame] = useState(0);
+  const now = performance.now();
+  const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
+  const current = (id: string, at: number): Pose | null => {
+    const g = glides.current.get(id);
+    if (!g) return null;
+    const t = Math.min(1, (at - g.start) / GLIDE_MS);
+    const yaw =
+      g.from.yaw === null || g.to.yaw === null
+        ? g.to.yaw
+        : // the shorter way round
+          g.from.yaw + (((((g.to.yaw - g.from.yaw) % 360) + 540) % 360) - 180) * t;
+    return { x: lerp(g.from.x, g.to.x, t), z: lerp(g.from.z, g.to.z, t), yaw };
+  };
+  useEffect(() => {
+    const at = performance.now();
+    const ids = new Set<string>();
+    for (const m of markers) {
+      ids.add(m.id);
+      const to: Pose = { x: m.x, z: m.z, yaw: m.yaw ?? null };
+      const g = glides.current.get(m.id);
+      if (g && g.to.x === to.x && g.to.z === to.z && g.to.yaw === to.yaw) continue;
+      const from = current(m.id, at);
+      const far = !from || Math.hypot(from.x - to.x, from.z - to.z) > 64;
+      glides.current.set(m.id, { from: far ? to : from, to, start: at });
+    }
+    for (const id of [...glides.current.keys()]) if (!ids.has(id)) glides.current.delete(id);
+    // redraw every frame until every head has arrived
+    let raf = 0;
+    const tick = () => {
+      setFrame((f) => f + 1);
+      const t = performance.now();
+      if ([...glides.current.values()].some((g) => t - g.start < GLIDE_MS)) raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [markers]);
+  return (
+    <>
+      {markers.map((marker) => {
+        const pose = current(marker.id, now);
+        const m = pose ? { ...marker, x: pose.x, z: pose.z, yaw: pose.yaw } : marker;
+        const pos = { left: (m.x - view.x) * view.zoom + size.w / 2, top: (m.z - view.z) * view.zoom + size.h / 2 };
+
+        if (pos.left < -40 || pos.top < -40 || pos.left > size.w + 40 || pos.top > size.h + 40) return null;
+        return (
+          <Tooltip key={m.id} label={`${m.label} (${Math.floor(m.x)}, ${Math.floor(m.z)})`}>
+            <button
+              type='button'
+              className={`mcm-marker ${m.highlight ? 'mcm-marker-highlight' : ''}`}
+              style={{ left: pos.left, top: pos.top }}
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                m.onClick?.();
+              }}
+            >
+              {m.yaw !== null && m.yaw !== undefined && (
+                <span className='mcm-marker-heading' style={{ transform: `rotate(${m.yaw + 180}deg)` }} />
+              )}
+              {m.icon}
+            </button>
+          </Tooltip>
+        );
+      })}
+    </>
   );
 }

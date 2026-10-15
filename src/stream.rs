@@ -26,6 +26,8 @@ pub enum Topic {
     Player(uuid::Uuid),
     /// Time, weather, spawn and border of the main world (`GET /quick-settings/world`).
     World,
+    /// Where online players are and which way they face (the map), several times a second.
+    Positions,
 }
 
 impl Topic {
@@ -33,6 +35,7 @@ impl Topic {
         match s.split_once(':') {
             None if s == "players" => Some(Topic::Players),
             None if s == "world" => Some(Topic::World),
+            None if s == "positions" => Some(Topic::Positions),
             Some(("player", id)) => uuid::Uuid::parse_str(id).ok().map(Topic::Player),
             _ => None,
         }
@@ -44,6 +47,7 @@ impl Topic {
             Topic::Players => "players".into(),
             Topic::Player(u) => format!("player:{u}"),
             Topic::World => "world".into(),
+            Topic::Positions => "positions".into(),
         }
     }
 }
@@ -83,7 +87,44 @@ async fn poll(ctx: &Ctx, topic: &Topic) -> anyhow::Result<(Value, Duration)> {
             (v, Duration::from_secs(if live { 1 } else { 5 }))
         }
         Topic::World => (serde_json::to_value(crate::world_settings::read(ctx).await?)?, Duration::from_secs(10)),
+        Topic::Positions => positions(ctx).await?,
     })
+}
+
+/// Online players' positions: from the helper four times a second (it answers in milliseconds), else
+/// from the player list (saved files, every 5 s). Positions are rounded to a hundredth of a block,
+/// facing to a degree, so standing still sends nothing.
+async fn positions(ctx: &Ctx) -> anyhow::Result<(Value, Duration)> {
+    let round = |v: f64, step: f64| (v / step).round() * step;
+    let entry = |uuid: &str, pos: &Value, yaw: &Value, dimension: &Value| -> Option<Value> {
+        let p: Vec<f64> = pos.as_array()?.iter().filter_map(Value::as_f64).collect();
+        (p.len() == 3).then(|| {
+            serde_json::json!({
+                "uuid": uuid,
+                "pos": [round(p[0], 0.01), round(p[1], 0.01), round(p[2], 0.01)],
+                "yaw": yaw.as_f64().map(|y| round(y, 1.0)),
+                "dimension": dimension,
+            })
+        })
+    };
+    if let Ok(v) = ctx.bridge("players", serde_json::json!({})).await {
+        let list: Vec<Value> = v["players"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|p| entry(p["uuid"].as_str()?, &p["pos"], &p["yaw"], &p["dimension"]))
+            .collect();
+        return Ok((serde_json::json!({ "players": list, "live": true }), Duration::from_millis(250)));
+    }
+    let list = serde_json::to_value(crate::players::list(ctx).await?)?;
+    let players: Vec<Value> = list["players"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|p| p["online"].as_bool() == Some(true))
+        .filter_map(|p| entry(p["uuid"].as_str()?, &p["pos"], &p["yaw"], &p["dimension"]))
+        .collect();
+    Ok((serde_json::json!({ "players": players, "live": false }), Duration::from_secs(5)))
 }
 
 /// An answer without what changes on every poll anyway (the server's uptime, tick time and memory):
@@ -130,6 +171,8 @@ pub fn subscribe(state: &State, server: &Server, topic: Topic) -> (broadcast::Re
             if ctx.as_ref().is_none_or(|(_, at)| at.elapsed() > Duration::from_secs(60)) {
                 ctx = Ctx::new(&state, server.clone()).await.ok().map(|c| (c, Instant::now()));
             }
+            // the pace counts from the start of a poll (the helper's answer takes its share)
+            let started = Instant::now();
             let wait = match &ctx {
                 Some((c, _)) => match poll(c, &key.1).await {
                     Ok((v, wait)) => {
@@ -149,7 +192,7 @@ pub fn subscribe(state: &State, server: &Server, topic: Topic) -> (broadcast::Re
                 },
                 None => Duration::from_secs(5),
             };
-            tokio::time::sleep(wait).await;
+            tokio::time::sleep(wait.saturating_sub(started.elapsed())).await;
         }
     });
     (rx, None)
@@ -233,6 +276,7 @@ mod tests {
         assert_eq!(Topic::Player(u).name(), format!("player:{u}"));
         assert_eq!(event("players", &serde_json::json!({ "a": 1 })), "event: players\ndata: {\"a\":1}\n\n");
         assert_eq!(Topic::parse("world"), Some(Topic::World));
+        assert_eq!(Topic::parse("positions"), Some(Topic::Positions));
     }
 
     #[test]

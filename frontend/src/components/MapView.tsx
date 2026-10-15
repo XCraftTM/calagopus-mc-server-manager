@@ -21,10 +21,17 @@ import { useCan, useOverview, usePlayer, usePlayerMutations, usePlayers, useServ
 import { useLiveStream } from '../lib/stream.ts';
 import type { PlayerSummary } from '../lib/types.ts';
 import { useExtTranslations } from '../translations.ts';
+
 import { PlayerHead } from './Skin.tsx';
 import StatBars from './StatBars.tsx';
 import TeleportForm, { type TeleportTarget } from './TeleportForm.tsx';
 import WorldMap, { type MapMarker } from './WorldMap.tsx';
+
+/** The `positions` stream topic: online players several times a second. */
+interface LivePositions {
+  players: { uuid: string; pos: [number, number, number]; yaw: number | null; dimension: string | null }[];
+  live: boolean;
+}
 
 const BOOL = z.boolean();
 
@@ -191,8 +198,14 @@ export default function MapView() {
   const [showOffline, setShowOffline] = useUserSetting('dev.xcrafttm.mcmanager::map_show_offline', BOOL, false);
   const [focus, setFocus] = useState<[number, number] | undefined>(undefined);
   const [selected, setSelected] = useState<string | null>(null);
-  // positions (the player list) and the selected player over the live stream
-  useLiveStream(server, selected ? ['players', `player:${selected}`] : ['players']);
+  // the player list, the selected player and, several times a second, where everybody is
+  useLiveStream(server, ['players', 'positions', ...(selected ? [`player:${selected}`] : [])]);
+  // only the stream fills this (no request of its own)
+  const { data: positions } = useQuery<LivePositions | null>({
+    queryKey: qk(server, 'positions'),
+    queryFn: () => null,
+    enabled: false,
+  });
   const [teleporting, setTeleporting] = useState(false);
   const [target, setTarget] = useState<TeleportTarget>({ dimension: 'minecraft:overworld', x: 0, y: '', z: 0 });
   const pregen = usePregeneration(!!index?.enabled);
@@ -213,7 +226,14 @@ export default function MapView() {
   };
 
   const allPlayers = useMemo(() => {
-    const online = (players?.players ?? []).filter((p) => p.online && p.pos);
+    // the fast positions win over the player list's
+    const live = new Map((positions?.players ?? []).map((p) => [p.uuid, p]));
+    const online = (players?.players ?? [])
+      .map((p) => {
+        const at = p.online ? live.get(p.uuid) : undefined;
+        return at ? { ...p, pos: at.pos, yaw: at.yaw ?? p.yaw, dimension: at.dimension ?? p.dimension } : p;
+      })
+      .filter((p) => p.online && p.pos);
     const onlineIds = new Set(online.map((p) => p.uuid));
     // without the plugin, online players have no live position: show where they were last saved
     const onlineWithout = new Set((players?.players ?? []).filter((p) => p.online && !p.pos).map((p) => p.uuid));
@@ -238,7 +258,7 @@ export default function MapView() {
         } as PlayerSummary & { savedPosition?: boolean };
       });
     return [...offline, ...online];
-  }, [players, index, showOffline]);
+  }, [players, positions, index, showOffline]);
 
   const markers: MapMarker[] = useMemo(
     () =>

@@ -43,6 +43,8 @@ All notable changes to this project are documented here. The format follows
   Events stream (players, map, worlds and Quick Settings pages) instead of the browser asking every 1–10 seconds;
   one poller per server feeds every viewer and sends only changes (the server's uptime, tick time and memory at
   most every 10 seconds). Polling takes over while the stream is down.
+- The map shows player positions 4 times a second (was every 2 seconds) over the stream, heads glide between
+  updates and turn with the player; teleports jump.
 
 ### Changed
 

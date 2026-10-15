@@ -165,6 +165,9 @@ async fn live_stream(state: GetState, permissions: GetPermissionManager, server:
     let allowed = |t: &Topic| match t {
         Topic::Players | Topic::Player(_) => permissions.has_server_permission(P_READ).is_ok() && crate::modules::enabled(&ctx.settings, "players"),
         Topic::World => permissions.has_server_permission(P_SETTINGS).is_ok() && crate::modules::enabled(&ctx.settings, "quick_settings"),
+        Topic::Positions => {
+            [P_MAP, P_READ].iter().any(|p| permissions.has_server_permission(p).is_ok()) && crate::modules::enabled(&ctx.settings, "map")
+        }
     };
     let mut topics: Vec<Topic> = Vec::new();
     for t in q.topics.split(',').filter_map(Topic::parse) {
@@ -174,7 +177,7 @@ async fn live_stream(state: GetState, permissions: GetPermissionManager, server:
     }
     if topics.is_empty() {
         permissions.has_server_permission(P_READ)?;
-        return Err(bad("no topic to follow: players, player:<uuid>, world"));
+        return Err(bad("no topic to follow: players, player:<uuid>, world, positions"));
     }
     if topics.len() > 6 {
         return Err(bad("at most 6 topics"));

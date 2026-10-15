@@ -12,11 +12,12 @@ function queryKey(server: string, topic: string) {
   if (topic === 'players') return qk(server, 'players');
   if (topic.startsWith('player:')) return qk(server, 'player', topic.slice('player:'.length));
   if (topic === 'world') return qk(server, 'world');
+  if (topic === 'positions') return qk(server, 'positions');
   return null;
 }
 
 /**
- * Follows topics (`players`, `player:<uuid>`, `world`) over one Server-Sent Events stream and puts every
+ * Follows topics (`players`, `player:<uuid>`, `world`, `positions`) over one Server-Sent Events stream and puts every
  * answer into the query cache. While it delivers, the queries stop polling; when it breaks they poll
  * again until the browser has reconnected.
  */
