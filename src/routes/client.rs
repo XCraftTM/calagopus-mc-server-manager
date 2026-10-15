@@ -534,10 +534,19 @@ async fn assets_batch(state: GetState, permissions: GetPermissionManager, server
 
 #[derive(Deserialize)]
 struct ModelRequest {
+    /// The model to show (the item's id or its `item_model`).
     id: String,
     trim: Option<String>,
     #[serde(default)]
     components: Vec<String>,
+    /// The stack's state for model selection, and the key the client files the answer under.
+    #[serde(default)]
+    state: Option<crate::mc::model_state::ModelState>,
+    #[serde(default)]
+    key: Option<String>,
+    /// The item's own id when `id` is an `item_model` (vanilla durability defaults).
+    #[serde(default)]
+    item: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -557,11 +566,18 @@ async fn item_models(state: GetState, permissions: GetPermissionManager, server:
             .iter()
             .filter(|r| r.id.len() <= 128)
             .map(|r| {
-                let key = match &r.trim {
+                let key = r.key.clone().filter(|k| k.len() <= 4096).unwrap_or_else(|| match &r.trim {
                     Some(t) => format!("{}|{t}", r.id),
                     None => r.id.clone(),
-                };
-                let ctx = models::Context { trim_material: r.trim.clone(), components: r.components.clone() };
+                });
+                let mut state = r.state.clone().unwrap_or_default();
+                for c in &r.components {
+                    let c = crate::mc::model_state::ns(c);
+                    if !state.components.contains(&c) {
+                        state.components.push(c);
+                    }
+                }
+                let ctx = models::Context { trim_material: r.trim.clone(), state, id: r.item.clone().unwrap_or_default() };
                 (key, models::resolve(&stack, &r.id, &ctx))
             })
             .collect::<indexmap::IndexMap<_, _>>()

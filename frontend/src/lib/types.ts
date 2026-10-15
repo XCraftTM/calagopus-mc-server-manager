@@ -48,6 +48,9 @@ export interface AttributeModifierView {
   slot: string | null;
 }
 
+/** The stack state the backend's model picker evaluates; passed back unchanged. */
+export type ModelState = Record<string, unknown>;
+
 export interface ItemView {
   slot: number | null;
   id: string;
@@ -75,6 +78,8 @@ export interface ItemView {
   container: ItemView[] | null;
   container_kind: string | null;
   extra: Record<string, string>;
+  /** What the item's model selection reads from the stack (custom model data, damage, …); opaque here. */
+  model_state?: ModelState | null;
   raw: string;
 }
 

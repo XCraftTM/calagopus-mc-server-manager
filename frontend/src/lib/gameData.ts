@@ -3,7 +3,7 @@ import { useCallback, useMemo } from 'react';
 import { useServerStore } from '@/stores/server.ts';
 import { api, getAssetVersion, qk } from './api.ts';
 import { flatten } from './text.ts';
-import type { ResolvedModel } from './types.ts';
+import type { ModelState, ResolvedModel } from './types.ts';
 
 export type Lang = Record<string, string>;
 
@@ -109,7 +109,14 @@ export function useLangFns() {
 
 // ---------------------------------------------------------------- item models (batched)
 
-type Pending = { key: string; id: string; trim: string | null; resolve: (m: ResolvedModel | null) => void };
+type Pending = {
+  key: string;
+  id: string;
+  trim: string | null;
+  state: ModelState | null;
+  item: string | null;
+  resolve: (m: ResolvedModel | null) => void;
+};
 
 const modelCache = new Map<string, Promise<ResolvedModel | null>>();
 
@@ -120,15 +127,24 @@ export function clearModelCache() {
 const queues = new Map<string, Pending[]>();
 const timers = new Map<string, number>();
 
-export const modelKey = (id: string, trim?: string | null) => (trim ? `${id}|${trim}` : id);
+/** One model per item model, trim and stack state (custom model data, damage, …). */
+export const modelKey = (id: string, trim?: string | null, state?: ModelState | null) =>
+  [id, trim ?? '', state ? JSON.stringify(state) : ''].join('|').replace(/\|+$/, '');
 
 function flush(server: string) {
   const batch = queues.get(server) ?? [];
   queues.delete(server);
   timers.delete(server);
   if (batch.length === 0) return;
-  const unique = new Map<string, { id: string; trim: string | null }>();
-  for (const p of batch) unique.set(p.key, { id: p.id, trim: p.trim });
+  const unique = new Map<string, { id: string; trim: string | null; state?: ModelState; key: string; item?: string }>();
+  for (const p of batch)
+    unique.set(p.key, {
+      id: p.id,
+      trim: p.trim,
+      key: p.key,
+      ...(p.state ? { state: p.state } : {}),
+      ...(p.item && p.item !== p.id ? { item: p.item } : {}),
+    });
   api
     .models(server, [...unique.values()])
     .then((models) => {
@@ -143,14 +159,20 @@ function flush(server: string) {
 }
 
 /** Resolves an item model; requests made in the same tick are sent as one batch. */
-export function getModel(server: string, id: string, trim: string | null = null): Promise<ResolvedModel | null> {
-  const key = modelKey(id, trim);
+export function getModel(
+  server: string,
+  id: string,
+  trim: string | null = null,
+  state: ModelState | null = null,
+  item: string | null = null,
+): Promise<ResolvedModel | null> {
+  const key = modelKey(id, trim, state);
   const cacheKey = `${server}|${key}`;
   let p = modelCache.get(cacheKey);
   if (!p) {
     p = new Promise((resolve) => {
       const q = queues.get(server) ?? [];
-      q.push({ key, id, trim, resolve });
+      q.push({ key, id, trim, state, item, resolve });
       queues.set(server, q);
       if (!timers.has(server))
         timers.set(

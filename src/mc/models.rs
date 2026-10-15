@@ -2,9 +2,11 @@
 //! a block model to draw isometrically, or a "special" renderer such as shulker boxes and heads).
 //!
 //! 1.21.4+ resolves through `assets/<ns>/items/<id>.json` (select / condition / range_dispatch /
-//! special / composite). Older versions use `models/item/<id>.json` directly.
+//! special / composite), evaluated against the stack like the game does in the inventory (custom
+//! model data, damage, count, components, block state; hand, use and world state as when nothing is
+//! held). Older versions use `models/item/<id>.json` and its `overrides`.
 
-use crate::mc::{assets::AssetStack, colors};
+use crate::mc::{assets::AssetStack, colors, model_state::{ModelState, partial_match, trim_type}};
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -41,7 +43,103 @@ pub struct ResolvedModel {
 #[derive(Default, Clone)]
 pub struct Context {
     pub trim_material: Option<String>,
-    pub components: Vec<String>,
+    /// What the stack carries (custom model data, damage, components, …).
+    pub state: ModelState,
+    /// The item's id (for vanilla durability defaults).
+    pub id: String,
+}
+
+impl Context {
+    /// A property's value in the inventory, for `range_dispatch` (unknown and in-world ones are 0).
+    fn range_value(&self, v: &Value, property: &str) -> f64 {
+        let index = v.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+        let normalize = v.get("normalize").and_then(Value::as_bool).unwrap_or(true);
+        match property {
+            "custom_model_data" => self.state.floats.get(index).copied().unwrap_or(0.0),
+            "damage" if normalize => self.state.damage_fraction(&self.id),
+            "damage" => self.state.damage.unwrap_or(0) as f64,
+            "count" if normalize => {
+                let max = self.state.max_stack_for(&self.id).max(1);
+                (self.state.count.unwrap_or(1) as f64 / max as f64).clamp(0.0, 1.0)
+            }
+            "count" => self.state.count.unwrap_or(1) as f64,
+            // cooldown, use_duration, use_cycle, crossbow/pull, bundle/fullness, compass, time: idle
+            _ => 0.0,
+        }
+    }
+
+    /// A property's value for `select` (`None` when the inventory doesn't know it).
+    fn select_value(&self, v: &Value, property: &str) -> Option<Value> {
+        let index = v.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+        Some(match property {
+            "trim_material" => Value::String(self.trim_material.clone()?),
+            "display_context" => Value::String("gui".into()),
+            "main_hand" => Value::String("right".into()),
+            "charge_type" => Value::String("none".into()),
+            "custom_model_data" => Value::String(self.state.strings.get(index)?.clone()),
+            "block_state" => Value::String(self.state.block_state.get(v.get("block_state_property")?.as_str()?)?.clone()),
+            "component" => self.state.values.get(&ns_id(v.get("component")?.as_str()?))?.clone(),
+            // local_time, context_dimension, context_entity_type: not in a panel
+            _ => return None,
+        })
+    }
+
+    /// A `condition` property in the inventory.
+    fn condition(&self, v: &Value, property: &str) -> bool {
+        let index = v.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+        let max = self.state.max_damage_for(&self.id);
+        let damage = self.state.damage.unwrap_or(0);
+        match property {
+            "has_component" => v.get("component").and_then(Value::as_str).is_some_and(|c| self.state.has(c)),
+            "damaged" => max > 0 && damage > 0,
+            "broken" => max > 0 && damage >= max - 1,
+            "custom_model_data" => self.state.flags.get(index).copied().unwrap_or(false),
+            // 1.21.5+: a data component predicate, e.g. `custom_data` with a partial match
+            "component" => {
+                let Some(name) = v.get("predicate").and_then(Value::as_str) else { return false };
+                let wanted = v.get("value").cloned().unwrap_or(Value::Null);
+                match ns_id(name).as_str() {
+                    "minecraft:damage" => {
+                        let actual = serde_json::json!({ "damage": damage, "durability": max - damage });
+                        match &wanted {
+                            Value::Number(_) => partial_match(&wanted, &actual["damage"]),
+                            _ => partial_match(&wanted, &actual),
+                        }
+                    }
+                    other => self.state.values.get(other).is_some_and(|actual| partial_match(&wanted, actual)),
+                }
+            }
+            // using_item, fishing_rod/cast, selected, carried, extended_view, keybind_down, view_entity, …
+            _ => false,
+        }
+    }
+
+    /// The value of a pre-1.21.4 override predicate (unknown and in-world ones are 0, like idle).
+    fn predicate(&self, key: &str) -> f64 {
+        match key.trim_start_matches("minecraft:") {
+            "custom_model_data" => self.state.legacy_cmd.map(|c| c as f64).or_else(|| self.state.floats.first().copied()).unwrap_or(0.0),
+            "damage" => self.state.damage_fraction(&self.id),
+            "damaged" => f64::from(u8::from(self.state.damage.unwrap_or(0) > 0 && self.state.max_damage_for(&self.id) > 0)),
+            "broken" => {
+                let max = self.state.max_damage_for(&self.id);
+                f64::from(u8::from(max > 0 && self.state.damage.unwrap_or(0) >= max - 1))
+            }
+            "trim_type" => self.trim_material.as_deref().map(trim_type).unwrap_or(0.0),
+            _ => 0.0,
+        }
+    }
+}
+
+/// Whether a `select` case's `when` (a value or a list of them) holds the stack's value.
+fn when_matches(when: &Value, wanted: &Value) -> bool {
+    let one = |w: &Value| match (w, wanted) {
+        (Value::String(a), Value::String(b)) => a == b || ns_id(a) == ns_id(b),
+        (w, v) => partial_match(w, v) && partial_match(v, w),
+    };
+    match when {
+        Value::Array(list) if !wanted.is_array() => list.iter().any(one),
+        w => one(w),
+    }
 }
 
 fn texture_path(reference: &str) -> String {
@@ -53,10 +151,16 @@ fn ns_id(reference: &str) -> String {
     if reference.contains(':') { reference.to_string() } else { format!("minecraft:{reference}") }
 }
 
-fn tint_from(v: &Value) -> Option<TintSource> {
+fn tint_from(v: &Value, ctx: &Context) -> Option<TintSource> {
     let kind = v.get("type").and_then(Value::as_str)?.trim_start_matches("minecraft:").to_string();
     let color = match kind.as_str() {
         "constant" => v.get("value").and_then(Value::as_i64).unwrap_or(-1),
+        // the stack's colour from its custom model data
+        "custom_model_data" => {
+            let index = v.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+            let color = ctx.state.colors.get(index).copied().or_else(|| v.get("default").and_then(Value::as_i64)).unwrap_or(-1);
+            return Some(TintSource { kind: "constant".into(), color: color & 0xffffff });
+        }
         "grass" => {
             let t = v.get("temperature").and_then(Value::as_f64).unwrap_or(0.5);
             let d = v.get("downfall").and_then(Value::as_f64).unwrap_or(1.0);
@@ -89,7 +193,7 @@ fn pick(v: &Value, ctx: &Context, depth: usize) -> Option<Picked> {
             tints: v
                 .get("tints")
                 .and_then(Value::as_array)
-                .map(|a| a.iter().map(tint_from).collect())
+                .map(|a| a.iter().map(|t| tint_from(t, ctx)).collect())
                 .unwrap_or_default(),
             ..Default::default()
         }),
@@ -108,49 +212,42 @@ fn pick(v: &Value, ctx: &Context, depth: usize) -> Option<Picked> {
         }
         "select" => {
             let property = v.get("property").and_then(Value::as_str).unwrap_or("").trim_start_matches("minecraft:");
-            let wanted: Option<String> = match property {
-                "trim_material" => ctx.trim_material.clone(),
-                "display_context" => Some("gui".into()),
-                _ => None,
-            };
-            if let (Some(wanted), Some(cases)) = (wanted, v.get("cases").and_then(Value::as_array)) {
-                for case in cases {
-                    let matches = match case.get("when") {
-                        Some(Value::String(s)) => ns_id(s) == ns_id(&wanted) || s == &wanted,
-                        Some(Value::Array(a)) => a.iter().filter_map(Value::as_str).any(|s| ns_id(s) == ns_id(&wanted) || s == wanted),
-                        _ => false,
-                    };
-                    if matches {
+            let cases = v.get("cases").and_then(Value::as_array);
+            match ctx.select_value(v, property) {
+                Some(wanted) => {
+                    if let Some(case) = cases.into_iter().flatten().find(|c| c.get("when").is_some_and(|w| when_matches(w, &wanted))) {
                         return pick(case.get("model")?, ctx, depth + 1);
                     }
+                    // no case: the fallback, else the game shows the missing model
+                    pick(v.get("fallback")?, ctx, depth + 1)
                 }
+                // a property only a world knows: the fallback, else the first case as a guess
+                None => v
+                    .get("fallback")
+                    .and_then(|f| pick(f, ctx, depth + 1))
+                    .or_else(|| cases.and_then(|c| c.first()).and_then(|c| c.get("model")).and_then(|m| pick(m, ctx, depth + 1))),
             }
-            v.get("fallback")
-                .and_then(|f| pick(f, ctx, depth + 1))
-                .or_else(|| {
-                    v.get("cases")
-                        .and_then(Value::as_array)
-                        .and_then(|c| c.first())
-                        .and_then(|c| c.get("model"))
-                        .and_then(|m| pick(m, ctx, depth + 1))
-                })
         }
         "condition" => {
             let property = v.get("property").and_then(Value::as_str).unwrap_or("").trim_start_matches("minecraft:");
-            let result = match property {
-                "has_component" => v
-                    .get("component")
-                    .and_then(Value::as_str)
-                    .is_some_and(|c| ctx.components.iter().any(|x| ns_id(x) == ns_id(c))),
-                "component" => false,
-                _ => false,
-            };
-            let branch = if result { "on_true" } else { "on_false" };
+            let branch = if ctx.condition(v, property) { "on_true" } else { "on_false" };
             pick(v.get(branch)?, ctx, depth + 1)
         }
         "range_dispatch" => {
-            let first = v.get("entries").and_then(Value::as_array).and_then(|e| e.first()).and_then(|e| e.get("model"));
-            first.or_else(|| v.get("fallback")).and_then(|m| pick(m, ctx, depth + 1))
+            let property = v.get("property").and_then(Value::as_str).unwrap_or("").trim_start_matches("minecraft:");
+            let scale = v.get("scale").and_then(Value::as_f64).unwrap_or(1.0);
+            let value = ctx.range_value(v, property) * scale;
+            // the entry with the highest threshold at or below the value, else the fallback
+            let mut entries: Vec<(f64, &Value)> = v
+                .get("entries")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|e| Some((e.get("threshold")?.as_f64()?, e.get("model")?)))
+                .collect();
+            entries.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let chosen = if value.is_nan() { None } else { entries.iter().rev().find(|(t, _)| *t <= value).map(|(_, m)| *m) };
+            chosen.or_else(|| v.get("fallback")).and_then(|m| pick(m, ctx, depth + 1))
         }
         "composite" => {
             let mut parts: Vec<(Picked, Placement)> = v
@@ -525,6 +622,20 @@ fn from_picked(assets: &AssetStack, p: Picked, id: &str) -> ResolvedModel {
         let mut merged: Option<ResolvedModel> = None;
         for (part, by) in p.parts {
             let mut r = from_picked(assets, part, id);
+            if r.kind == "flat" {
+                // flat parts stack their layers (overlays of packs), tints kept per layer
+                match merged.as_mut() {
+                    Some(m) if m.kind == "flat" => {
+                        let offset = m.layers.len();
+                        m.tints.resize(offset, None);
+                        m.layers.extend(r.layers);
+                        m.tints.extend(r.tints.into_iter().chain(std::iter::repeat(None)).take(m.layers.len() - offset));
+                    }
+                    Some(_) => {}
+                    None => merged = Some(r),
+                }
+                continue;
+            }
             if r.kind != "block" {
                 if merged.is_none() {
                     merged = Some(r);
@@ -562,6 +673,25 @@ fn from_picked(assets: &AssetStack, p: Picked, id: &str) -> ResolvedModel {
         }
         _ => ResolvedModel { kind: "missing".into(), ..Default::default() },
     }
+}
+
+/// Whether the game version reads `assets/<ns>/items/` (1.21.4 and later; unknown versions do).
+fn uses_item_definitions(version: &str) -> bool {
+    match crate::mc::legacy::parse_version(version) {
+        Some((1, minor, patch)) => (minor, patch) >= (21, 4),
+        _ => true,
+    }
+}
+
+/// The model an item model's `overrides` pick for the stack (before 1.21.4): the last override
+/// whose predicates all hold (the stack's value at least the predicate's), like the game.
+fn legacy_override(assets: &AssetStack, model: &str, ctx: &Context) -> Option<String> {
+    let json = assets.read_json(&colors::model_path(model))?;
+    json.get("overrides")?.as_array()?.iter().rev().find_map(|o| {
+        let predicate = o.get("predicate")?.as_object()?;
+        let holds = predicate.iter().all(|(k, v)| v.as_f64().is_some_and(|want| ctx.predicate(k) >= want));
+        if holds { o.get("model").and_then(Value::as_str).map(ns_id) } else { None }
+    })
 }
 
 /// Blocks without an item of their own (statistics list them as mined): the item they come from.
@@ -612,8 +742,10 @@ fn block_item(path: &str) -> Option<String> {
 
 pub fn resolve(assets: &AssetStack, id: &str, ctx: &Context) -> ResolvedModel {
     let id = ns_id(id);
+    let ctx = &Context { id: if ctx.id.is_empty() { id.clone() } else { ctx.id.clone() }, ..ctx.clone() };
     let (ns, path) = id.split_once(':').unwrap_or(("minecraft", &id));
-    let item_def = assets.read_json(&format!("assets/{ns}/items/{path}.json"));
+    // item definitions exist since 1.21.4; packs for several versions ship both kinds
+    let item_def = if uses_item_definitions(&assets.version) { assets.read_json(&format!("assets/{ns}/items/{path}.json")) } else { None };
     if item_def.is_none()
         && ns == "minecraft"
         && assets.read(&colors::model_path(&format!("minecraft:item/{path}"))).is_none()
@@ -629,15 +761,9 @@ pub fn resolve(assets: &AssetStack, id: &str, ctx: &Context) -> ResolvedModel {
             None => ResolvedModel { kind: "missing".into(), ..Default::default() },
         }
     } else {
-        let mut model = format!("{ns}:item/{path}");
-        // trims on legacy (1.19.4–1.21.3) armor use overrides; pick the trim variant when it exists
-        if let Some(mat) = &ctx.trim_material {
-            let mat = mat.trim_start_matches("minecraft:");
-            let candidate = format!("{ns}:item/{path}_{mat}_trim");
-            if assets.read(&colors::model_path(&candidate)).is_some() {
-                model = candidate;
-            }
-        }
+        let base = format!("{ns}:item/{path}");
+        // custom model data, damage, trims (1.19.4–1.21.3 armor), … through the model's overrides
+        let model = legacy_override(assets, &base, ctx).unwrap_or(base);
         let mut r = resolve_model(assets, &model);
         r.tints = legacy_tints(&id);
         if r.kind == "special" || r.kind == "missing" {
@@ -731,6 +857,92 @@ mod tests {
         assert!(e["faces"].get("south").is_some());
         assert_eq!(e["faces"]["up"]["rotation"], 180);
         assert_eq!(super::Placement::of(Some(&serde_json::json!({ "translation": [0.0, 0.0, 1.0] }))).quarters, 0);
+    }
+
+    /// A pack in a temporary zip, as one asset stack.
+    fn pack(files: &[(&str, serde_json::Value)]) -> crate::mc::assets::AssetStack {
+        use std::io::Write;
+        let path = std::env::temp_dir().join(format!("mcm-models-{}-{}.zip", std::process::id(), rand_suffix()));
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+        for (name, json) in files {
+            zip.start_file(*name, zip::write::SimpleFileOptions::default()).unwrap();
+            zip.write_all(json.to_string().as_bytes()).unwrap();
+        }
+        zip.finish().unwrap();
+        let source = std::sync::Arc::new(crate::mc::assets::ZipSource::open(&path).unwrap());
+        std::fs::remove_file(&path).ok();
+        crate::mc::assets::AssetStack { version: "26.1.2".into(), sources: vec![source], prefixes: vec![String::new()] }
+    }
+
+    fn rand_suffix() -> u128 {
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+    }
+
+    fn layer(model: &str) -> serde_json::Value {
+        serde_json::json!({ "parent": "minecraft:item/generated", "textures": { "layer0": model } })
+    }
+
+    fn picked(stack: &crate::mc::assets::AssetStack, id: &str, state: &str, trim: Option<&str>) -> Vec<String> {
+        let state = if state.is_empty() {
+            super::ModelState::default()
+        } else {
+            super::ModelState::from_components(&crate::nbt::snbt::parse_compound(state).unwrap(), 1)
+        };
+        let ctx = super::Context { trim_material: trim.map(str::to_string), state, id: String::new() };
+        super::resolve(stack, id, &ctx).layers
+    }
+
+    #[test]
+    fn item_definitions_follow_the_stack() {
+        use serde_json::json;
+        let stack = pack(&[
+            ("assets/minecraft/models/item/generated.json", json!({})),
+            ("assets/pack/models/item/plain.json", layer("pack:item/plain")),
+            ("assets/pack/models/item/one.json", layer("pack:item/one")),
+            ("assets/pack/models/item/two.json", layer("pack:item/two")),
+            ("assets/pack/models/item/ruby.json", layer("pack:item/ruby")),
+            ("assets/pack/models/item/fire.json", layer("pack:item/fire")),
+            ("assets/pack/models/item/worn.json", layer("pack:item/worn")),
+            // custom model data floats (what 1.21.4+ plugin packs use for paper/sticks)
+            ("assets/minecraft/items/paper.json", json!({ "model": {
+                "type": "range_dispatch", "property": "custom_model_data",
+                "entries": [{ "threshold": 1, "model": { "type": "model", "model": "pack:item/one" } },
+                            { "threshold": 2, "model": { "type": "model", "model": "pack:item/two" } }],
+                "fallback": { "type": "model", "model": "pack:item/plain" } } })),
+            // strings, a custom_data predicate and damage
+            ("assets/pack/items/wand.json", json!({ "model": {
+                "type": "select", "property": "custom_model_data",
+                "cases": [{ "when": "ruby", "model": { "type": "model", "model": "pack:item/ruby" } }],
+                "fallback": { "type": "condition", "property": "component", "predicate": "custom_data", "value": { "element": "fire" },
+                    "on_true": { "type": "model", "model": "pack:item/fire" },
+                    "on_false": { "type": "range_dispatch", "property": "damage",
+                        "entries": [{ "threshold": 0.5, "model": { "type": "model", "model": "pack:item/worn" } }],
+                        "fallback": { "type": "model", "model": "pack:item/plain" } } } } })),
+            // pre-1.21.4 overrides: custom model data and trims
+            ("assets/minecraft/models/item/stick.json", json!({ "parent": "minecraft:item/generated", "textures": { "layer0": "minecraft:item/stick" },
+                "overrides": [{ "predicate": { "custom_model_data": 1001 }, "model": "pack:item/one" },
+                              { "predicate": { "custom_model_data": 1002 }, "model": "pack:item/two" }] })),
+            ("assets/minecraft/models/item/iron_helmet.json", json!({ "parent": "minecraft:item/generated", "textures": { "layer0": "minecraft:item/iron_helmet" },
+                "overrides": [{ "predicate": { "trim_type": 0.1 }, "model": "pack:item/one" },
+                              { "predicate": { "trim_type": 0.8 }, "model": "pack:item/two" }] })),
+        ]);
+        let tex = |t: &str| vec![format!("assets/pack/textures/item/{t}.png")];
+        assert_eq!(picked(&stack, "minecraft:paper", "", None), tex("plain"));
+        assert_eq!(picked(&stack, "minecraft:paper", r#"{"minecraft:custom_model_data":{floats:[1.0f]}}"#, None), tex("one"));
+        assert_eq!(picked(&stack, "minecraft:paper", r#"{"minecraft:custom_model_data":{floats:[7.0f]}}"#, None), tex("two"));
+        assert_eq!(picked(&stack, "pack:wand", r#"{"minecraft:custom_model_data":{strings:["ruby"]}}"#, None), tex("ruby"));
+        assert_eq!(picked(&stack, "pack:wand", r#"{"minecraft:custom_data":{element:"fire",level:3}}"#, None), tex("fire"));
+        assert_eq!(picked(&stack, "pack:wand", r#"{"minecraft:damage":40,"minecraft:max_damage":50}"#, None), tex("worn"));
+        assert_eq!(picked(&stack, "pack:wand", r#"{"minecraft:damage":10,"minecraft:max_damage":50}"#, None), tex("plain"));
+        assert_eq!(picked(&stack, "minecraft:stick", r#"{"minecraft:custom_model_data":1002}"#, None), tex("two"));
+        assert_eq!(picked(&stack, "minecraft:stick", r#"{"minecraft:custom_model_data":1001}"#, None), tex("one"));
+        assert_eq!(picked(&stack, "minecraft:stick", "", None), vec!["assets/minecraft/textures/item/stick.png".to_string()]);
+        assert_eq!(picked(&stack, "minecraft:iron_helmet", "", Some("minecraft:diamond")), tex("two"));
+        assert_eq!(picked(&stack, "minecraft:iron_helmet", "", Some("minecraft:quartz")), tex("one"));
+        // 1.21.3 doesn't read item definitions: paper's model has no overrides there
+        let old = crate::mc::assets::AssetStack { version: "1.21.3".into(), ..stack.clone() };
+        assert!(picked(&old, "minecraft:paper", r#"{"minecraft:custom_model_data":{floats:[1.0f]}}"#, None).is_empty());
+        assert!(super::uses_item_definitions("1.21.4") && super::uses_item_definitions("26.1.2") && !super::uses_item_definitions("1.20.1"));
     }
 
     #[test]

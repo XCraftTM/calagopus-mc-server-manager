@@ -32,7 +32,8 @@ helper mod for Fabric, Quilt, Forge and NeoForge.
     glint, dye, potions and custom effects, armor trims, raw data components and full SNBT, with a live preview
   - Items, tooltips and text are drawn **with the game's own assets and font**, including enchantment glint, dye and
     potion tints, trims, block models, shulker boxes, chests and heads. The server's resource pack (from
-    `server.properties`) is layered on top, like the game does
+    `server.properties`) is layered on top, like the game does; models are picked like the game picks them
+    (custom model data, damage, components, older `overrides`), so custom items of plugin packs show their own models
   - **Statistics**: highlights plus every category (mined, crafted, used, broken, picked up, dropped, killed, killed by)
   - **Advancements**: all advancements with the game's frames, icons and titles, done/missing
   - **Location**: map with the player, respawn point and last death; teleport anywhere, also offline players

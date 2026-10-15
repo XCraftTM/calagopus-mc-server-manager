@@ -109,7 +109,7 @@ export function hasGlint(item: Pick<ItemView, 'glint' | 'enchantments' | 'stored
 }
 
 export type IconInput = Pick<ItemView, 'id' | 'dyed_color' | 'potion' | 'trim' | 'profile_name' | 'profile_texture'> &
-  Partial<Pick<ItemView, 'extra'>>;
+  Partial<Pick<ItemView, 'extra' | 'model_state'>>;
 
 const POT_SIDE = 'assets/minecraft/textures/entity/decorated_pot/decorated_pot_side.png';
 
@@ -168,6 +168,7 @@ export function iconKey(server: string, item: IconInput, size: number) {
     item.profile_texture ?? '',
     idPath(item.id) === 'decorated_pot' ? potSides(item).join(',') : '',
     item.extra?.['minecraft:banner_patterns'] ?? '',
+    item.model_state ? JSON.stringify(item.model_state) : '',
   ].join('|');
 }
 
@@ -302,7 +303,7 @@ export interface ItemGeometry {
 
 /** An item as 3D elements in model space (0..16), e.g. to place it in a player's hand. Flat items become planes. */
 export async function itemGeometry(server: string, item: IconInput): Promise<ItemGeometry | null> {
-  const model = await getModel(server, modelId(item), item.trim?.material ?? null);
+  const model = await getModel(server, modelId(item), item.trim?.material ?? null, item.model_state ?? null, item.id);
   if (!model) return null;
   if (model.kind === 'special') {
     const special = specialElements(model, item, server);
@@ -421,7 +422,7 @@ export const ICON_UNITS = 20;
 async function render(server: string, item: IconInput, slot: number): Promise<string | null> {
   const size = Math.round((slot * ICON_UNITS) / 16);
   const inset = (size - slot) / 2;
-  let model = await getModel(server, modelId(item), item.trim?.material ?? null);
+  let model = await getModel(server, modelId(item), item.trim?.material ?? null, item.model_state ?? null, item.id);
   if (!model) return null;
 
   if (model.kind === 'special') {

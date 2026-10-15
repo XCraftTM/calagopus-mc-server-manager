@@ -141,7 +141,7 @@ pub fn data_version_for(version: &str) -> Option<i32> {
     })
 }
 
-fn parse_version(version: &str) -> Option<(u32, u32, u32)> {
+pub fn parse_version(version: &str) -> Option<(u32, u32, u32)> {
     let mut parts = version.split(['.', '-', ' ']).map(|p| p.parse::<u32>());
     let major = parts.next()?.ok()?;
     let minor = parts.next()?.ok()?;

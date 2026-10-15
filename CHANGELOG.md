@@ -23,6 +23,12 @@ All notable changes to this project are documented here. The format follows
 - Content: project pages show the store's description (Markdown or HTML, sanitized; images and videos), the gallery,
   and links to the website, source, issues, wiki, Discord and donations.
 
+- Item icons pick their model like the game: custom model data (floats, flags, strings and colours since 1.21.4,
+  the number before), damage, count, block state and component values in item definitions (`select`,
+  `condition`, `range_dispatch`), and the `overrides` of older models (custom model data, damage, trims). Custom
+  items of plugin resource packs (ItemsAdder, Oraxen, Nexo, …) show their own models; flat parts of composite
+  models stack.
+
 ### Changed
 
 - More space between the files of the config editor and the worlds of the World Manager.

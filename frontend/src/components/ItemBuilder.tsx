@@ -167,7 +167,12 @@ export default function ItemBuilder({ opened, initial, onClose, onSave }: Props)
     return out;
   }, [spec, nameText, loreText, raw, mode, miniMessage]);
 
-  const preview = useMemo(() => viewFromSpec(finalSpec), [finalSpec]);
+  // the edited item keeps what its model depends on (custom model data, components), with the new damage
+  const preview = useMemo(() => {
+    const view = viewFromSpec(finalSpec);
+    const state = initial && initial.id === view.id ? initial.model_state : null;
+    return state ? { ...view, model_state: { ...state, damage: finalSpec.damage ?? undefined } } : view;
+  }, [finalSpec, initial]);
   const tooltip = useMemo(() => {
     const rows = tooltipLines(preview, lang);
     return rows.flatMap((r, i) => (i === 0 ? r : [{ text: '\n' }, ...r]));

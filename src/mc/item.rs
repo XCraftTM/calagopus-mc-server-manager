@@ -101,6 +101,9 @@ pub struct ItemView {
     pub container_kind: Option<String>,
     /// Unmanaged components (or legacy tag keys) as SNBT, preserved on edit.
     pub extra: IndexMap<String, String>,
+    /// What the item's model selection reads from the stack (custom model data, damage, …).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model_state: Option<crate::mc::model_state::ModelState>,
     /// The complete item as SNBT (for the advanced editor).
     pub raw: String,
 }
@@ -293,14 +296,22 @@ fn view_current(item: &Compound, slot: Option<i32>) -> ItemView {
         container: None,
         container_kind: None,
         extra: IndexMap::new(),
+        model_state: None,
         raw: snbt::compound_to_snbt(item),
     };
 
-    if let Some(components) = item.get_compound("components") {
+    use crate::mc::model_state::ModelState;
+    let state = if let Some(components) = item.get_compound("components") {
         read_components(&mut v, components);
-    } else if let Some(tag) = item.get_compound("tag") {
-        read_legacy(&mut v, tag);
-    }
+        ModelState::from_components(components, count as i64)
+    } else {
+        if let Some(tag) = item.get_compound("tag") {
+            read_legacy(&mut v, tag);
+        }
+        ModelState::from_tag(item.get_compound("tag"), count as i64)
+    };
+    // only the count: the plain item (keeps model requests shareable)
+    v.model_state = (state != ModelState { count: state.count, ..Default::default() }).then_some(state);
     v
 }
 

@@ -28,6 +28,7 @@ import type {
   McjarsPage,
   McjarsType,
   McjarsVersion,
+  ModelState,
   ModpackStatus,
   NbtFileData,
   NbtNode,
@@ -140,7 +141,10 @@ export const api = {
   deleteNote: async (server: string, uuid: string, note: string) =>
     axiosInstance.delete(`${base(server)}/players/${uuid}/notes/${note}`),
   map: async (server: string) => (await axiosInstance.get<MapIndex>(`${base(server)}/map`)).data,
-  models: async (server: string, items: { id: string; trim?: string | null }[]) =>
+  models: async (
+    server: string,
+    items: { id: string; trim?: string | null; state?: ModelState | null; key?: string; item?: string }[],
+  ) =>
     (await axiosInstance.post<{ models: Record<string, ResolvedModel> }>(`${base(server)}/assets/models`, { items }))
       .data.models,
   lang: async (server: string) =>
