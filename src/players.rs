@@ -109,7 +109,7 @@ pub struct PlayerDetail {
     pub plugin: bool,
 }
 
-fn parse_uuid(s: &str) -> Option<uuid::Uuid> {
+pub(crate) fn parse_uuid(s: &str) -> Option<uuid::Uuid> {
     uuid::Uuid::parse_str(s.trim()).ok()
 }
 
@@ -431,7 +431,7 @@ fn sample_complete(p: &ping::PingResult) -> bool {
     p.sample.len() as i64 >= p.online && p.sample.iter().all(|(_, id)| parse_uuid(id).is_some_and(|u| !u.is_nil()))
 }
 
-async fn server_running(ctx: &Ctx) -> bool {
+pub(crate) async fn server_running(ctx: &Ctx) -> bool {
     matches!(ctx.client.get_servers_server(ctx.uuid()).await, Ok(s) if matches!(s.state, wings_api::ServerState::Running | wings_api::ServerState::Starting))
 }
 
@@ -992,7 +992,7 @@ impl PlayerAction {
     }
 }
 
-fn now_ban_date() -> String {
+pub(crate) fn now_ban_date() -> String {
     chrono::Local::now().format("%Y-%m-%d %H:%M:%S %z").to_string()
 }
 
@@ -1014,19 +1014,25 @@ pub fn offline_uuid(name: &str) -> uuid::Uuid {
 /// Whitelists a player by name, also one who never joined: their uuid comes from Mojang (online
 /// mode) or the offline-mode scheme.
 pub async fn whitelist_by_name(ctx: &Ctx, name: &str) -> anyhow::Result<(uuid::Uuid, EditResult)> {
+    let uuid = uuid_by_name(ctx, name).await?;
+    let result = action(ctx, uuid, Some(name), &PlayerAction::WhitelistAdd).await?;
+    Ok((uuid, result))
+}
+
+/// The uuid a player name has on this server: from Mojang in online mode, the offline-mode scheme
+/// otherwise (also for players who never joined).
+pub async fn uuid_by_name(ctx: &Ctx, name: &str) -> anyhow::Result<uuid::Uuid> {
     if name.is_empty() || name.len() > 16 || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
         anyhow::bail!("player names are 1 to 16 letters, digits or underscores");
     }
     let name = mc_name(name)?;
     let info = ctx.info(false).await?;
     let online_mode = info.properties.get("online-mode").is_none_or(|v| v != "false");
-    let uuid = if online_mode {
+    Ok(if online_mode {
         crate::media::uuid_for_name(ctx, name).await.ok_or_else(|| anyhow::anyhow!("no Minecraft account is called {name}"))?
     } else {
         offline_uuid(name)
-    };
-    let result = action(ctx, uuid, Some(name), &PlayerAction::WhitelistAdd).await?;
-    Ok((uuid, result))
+    })
 }
 
 /// Heal, feed and clear effects also work for offline players: as a change to their saved data

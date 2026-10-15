@@ -30,6 +30,7 @@ mod plugin_jar;
 mod proxy_settings;
 mod quick_settings;
 mod routes;
+mod server_lists;
 mod server_pack;
 mod settings;
 mod templates;

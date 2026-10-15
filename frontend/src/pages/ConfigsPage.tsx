@@ -14,6 +14,7 @@ import {
   faRotateLeft,
   faSitemap,
   faSliders,
+  faTable,
   faXmark,
 } from '@fortawesome/free-solid-svg-icons';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
@@ -45,6 +46,7 @@ import { usePageBreakpoint } from '@/plugins/viewport/usePageBreakpoint.ts';
 import { useToast } from '@/providers/ToastProvider.tsx';
 import NbtTree from '../components/NbtTree.tsx';
 import NumberInput from '../components/NumberField.tsx';
+import ServerListEditor, { LIST_FILES } from '../components/ServerListEditor.tsx';
 import { configsApi, qk } from '../lib/api.ts';
 import { useCan, useServerUuid } from '../lib/hooks.ts';
 import type { ConfigDirEntry, ConfigEntry, ConfigFormat, ConfigValue, NbtNode } from '../lib/types.ts';
@@ -577,7 +579,7 @@ function RestartNotice({ show: visible }: { show: boolean }) {
   );
 }
 
-function ConfigEditor({ path }: { path: string }) {
+function ConfigEditor({ path, onTable }: { path: string; onTable?: () => void }) {
   const { t } = useExtTranslations();
   const server = useServerUuid();
   const client = useQueryClient();
@@ -648,14 +650,21 @@ function ConfigEditor({ path }: { path: string }) {
             </Tooltip>
           )}
         </Group>
-        <Button
-          variant='default'
-          size='xs'
-          leftSection={<FontAwesomeIcon icon={faRotate} />}
-          onClick={() => void refetch()}
-        >
-          {t('common.refresh', {})}
-        </Button>
+        <Group gap='xs'>
+          {onTable && (
+            <Button variant='default' size='xs' leftSection={<FontAwesomeIcon icon={faTable} />} onClick={onTable}>
+              {t('lists.asTable', {})}
+            </Button>
+          )}
+          <Button
+            variant='default'
+            size='xs'
+            leftSection={<FontAwesomeIcon icon={faRotate} />}
+            onClick={() => void refetch()}
+          >
+            {t('common.refresh', {})}
+          </Button>
+        </Group>
       </Group>
       <RestartNotice show={saved} />
       {data.parse_error && <Alert color='red'>{t('configs.parseError', { error: data.parse_error })}</Alert>}
@@ -846,10 +855,15 @@ export default function ConfigsPage() {
       },
       { replace: true },
     );
+  // the player lists open as tables, with the text one click away
+  const [asText, setAsText] = useState(false);
+  useEffect(() => setAsText(false), [selected]);
   const editor = !selected ? null : format === 'nbt' ? (
     <NbtEditor key={selected} path={selected} />
+  ) : LIST_FILES[selected] && !asText ? (
+    <ServerListEditor key={selected} path={selected} onText={() => setAsText(true)} />
   ) : (
-    <ConfigEditor key={selected} path={selected} />
+    <ConfigEditor key={selected} path={selected} onTable={LIST_FILES[selected] ? () => setAsText(false) : undefined} />
   );
   return (
     <ServerContentContainer title={t('configs.title', {})} subtitle={t('configs.subtitle', {})}>

@@ -37,6 +37,10 @@ pub enum Format {
 pub fn format_of(path: &str) -> Option<Format> {
     let name = path.rsplit('/').next().unwrap_or(path).to_lowercase();
     let ext = name.rsplit_once('.').map(|(_, e)| e).unwrap_or("");
+    // `eula=true`: written like server.properties
+    if name == "eula.txt" {
+        return Some(Format::Properties);
+    }
     Some(match ext {
         "properties" => Format::Properties,
         "yml" | "yaml" => Format::Yaml,
@@ -88,6 +92,12 @@ const KNOWN: &[&str] = &[
     "commands.yml",
     "permissions.yml",
     "help.yml",
+    "eula.txt",
+    "ops.json",
+    "whitelist.json",
+    "banned-players.json",
+    "banned-ips.json",
+    "usercache.json",
 ];
 
 /// Folders the browser starts with: the server root (config files), plugins, mod configs, worlds.

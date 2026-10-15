@@ -1949,6 +1949,17 @@
   border-radius: var(--mantine-radius-sm);
   overflow: hidden;
 }
+/* player lists (ops, whitelist, bans) as tables */
+.mcm-list-table {
+  overflow-x: auto;
+}
+.mcm-list-table table {
+  min-width: 36rem;
+}
+.mcm-list-new {
+  box-shadow: inset 3px 0 0 var(--mantine-color-green-6);
+}
+
 /* nested sections of a config: a header to fold them, the content indented with a guide line */
 .mcm-config-section {
   border-top: 1px solid var(--mantine-color-default-border);

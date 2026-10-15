@@ -1479,6 +1479,45 @@ async fn configs_file(state: GetState, permissions: GetPermissionManager, server
     json(crate::configs::read(&ctx, &q.path).await.map_err(|e| bad(format!("{e:#}")))?)
 }
 
+async fn configs_list(state: GetState, permissions: GetPermissionManager, server: GetServer, Query(q): Query<PathQuery>) -> ApiResponseResult {
+    can_read_configs(&permissions)?;
+    let ctx = ctx(&state, server).await?;
+    json(crate::server_lists::read(&ctx, &q.path).await.map_err(|e| bad(format!("{e:#}")))?)
+}
+
+async fn configs_list_save(
+    state: GetState,
+    permissions: GetPermissionManager,
+    server: GetServer,
+    logger: GetServerActivityLogger,
+    shared::Payload(data): shared::Payload<crate::server_lists::ListSave>,
+) -> ApiResponseResult {
+    can_write_configs(&permissions)?;
+    let kind = crate::server_lists::kind_of(&data.path).ok_or_else(|| bad("not a player list"))?;
+    let ctx = ctx(&state, server).await?;
+    // ops and bans are moderation, like on the Players page
+    if crate::server_lists::is_moderation(kind) {
+        permissions.has_server_permission(P_MODERATE)?;
+        module(&ctx, "moderation")?;
+    }
+    let result = crate::server_lists::write(&ctx, &data).await.map_err(|e| bad(format!("{e:#}")))?;
+    logger
+        .log("server:mcmanager.config-save", json!({ "file": data.path, "added": result.added, "removed": result.removed, "changed": result.changed }))
+        .await;
+    json(result)
+}
+
+#[derive(Deserialize)]
+struct LookupQuery {
+    name: String,
+}
+
+async fn configs_lookup(state: GetState, permissions: GetPermissionManager, server: GetServer, Query(q): Query<LookupQuery>) -> ApiResponseResult {
+    can_read_configs(&permissions)?;
+    let ctx = ctx(&state, server).await?;
+    json(crate::server_lists::lookup(&ctx, &q.name).await.map_err(|e| bad(format!("{e:#}")))?)
+}
+
 #[derive(Deserialize)]
 struct TextPayload {
     path: String,
@@ -1695,6 +1734,8 @@ pub fn router(state: &State) -> OpenApiRouter<State> {
         .route("/configs/dir", get(configs_dir))
         .route("/configs/file", get(configs_file).put(configs_save_text).patch(configs_save_changes))
         .route("/configs/nbt", get(configs_nbt).put(configs_save_nbt))
+        .route("/configs/list", get(configs_list).put(configs_list_save))
+        .route("/configs/lookup", get(configs_lookup))
         .route("/versions/types", get(version_types))
         .route("/versions/installed", get(version_installed))
         .route("/versions/updates", get(version_updates))

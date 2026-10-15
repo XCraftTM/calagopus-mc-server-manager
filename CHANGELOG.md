@@ -17,6 +17,9 @@ All notable changes to this project are documented here. The format follows
   name, player count, two lines at the game's width), with a switch to the vanilla font when a resource or texture
   pack changes it. Settings that only apply after a restart are marked, by what the server can apply live (the
   helper plugin or mod applies most settings at once).
+- Config editor: `ops.json`, `whitelist.json`, `banned-players.json`, `banned-ips.json` and `usercache.json` open as
+  tables (add by name, levels, reasons, durations, remove); while the server runs, additions and removals go through
+  the game like on the Players page. `eula.txt` opens as a switch.
 - Content: project pages show the store's description (Markdown or HTML, sanitized; images and videos), the gallery,
   and links to the website, source, issues, wiki, Discord and donations.
 

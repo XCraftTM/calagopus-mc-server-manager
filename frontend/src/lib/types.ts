@@ -403,6 +403,30 @@ export interface ConfigEntry {
   missing: boolean;
 }
 
+export type ServerListKind = 'ops' | 'whitelist' | 'banned_players' | 'banned_ips' | 'usercache';
+
+/** One entry of a server list file, as the game writes it. */
+export interface ServerListEntry {
+  uuid?: string;
+  name?: string;
+  ip?: string;
+  level?: number;
+  bypassesPlayerLimit?: boolean;
+  created?: string;
+  source?: string;
+  expires?: string;
+  reason?: string;
+  expiresOn?: string;
+}
+
+export interface ServerListData {
+  kind: ServerListKind;
+  path: string;
+  entries: ServerListEntry[];
+  sha256: string;
+  running: boolean;
+}
+
 export interface ConfigFileData {
   path: string;
   format: ConfigFormat;

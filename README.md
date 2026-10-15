@@ -85,6 +85,9 @@ helper mod for Fabric, Quilt, Forge and NeoForge.
   to default, and a side-by-side diff
 - Plugin and mod configs (YAML, TOML, JSON) as settings too: nested sections as a tree to fold, lists edited item by
   item (add, remove, reorder)
+- The player lists as tables: operators (level, joins when full), whitelist, banned players and IPs (reason,
+  duration), the user cache; add by name (the uuid follows the server's online mode). A running server takes
+  additions and removals at once through the game, a stopped one gets the file. `eula.txt` as a switch
 - Every config as text with syntax checks before saving, and NBT files (`level.dat`, player data, saved data) as a
   typed tree
 

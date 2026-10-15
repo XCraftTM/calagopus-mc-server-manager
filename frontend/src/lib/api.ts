@@ -41,6 +41,8 @@ import type {
   QuickResult,
   QuickSettings,
   ResolvedModel,
+  ServerListData,
+  ServerListEntry,
   ServerPack,
   Stats,
   TextComponentObject,
@@ -301,6 +303,18 @@ export const configsApi = {
     baseSha: string,
   ) =>
     (await axiosInstance.patch<{ sha256: string }>(`${base(server)}/configs/file`, { path, changes, base: baseSha }))
+      .data,
+  list: async (server: string, path: string) =>
+    (await axiosInstance.get<ServerListData>(`${base(server)}/configs/list`, { params: { path } })).data,
+  saveList: async (server: string, path: string, entries: ServerListEntry[], baseSha: string) =>
+    (
+      await axiosInstance.put<{ channel: 'game' | 'file'; added: number; removed: number; changed: number }>(
+        `${base(server)}/configs/list`,
+        { path, entries, base: baseSha },
+      )
+    ).data,
+  lookup: async (server: string, name: string) =>
+    (await axiosInstance.get<{ uuid: string; name: string }>(`${base(server)}/configs/lookup`, { params: { name } }))
       .data,
   nbt: async (server: string, path: string) =>
     (await axiosInstance.get<NbtFileData>(`${base(server)}/configs/nbt`, { params: { path } })).data,

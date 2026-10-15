@@ -1,4 +1,7 @@
 {
+ "eula.txt": {
+  "eula": "Whether you agree to the Minecraft EULA (minecraft.net/eula). The server only starts with this on."
+ },
  "server.properties": {
   "allow-flight": "Lets players fly in survival (with mods or plugins) without being kicked for flying.",
   "allow-nether": "Whether players can travel to the Nether.",
