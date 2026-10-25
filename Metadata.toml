@@ -1,4 +1,4 @@
 package_name = "dev.xcrafttm.mcmanager"
 name = "Minecraft Server Manager"
-panel_version = ">=1.2.5"
+panel_version = ">=1.2.6"
 license_text = "Copyright (c) 2026 XCraftTM. All rights reserved. See LICENSE in the repository."

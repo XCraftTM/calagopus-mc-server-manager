@@ -49,6 +49,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Needs Calagopus Panel 1.2.6 or newer, which changed how a server is synced after an update (the extension did not
+  build on 1.2.6). Also builds on 1.2.7, which dropped the YAML library from the panel's shared dependencies.
 - Faster loading: item models bring their textures in the same answer, layers and trim palettes load at once,
   the game font is one request, and a page's code, module check and texture packs load at the same time.
 - More space between the files of the config editor and the worlds of the World Manager.

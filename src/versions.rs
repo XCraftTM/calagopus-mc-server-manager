@@ -339,7 +339,7 @@ async fn apply_server_changes(ctx: &Ctx, changes: ServerChanges) -> anyhow::Resu
     use shared::models::UpdatableModel;
     let mut server = ctx.server.clone();
     server.update(&ctx.state, options).await?;
-    server.batch_sync(&ctx.state.database).await;
+    server.batch_sync(&ctx.state).await;
     Ok(changed)
 }
 

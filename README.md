@@ -133,7 +133,7 @@ helper mod for Fabric, Quilt, Forge and NeoForge.
 
 ## Requirements
 
-- Calagopus Panel **1.2.5** or newer, on the `:heavy` image (or any setup that can build extensions)
+- Calagopus Panel **1.2.6** or newer, on the `:heavy` image (or any setup that can build extensions)
 - Wings on Linux (the helper plugin is reached through a Wings socket tunnel)
 - Minecraft: Java Edition **1.8 – 26.x** for saved data. Both world layouts are supported and detected
   automatically: up to **1.21.11** (`world/playerdata`, `world_nether/DIM-1`, …) and **26.1+**
@@ -282,7 +282,7 @@ scripts/legacy-tables/build.sh <unpacked 26.x server jar> <its libraries folder>
 Setting descriptions for the config editor live in `src/assets/config-docs.json` (by file and dotted key; a value
 is a description or `{ "desc", "choices", "min", "max" }`).
 
-Development inside a panel checkout (release-1.2.5 or newer):
+Development inside a panel checkout (release-1.2.6 or newer):
 
 ```bash
 scripts/dev-link.sh /path/to/panel        # copies the extension in; run again after changes
