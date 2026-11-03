@@ -484,13 +484,32 @@ async fn import_new(ctx: &Ctx, src: &Source, name: &str, dimensions: bool) -> an
 async fn replace_main(ctx: &Ctx, src: &Source, work: &str, keep_backup: bool) -> anyhow::Result<()> {
     let fs: &dyn ServerFs = &ctx.fs;
     let (worlds, bukkit, layout) = worlds::discover_with_layout(ctx).await?;
-    let main = worlds.groups.iter().find(|g| g.main).ok_or_else(|| anyhow::anyhow!("the server has no main world yet"))?;
+    let main = worlds.groups.iter().find(|g| g.main);
     let level = worlds.level.clone();
-    let modern = layout.kind == LayoutKind::Modern;
+    // without a main world the folders tell nothing: the server's version decides
+    let modern = match main {
+        Some(_) => layout.kind == LayoutKind::Modern,
+        None => match ctx.info(false).await.ok().and_then(|i| i.minecraft_version).as_deref().and_then(crate::mc::legacy::parse_version) {
+            Some((major, _, _)) => major >= 26,
+            None => src.modern,
+        },
+    };
     if src.modern && !modern {
         anyhow::bail!("the world uses the Minecraft 26 folder layout, newer than the server");
     }
-    let old = group_folders(main, &level, &layout.kind);
+    let old = match main {
+        Some(m) => group_folders(m, &level, &layout.kind),
+        // leftovers where the world goes (an empty level folder, datapacks, ...) go to the backup
+        None => {
+            let mut found = Vec::new();
+            for f in [level.clone(), format!("{level}_nether"), format!("{level}_the_end")] {
+                if exists(fs, &f).await {
+                    found.push(f);
+                }
+            }
+            found
+        }
+    };
     // extra worlds that live inside the level folder (Paper 26.x) move along to the new one
     let inside: Vec<String> = worlds
         .groups

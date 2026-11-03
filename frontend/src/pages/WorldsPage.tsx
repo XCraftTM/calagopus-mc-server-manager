@@ -602,6 +602,8 @@ export default function WorldsPage() {
     queryKey: qk(server, 'worlds'),
     queryFn: () => api.worlds(server),
     enabled: !overview?.info.is_proxy,
+    // a new main world shows up once the starting server has saved it
+    refetchInterval: (q) => (q.state.data?.running && !q.state.data.groups.some((g) => g.worlds.length) ? 5000 : false),
   });
   const { data: stats } = useQuery({
     queryKey: qk(server, 'world-stats'),
@@ -624,6 +626,8 @@ export default function WorldsPage() {
     );
 
   const isMainOverworld = !!current && current.g.main && current.w.environment === 'overworld';
+  // no main world (a new server, or its world was deleted): it can be created or imported
+  const noMain = !!data && !data.groups.some((g) => g.main);
   const info = overview?.info;
   const bukkit = info?.plugin_platform === 'bukkit';
   // creating and swapping worlds while the server runs is the helper plugin's job
@@ -645,8 +649,21 @@ export default function WorldsPage() {
           <EmptyState icon={faEarthEurope} title={t('map.proxyTitle', {})} description={t('worlds.proxy', {})} />
         ) : isLoading ? (
           <Spinner.Centered />
-        ) : error || !data || !current ? (
+        ) : error || !data ? (
           <Alert color='red'>{error ? httpErrorToHuman(error) : t('worlds.none', {})}</Alert>
+        ) : !current ? (
+          <EmptyState
+            icon={faEarthEurope}
+            title={t('worlds.noneTitle', {})}
+            description={data.running ? t('worlds.generating', {}) : t('worlds.noneHelp', {})}
+          >
+            {!data.running && (
+              <Group gap='sm' justify='center'>
+                <CreateWorldButton main level={data.level} />
+                <ImportWorldButton canNew={false} noMain />
+              </Group>
+            )}
+          </EmptyState>
         ) : (
           <div className='mcm-worlds-layout'>
             {wide ? (
@@ -658,8 +675,12 @@ export default function WorldsPage() {
                   sync={sync}
                   stats={stats}
                 />
-                {worldsLive && <CreateWorldButton />}
-                <ImportWorldButton canNew={worldsLive} />
+                {noMain && !data.running ? (
+                  <CreateWorldButton main level={data.level} />
+                ) : (
+                  worldsLive && <CreateWorldButton />
+                )}
+                <ImportWorldButton canNew={worldsLive} noMain={noMain} />
               </Stack>
             ) : (
               <Select
@@ -699,8 +720,13 @@ export default function WorldsPage() {
                   )}
                 </Group>
                 <Group gap='xs'>
-                  {!wide && worldsLive && <CreateWorldButton />}
-                  {!wide && <ImportWorldButton canNew={worldsLive} />}
+                  {!wide &&
+                    (noMain && !data.running ? (
+                      <CreateWorldButton main level={data.level} />
+                    ) : (
+                      worldsLive && <CreateWorldButton />
+                    ))}
+                  {!wide && <ImportWorldButton canNew={worldsLive} noMain={noMain} />}
                   <DownloadWorldButton group={current.g} />
                   <RecreateWorldButton key={current.w.id} world={current.w} running={data.running} live={live} />
                   {deletable && <DeleteWorldButton world={current.w} onDeleted={() => set('world', '')} />}

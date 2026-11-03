@@ -653,31 +653,56 @@ fn sorted(v: &[String]) -> Vec<String> {
     v
 }
 
-/// The newest version that is the same variant as `installed` (same loaders, same kind of file
-/// name), on a channel at least as stable, and actually newer.
+/// The numbers of a version (`v5.6.2-SNAPSHOT` → `[5, 6, 2]`), to compare releases whose upload
+/// dates mislead (fixes for an older line published after a newer release).
+fn version_key(number: &str) -> Option<Vec<u64>> {
+    let start = number.find(|c: char| c.is_ascii_digit())?;
+    let run: String = number[start..].chars().take_while(|c| c.is_ascii_digit() || *c == '.').collect();
+    let key: Vec<u64> = run.split('.').filter(|p| !p.is_empty()).map(|p| p.parse().ok()).collect::<Option<_>>()?;
+    (!key.is_empty()).then_some(key)
+}
+
+/// Whether `a` is a newer release than `b`: by version number when both have one and they differ,
+/// else by upload date.
+fn newer(a: &VersionInfo, b: &VersionInfo) -> std::cmp::Ordering {
+    match (version_key(&a.number), version_key(&b.number)) {
+        (Some(x), Some(y)) if x != y => x.cmp(&y),
+        _ => a.date.cmp(&b.date),
+    }
+}
+
+/// The newest release that runs where `installed` runs (one of its loaders), on a channel at least
+/// as stable, and actually newer; of that release's files the same variant as `installed` (same
+/// loaders, same kind of file name). The variant only decides between files of one release: a
+/// project that renames its jar (`orebfuscator-plugin-5.6.1.jar` → `orebfuscator-bukkit-5.6.2.jar`)
+/// or adds a loader still gets its newest release offered.
 pub fn pick_update(installed: &VersionInfo, candidates: &[VersionInfo]) -> Option<VersionInfo> {
     if installed.store == Store::Spigot {
         let latest = candidates.first()?;
         return (latest.number != installed.number && !latest.number.is_empty()).then(|| latest.clone());
     }
     let max_channel = channel_rank(&installed.channel);
-    let pool: Vec<&VersionInfo> = candidates.iter().filter(|c| c.id != installed.id && channel_rank(&c.channel) <= max_channel).collect();
-    let same_loaders: Vec<&VersionInfo> = pool.iter().copied().filter(|c| sorted(&c.loaders) == sorted(&installed.loaders)).collect();
-    let mut pool = if !same_loaders.is_empty() {
-        same_loaders
-    } else {
-        pool.into_iter().filter(|c| c.loaders.is_empty() || c.loaders.iter().any(|l| installed.loaders.contains(l))).collect()
-    };
+    let runs_here = |c: &VersionInfo| installed.loaders.is_empty() || c.loaders.is_empty() || c.loaders.iter().any(|l| installed.loaders.contains(l));
+    let pool: Vec<&VersionInfo> = candidates.iter().filter(|c| c.id != installed.id && channel_rank(&c.channel) <= max_channel && runs_here(c)).collect();
+    let newest = pool.iter().copied().max_by(|a, b| newer(a, b))?;
+    let release: Vec<&VersionInfo> = pool.iter().copied().filter(|c| c.number == newest.number).collect();
     let pattern = file_pattern(installed.file_name.as_deref(), &installed.number);
-    let same_pattern: Vec<&VersionInfo> = pool.iter().copied().filter(|c| file_pattern(c.file_name.as_deref(), &c.number) == pattern).collect();
-    if !same_pattern.is_empty() {
-        pool = same_pattern;
-    }
-    let best = pool.into_iter().max_by(|a, b| a.date.cmp(&b.date))?;
-    if best.number == installed.number || (!installed.date.is_empty() && best.date <= installed.date) {
+    let same_loaders = |c: &&VersionInfo| sorted(&c.loaders) == sorted(&installed.loaders);
+    let same_pattern = |c: &&VersionInfo| file_pattern(c.file_name.as_deref(), &c.number) == pattern;
+    let best = release
+        .iter()
+        .copied()
+        .find(|c| same_loaders(c) && same_pattern(c))
+        .or_else(|| release.iter().copied().find(same_loaders))
+        .or_else(|| release.iter().copied().find(same_pattern))
+        .unwrap_or(newest);
+    if best.number == installed.number {
         return None;
     }
-    Some(best.clone())
+    match (version_key(&best.number), version_key(&installed.number)) {
+        (Some(b), Some(i)) if b != i => (b > i).then(|| best.clone()),
+        _ => (installed.date.is_empty() || best.date > installed.date).then(|| best.clone()),
+    }
 }
 
 async fn find_update(
@@ -1224,11 +1249,18 @@ async fn resolve(
         Some(v) => match store {
             Store::Modrinth => modrinth::version(http, state, v).await?,
             Store::Curseforge => curseforge::file(http, state, cf_key.unwrap_or_default(), &project.id, v).await?,
-            Store::Hangar => hangar::versions(http, state, &project.slug, "", 4, false)
-                .await?
-                .into_iter()
-                .find(|x| x.id == v)
-                .ok_or_else(|| anyhow::anyhow!("version not found"))?,
+            Store::Hangar => {
+                // a version released since the list was cached is only in a fresh one
+                let cached = hangar::versions(http, state, &project.slug, "", 4, false).await?.into_iter().find(|x| x.id == v);
+                match cached {
+                    Some(x) => x,
+                    None => hangar::versions(http, state, &project.slug, "", 4, true)
+                        .await?
+                        .into_iter()
+                        .find(|x| x.id == v)
+                        .ok_or_else(|| anyhow::anyhow!("version not found"))?,
+                }
+            }
             Store::Spigot => spigot::versions(http, state, &project.id, false).await?.into_iter().next().ok_or_else(|| anyhow::anyhow!("version not found"))?,
         },
         None => {
@@ -1498,6 +1530,47 @@ mod tests {
         assert!(pick_update(&current, &list).is_none());
         let spigot = list[1].clone();
         assert!(pick_update(&spigot, &list).is_none());
+    }
+
+    /// Orebfuscator on Modrinth: 5.6.2 renamed its jar and 5.6.0 added Purpur.
+    fn orebfuscator() -> Vec<VersionInfo> {
+        let all = ["bukkit", "folia", "paper", "purpur", "spigot"];
+        vec![
+            v("o562", "5.6.2", &all, "orebfuscator-bukkit-5.6.2.jar", "2026-09-19T17:48:24Z", "release"),
+            v("o561", "5.6.1", &all, "orebfuscator-plugin-5.6.1.jar", "2026-06-16T23:05:58Z", "release"),
+            v("o560", "5.6.0", &all, "orebfuscator-plugin-5.6.0.jar", "2026-04-06T11:24:08Z", "release"),
+            v("o557", "5.5.7", &["bukkit", "folia", "paper", "spigot"], "orebfuscator-plugin-5.5.7.jar", "2025-12-12T20:59:39Z", "release"),
+        ]
+    }
+
+    #[test]
+    fn update_follows_a_renamed_jar() {
+        let list = orebfuscator();
+        // 5.6.0 and 5.6.1 installed: the renamed 5.6.2 is the update, not the old-named 5.6.1
+        assert_eq!(pick_update(&list[2], &list).unwrap().id, "o562");
+        assert_eq!(pick_update(&list[1], &list).unwrap().id, "o562");
+        assert!(pick_update(&list[0], &list).is_none());
+    }
+
+    #[test]
+    fn update_follows_an_added_loader() {
+        // 5.5.7 lists no Purpur; 5.6.x does
+        let list = orebfuscator();
+        assert_eq!(pick_update(&list[3], &list).unwrap().id, "o562");
+    }
+
+    #[test]
+    fn update_never_goes_back() {
+        // a fix for the old line, uploaded after the new release
+        let list = vec![
+            v("n", "6.0.0", &["paper"], "x-6.0.0.jar", "2026-03-01T00:00:00Z", "release"),
+            v("o", "5.9.9", &["paper"], "x-5.9.9.jar", "2026-04-01T00:00:00Z", "release"),
+            v("m", "5.9.8", &["paper"], "x-5.9.8.jar", "2026-02-01T00:00:00Z", "release"),
+        ];
+        assert!(pick_update(&list[0], &list).is_none());
+        assert_eq!(pick_update(&list[2], &list).unwrap().id, "n");
+        assert_eq!(version_key("v5.6.2-SNAPSHOT"), Some(vec![5, 6, 2]));
+        assert_eq!(version_key("build"), None);
     }
 
     #[test]

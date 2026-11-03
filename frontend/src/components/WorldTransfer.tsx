@@ -82,7 +82,7 @@ export function DownloadWorldButton({ group }: { group: WorldGroup }) {
  * Uploads a world archive and imports it, as a new world (Spigot/Paper with the helper, while it
  * runs) or in place of the main world (any server; it restarts).
  */
-export function ImportWorldButton({ canNew }: { canNew: boolean }) {
+export function ImportWorldButton({ canNew, noMain = false }: { canNew: boolean; noMain?: boolean }) {
   const { t } = useExtTranslations();
   const server = useServerUuid();
   const client = useQueryClient();
@@ -132,7 +132,7 @@ export function ImportWorldButton({ canNew }: { canNew: boolean }) {
 
   const button = (
     <Button
-      variant='light'
+      variant={noMain ? 'default' : 'light'}
       leftSection={<FontAwesomeIcon icon={faFileImport} />}
       disabled={!canFiles}
       onClick={() => setOpened(true)}
@@ -214,7 +214,7 @@ export function ImportWorldButton({ canNew }: { canNew: boolean }) {
               <Radio
                 value='replace'
                 label={t('worlds.transfer.modeReplace', {})}
-                description={t('worlds.transfer.modeReplaceHelp', {})}
+                description={noMain ? t('worlds.transfer.modeMainHelp', {}) : t('worlds.transfer.modeReplaceHelp', {})}
               />
             </Stack>
           </Radio.Group>
@@ -235,7 +235,7 @@ export function ImportWorldButton({ canNew }: { canNew: boolean }) {
                 onChange={(e) => setDimensions(e.currentTarget.checked)}
               />
             </>
-          ) : (
+          ) : noMain ? null : (
             <>
               <Switch
                 label={t('worlds.transfer.keepBackup', {})}
@@ -258,13 +258,17 @@ export function ImportWorldButton({ canNew }: { canNew: boolean }) {
           )}
           <Group gap='xs'>
             <Button
-              color={mode === 'replace' ? 'red' : undefined}
+              color={mode === 'replace' && !noMain ? 'red' : undefined}
               leftSection={<FontAwesomeIcon icon={faFileImport} />}
               disabled={!ready}
               loading={progress !== null}
               onClick={() => void start()}
             >
-              {mode === 'replace' ? t('worlds.transfer.replaceRun', {}) : t('worlds.transfer.importRun', {})}
+              {mode === 'replace'
+                ? noMain
+                  ? t('worlds.transfer.mainRun', {})
+                  : t('worlds.transfer.replaceRun', {})
+                : t('worlds.transfer.importRun', {})}
             </Button>
             <Button
               variant='default'

@@ -242,9 +242,15 @@ pub async fn by_hash(client: &reqwest::Client, state: &shared::State, sha256: &s
     })
     .await?;
     let Some(hit) = project_hit(&raw.0) else { return Ok(None) };
-    // the version: search the newest few pages for the file
-    let versions = versions(client, state, &hit.slug, "", 4, false).await.unwrap_or_default();
-    let version = versions.into_iter().find(|v| v.download.as_ref().and_then(|d| d.sha256.as_deref()) == Some(sha256));
+    // the version: search the newest few pages for the file (again without the cache when the file
+    // is newer than the cached list, e.g. right after an update)
+    let find = |list: Vec<VersionInfo>| list.into_iter().find(|v| v.download.as_ref().and_then(|d| d.sha256.as_deref()) == Some(sha256));
+    let mut version = find(versions(client, state, &hit.slug, "", 4, false).await.unwrap_or_default());
+    // once per file: an old file beyond the newest pages would otherwise refetch on every listing
+    static RETRIED: std::sync::LazyLock<parking_lot::Mutex<std::collections::HashSet<String>>> = std::sync::LazyLock::new(Default::default);
+    if version.is_none() && RETRIED.lock().insert(sha256.to_string()) {
+        version = find(versions(client, state, &hit.slug, "", 4, true).await.unwrap_or_default());
+    }
     Ok(Some((hit, version)))
 }
 

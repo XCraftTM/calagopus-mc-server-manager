@@ -55,6 +55,17 @@ All notable changes to this project are documented here. The format follows
   the game font is one request, and a page's code, module check and texture packs load at the same time.
 - More space between the files of the config editor and the worlds of the World Manager.
 - The Environment filter (client/server) only shows for mods.
+- World Manager without a world (a new server, or its world was deleted): it offers to create the main world (name,
+  seed and world type go into `server.properties` and the server starts and generates it) or to import one as the
+  main world; it was an error message before.
+
+### Fixed
+
+- Content updates offer the newest release again when a project renames its jar (Orebfuscator 5.6.2:
+  `orebfuscator-plugin-…` → `orebfuscator-bukkit-…`) or adds a loader: the file name and loaders only choose between
+  the files of one release now, they no longer filter out newer releases. An update is never an older version
+  number (fixes for an older line uploaded after a newer release).
+- Hangar: a version released after the version list was cached is found for the update and recognized once installed.
 
 ## [0.7.0] - 2026-10-15
 

@@ -545,6 +545,10 @@ const translations = defineTranslations({
       shared: 'All dimensions share one set of game rules.',
       proxy: 'Velocity has no worlds; open the Worlds page of a backend server.',
       none: 'No world found. Start the server once to create it.',
+      noneTitle: 'No world yet',
+      noneHelp:
+        'This server has no world. Create one (the server starts and generates it) or import one from an archive.',
+      generating: 'The server is starting and generating the world. It shows up here once it is saved.',
       failed: 'Could not load the world.',
       tabs: { rules: 'Game rules', world: 'World', datapacks: 'Datapacks' },
       lastPlayed: 'Played {time}',
@@ -565,6 +569,8 @@ const translations = defineTranslations({
         modeNewUnavailable: 'Needs a running Spigot or Paper server with the helper plugin.',
         modeReplace: 'The main world',
         modeReplaceHelp: 'Replaces the main world (with its nether and end). The server restarts.',
+        modeMainHelp: 'The server has no world yet: this one becomes its main world (with its nether and end).',
+        mainRun: 'Import as main world',
         dimensions: 'Also its nether and end',
         dimensionsHelp: 'As {name}_nether and {name}_the_end, when the archive has them.',
         keepBackup: 'Keep the current world',
@@ -747,6 +753,10 @@ const translations = defineTranslations({
       createHelp:
         'The helper plugin creates the world now and loads it again on every start. Players reach it with /execute in or a portal plugin.',
       created: 'World {name} created.',
+      createMain: 'Create main world',
+      createMainHelp:
+        'Name, seed and world type go into server.properties. The server then starts and generates the world with its nether and end.',
+      createdMain: 'The server is starting and generating {name}.',
       name: 'Name',
       nameHelp: 'Lowercase letters, numbers, _ and -. Also the folder name.',
       environment: 'Dimension type',

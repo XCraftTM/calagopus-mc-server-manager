@@ -128,13 +128,14 @@ function SeedField({ value, onChange, label }: { value: string; onChange: (v: st
 
 const DEFAULT_GEN: WorldGeneration = { kind: 'normal', preset: null, structures: true };
 
-export function CreateWorldButton() {
+export function CreateWorldButton({ main, level }: { main?: boolean; level?: string } = {}) {
   const { t } = useExtTranslations();
   const server = useServerUuid();
   const client = useQueryClient();
   const { addToast } = useToast();
   const [opened, setOpened] = useState(false);
-  const [name, setName] = useState('');
+  // a server without a world gets its main world: the level name is the usual choice
+  const [name, setName] = useState(main ? (level ?? 'world') : '');
   const [environment, setEnvironment] = useState('normal');
   const [generation, setGeneration] = useState<WorldGeneration>(DEFAULT_GEN);
   const [seed, setSeed] = useState('');
@@ -144,10 +145,15 @@ export function CreateWorldButton() {
   const create = async () => {
     setBusy(true);
     try {
-      await api.createWorld(server, { name, environment, generation, seed: seed.trim() || null });
-      addToast(t('worlds.created', { name }), 'success');
+      await api.createWorld(server, {
+        name,
+        environment: main ? 'normal' : environment,
+        generation,
+        seed: seed.trim() || null,
+      });
+      addToast(main ? t('worlds.createdMain', { name }) : t('worlds.created', { name }), 'success');
       setOpened(false);
-      setName('');
+      if (!main) setName('');
       await client.invalidateQueries({ queryKey: qk(server, 'worlds') });
     } catch (e) {
       addToast(httpErrorToHuman(e), 'error');
@@ -158,14 +164,18 @@ export function CreateWorldButton() {
 
   return (
     <>
-      <Button variant='light' leftSection={<FontAwesomeIcon icon={faPlus} />} onClick={() => setOpened(true)}>
-        {t('worlds.create', {})}
+      <Button
+        variant={main ? 'filled' : 'light'}
+        leftSection={<FontAwesomeIcon icon={faPlus} />}
+        onClick={() => setOpened(true)}
+      >
+        {main ? t('worlds.createMain', {}) : t('worlds.create', {})}
       </Button>
       <Modal
         className='mcm-root'
         opened={opened}
         onClose={() => setOpened(false)}
-        title={t('worlds.create', {})}
+        title={main ? t('worlds.createMain', {}) : t('worlds.create', {})}
         size='lg'
       >
         <Stack>
@@ -177,19 +187,21 @@ export function CreateWorldButton() {
             onChange={(e) => setName(e.currentTarget.value.toLowerCase())}
             data-autofocus
           />
-          <Select
-            label={t('worlds.environment', {})}
-            value={environment}
-            onChange={(v) => v && setEnvironment(v)}
-            data={(['normal', 'nether', 'the_end'] as const).map((e) => ({
-              value: e,
-              label: t(`worlds.environments.${e}`, {}),
-            }))}
-          />
-          {environment === 'normal' && <GenerationFields value={generation} onChange={setGeneration} />}
+          {!main && (
+            <Select
+              label={t('worlds.environment', {})}
+              value={environment}
+              onChange={(v) => v && setEnvironment(v)}
+              data={(['normal', 'nether', 'the_end'] as const).map((e) => ({
+                value: e,
+                label: t(`worlds.environments.${e}`, {}),
+              }))}
+            />
+          )}
+          {(main || environment === 'normal') && <GenerationFields value={generation} onChange={setGeneration} />}
           <SeedField value={seed} onChange={setSeed} label={t('worlds.gen.seed', {})} />
           <Text size='xs' c='dimmed'>
-            {t('worlds.createHelp', {})}
+            {main ? t('worlds.createMainHelp', {}) : t('worlds.createHelp', {})}
           </Text>
           <Group gap='xs'>
             <Button

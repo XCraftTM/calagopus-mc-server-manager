@@ -432,11 +432,14 @@ pub async fn create(ctx: &Ctx, req: &CreateRequest) -> anyhow::Result<Value> {
         anyhow::bail!("unknown environment");
     }
     let (worlds, bukkit) = worlds::discover(ctx).await?;
+    // no seed (or "random"): the server picks one
+    let seed = req.seed.as_deref().filter(|s| !s.trim().eq_ignore_ascii_case("random")).and_then(parse_seed);
+    if !worlds.groups.iter().any(|g| g.main) {
+        return create_main(ctx, &name, req, seed, worlds.running).await;
+    }
     if !bukkit || !worlds.running {
         anyhow::bail!("new worlds need a running Spigot or Paper server with the helper plugin");
     }
-    // no seed (or "random"): the server picks one
-    let seed = req.seed.as_deref().filter(|s| !s.trim().eq_ignore_ascii_case("random")).and_then(parse_seed);
     let dv = server_dv(ctx).await;
     let spec = plugin_spec(&req.generation, seed, Some(&req.environment), dv);
     let r = ctx
@@ -445,6 +448,35 @@ pub async fn create(ctx: &Ctx, req: &CreateRequest) -> anyhow::Result<Value> {
         .map_err(|e| anyhow::anyhow!("{e}"))?;
     ctx.info(true).await.ok();
     Ok(r)
+}
+
+/// A server without a world gets its main world: name, seed and generator go into
+/// `server.properties`, and the server starts and generates it (any server software).
+async fn create_main(ctx: &Ctx, name: &str, req: &CreateRequest, seed: Option<i64>, running: bool) -> anyhow::Result<Value> {
+    if req.environment != "normal" {
+        anyhow::bail!("the main world is an overworld; its nether and end come with it");
+    }
+    if running {
+        anyhow::bail!("stop the server first: a running server without a world is still starting or stuck");
+    }
+    if busy(ctx.uuid()) {
+        anyhow::bail!("another world job is running");
+    }
+    let dv = server_dv(ctx).await;
+    // before 1.13 the setting is a preset string (empty for other world types)
+    let empty = if dv < crate::mc::legacy::DV_FLATTENING { "" } else { "{}" };
+    let mut properties = indexmap::IndexMap::new();
+    properties.insert("level-name".to_string(), name.to_string());
+    properties.insert("level-seed".to_string(), seed.map(|s| s.to_string()).unwrap_or_default());
+    properties.insert("level-type".to_string(), req.generation.level_type(dv));
+    properties.insert("generator-settings".to_string(), req.generation.flat_settings(dv).unwrap_or_else(|| empty.into()));
+    properties.insert("generate-structures".to_string(), req.generation.structures.to_string());
+    let fs: &dyn ServerFs = &ctx.fs;
+    let text = fs::read_string(fs, "server.properties", 256 * 1024).await?.unwrap_or_default();
+    fs.write("server.properties", crate::quick_settings::set_properties(&text, &properties).into_bytes()).await?;
+    power(ctx, wings_api::ServerPowerAction::Start).await?;
+    ctx.info(true).await.ok();
+    Ok(json!({ "mode": "main", "started": true }))
 }
 
 pub async fn delete(ctx: &Ctx, world_id: &str) -> anyhow::Result<()> {
