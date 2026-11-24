@@ -44,6 +44,8 @@ pub struct PlayerSummary {
     pub last_played: Option<i64>,
     /// Unix ms the player file was last written.
     pub data_updated: Option<i64>,
+    /// Unix ms the panel last saw the player online (through the helper), or now when online.
+    pub last_online: Option<i64>,
     pub has_data: bool,
     pub gamemode: Option<String>,
     pub health: Option<f64>,
@@ -102,6 +104,14 @@ pub struct PlayerDetail {
     #[schema(value_type = Option<Object>)]
     pub live: Option<Value>,
     pub online_state: OnlineState,
+    /// The helper's data from when the player was last online (ping, client, locale, IP, …), while
+    /// they are offline; `last_live_at` is when that was (unix ms).
+    #[schema(value_type = Option<Object>)]
+    pub last_live: Option<Value>,
+    pub last_live_at: Option<i64>,
+    /// Frozen and muted, also for offline players (the helper keeps them in its `state.json`).
+    pub frozen: Option<bool>,
+    pub muted: Option<bool>,
     /// Whether edits will be applied (live through the plugin, or to the saved file).
     pub editable: bool,
     /// What edits go through: `plugin`, `file`, `console` or `none`
@@ -213,6 +223,7 @@ fn summary_from_live(p: &Value) -> Option<PlayerSummary> {
         last_seen: Some(chrono::Utc::now().timestamp_millis()),
         last_played: Some(chrono::Utc::now().timestamp_millis()),
         data_updated: None,
+        last_online: Some(chrono::Utc::now().timestamp_millis()),
         has_data: true,
         gamemode: p["gamemode"].as_str().map(str::to_string),
         health: p["health"].as_f64(),
@@ -263,6 +274,7 @@ pub async fn list(ctx: &Ctx) -> anyhow::Result<PlayerList> {
         None
     };
 
+    let seen = crate::last_live::seen(&ctx.state, ctx.uuid()).await;
     let mut players: HashMap<uuid::Uuid, PlayerSummary> = HashMap::new();
     let mut known: Vec<uuid::Uuid> = files.files.keys().copied().collect();
     known.extend(files.names.keys().copied());
@@ -278,12 +290,14 @@ pub async fn list(ctx: &Ctx) -> anyhow::Result<PlayerList> {
             last_played: files.logins.get(&u).copied().filter(|_| files.files.contains_key(&u)),
             data_updated: files.files.get(&u).copied(),
             has_data: files.files.contains_key(&u),
+            last_online: seen.get(&u).copied(),
             ..Default::default()
         });
     }
     if let Some(live) = &live {
         for p in live {
             if let Some(mut s) = summary_from_live(p) {
+                crate::last_live::remember(&ctx.state, ctx.uuid(), s.uuid, p);
                 if let (Some(l), Some(d)) = (&layout, &s.dimension) {
                     s.dimension = Some(l.canonical_dimension(d));
                 }
@@ -557,6 +571,7 @@ pub async fn detail(ctx: &Ctx, uuid: uuid::Uuid) -> anyhow::Result<PlayerDetail>
         None
     };
     if let Some(v) = live_view_json {
+        crate::last_live::remember(&ctx.state, ctx.uuid(), uuid, &v);
         let mut view = live_view(&v, dv)?;
         if let Some(layout) = &info.layout {
             view.dimension = layout.canonical_dimension(&view.dimension);
@@ -579,7 +594,11 @@ pub async fn detail(ctx: &Ctx, uuid: uuid::Uuid) -> anyhow::Result<PlayerDetail>
             data: Some(view),
             source: "live".into(),
             saved_at: None,
+            frozen: v["frozen"].as_bool(),
+            muted: v["muted"].as_bool(),
             live: Some(v),
+            last_live: None,
+            last_live_at: None,
             online_state: state,
             editable: true,
             edit_channel: "plugin".into(),
@@ -623,6 +642,28 @@ pub async fn detail(ctx: &Ctx, uuid: uuid::Uuid) -> anyhow::Result<PlayerDetail>
     } else {
         None
     };
+    if let Some(v) = &live {
+        crate::last_live::remember(&ctx.state, ctx.uuid(), uuid, v);
+    }
+    let (last_live, last_live_at) = match (&live, state == OnlineState::Online) {
+        (None, false) => crate::last_live::get(&ctx.state, ctx.uuid(), uuid).await.unzip(),
+        _ => (None, None),
+    };
+    // only a logout time was stored (the player's page was opened, but the panel never saw them online)
+    let last_live = last_live.filter(|v| v.as_object().is_some_and(|o| !o.is_empty()));
+    summary.last_online = if summary.online { Some(chrono::Utc::now().timestamp_millis()) } else { last_live_at };
+    // the game's logout time (Bukkit and Paper write it), for the list, which doesn't read player files
+    if !summary.online
+        && let Some(logout) = data.as_ref().and_then(|d| d.last_played).filter(|&t| t <= chrono::Utc::now().timestamp_millis())
+        && summary.last_online.is_none_or(|seen| logout > seen)
+    {
+        crate::last_live::seen_at(&ctx.state, ctx.uuid(), uuid, logout);
+        summary.last_online = Some(logout);
+    }
+    let (frozen, muted) = match &live {
+        Some(v) => (v["frozen"].as_bool(), v["muted"].as_bool()),
+        None => moderation_state(ctx, uuid).await,
+    };
     Ok(PlayerDetail {
         summary,
         source: if saved_live && data.is_some() {
@@ -635,11 +676,26 @@ pub async fn detail(ctx: &Ctx, uuid: uuid::Uuid) -> anyhow::Result<PlayerDetail>
         data,
         saved_at,
         live,
+        last_live,
+        last_live_at,
+        frozen,
+        muted,
         online_state: state,
         editable,
         edit_channel: channel.into(),
         plugin,
     })
+}
+
+/// Frozen and muted from the helper's `state.json`, which it keeps for offline players too.
+async fn moderation_state(ctx: &Ctx, uuid: uuid::Uuid) -> (Option<bool>, Option<bool>) {
+    let Some(state) = fs::read_json::<Value>(&ctx.fs, "plugins/CalagopusMcManager/state.json").await else {
+        return (None, None);
+    };
+    let id = uuid.to_string();
+    let frozen = state["frozen"].as_array().is_some_and(|a| a.iter().any(|u| u.as_str() == Some(&id)));
+    let muted = state["muted"][&id].as_i64().is_some_and(|until| until > chrono::Utc::now().timestamp_millis());
+    (Some(frozen), Some(muted))
 }
 
 fn xp_for_level(level: i32) -> i32 {

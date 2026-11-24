@@ -51,6 +51,10 @@ export default function ProjectModal({
     queryKey: qk(server, 'content', 'project', store, kind, id),
     queryFn: () => contentApi.project(server, store, kind, id!),
     enabled: !!id,
+    // loaded while the pointer rested on its card: opening it then needs no request (the panel's
+    // default refetches on every mount)
+    staleTime: 60_000,
+    refetchOnMount: true,
   });
 
   const p = data?.project;

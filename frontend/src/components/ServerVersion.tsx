@@ -594,11 +594,20 @@ export default function ServerVersion() {
                               builds: String(tp.builds),
                             })}
                       </Text>
-                      {updates?.[id] && (
+                      {updates?.[id] ? (
                         <Text size='sm' c='dimmed'>
                           <FontAwesomeIcon icon={faClock} />{' '}
                           {t('versions.updated', { time: relativeTime(mcjarsTime(updates[id])) })}
                         </Text>
+                      ) : (
+                        updates && (
+                          // keeps the footers of all cards at the same height
+                          <Tooltip label={t('versions.noDatesHelp', {})} multiline w={260}>
+                            <Text size='sm' c='dimmed' className='opacity-60'>
+                              <FontAwesomeIcon icon={faClock} /> {t('versions.noDates', {})}
+                            </Text>
+                          </Tooltip>
+                        )
                       )}
                     </Group>
                   </Stack>

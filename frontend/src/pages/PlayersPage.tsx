@@ -45,7 +45,7 @@ import RankTag from '../components/RankTag.tsx';
 import { PlayerHead } from '../components/Skin.tsx';
 import { api, qk } from '../lib/api.ts';
 import { useLangFns } from '../lib/gameData.ts';
-import { relativeTime, useCan, useOverview, usePlayers, useServerUuid } from '../lib/hooks.ts';
+import { lastSeen, relativeTime, useCan, useOverview, usePlayers, useServerUuid } from '../lib/hooks.ts';
 import { useLiveStream } from '../lib/stream.ts';
 import type { PlayerSummary } from '../lib/types.ts';
 import { useExtTranslations } from '../translations.ts';
@@ -133,9 +133,7 @@ function PlayerCard({ p, onMenu }: { p: PlayerSummary; onMenu?: (x: number, y: n
               </Badge>
             ) : (
               <Badge color='gray' size='sm' variant='light'>
-                {p.has_data || p.last_played || p.last_seen
-                  ? relativeTime(p.last_played ?? p.last_seen)
-                  : t('players.neverJoined', {})}
+                {p.has_data || p.last_played || p.last_seen ? relativeTime(lastSeen(p)) : t('players.neverJoined', {})}
               </Badge>
             )}
             {p.gamemode && (
@@ -247,7 +245,7 @@ function usePlayerListing(search: string, filter: Filter, sort: Sort) {
       }
     });
     const byName = (a: PlayerSummary, b: PlayerSummary) => (a.name ?? '').localeCompare(b.name ?? '');
-    const played = (p: PlayerSummary) => p.last_played ?? p.last_seen ?? 0;
+    const played = (p: PlayerSummary) => lastSeen(p) ?? 0;
     return [...list].sort((a, b) => {
       switch (sort) {
         case 'name':

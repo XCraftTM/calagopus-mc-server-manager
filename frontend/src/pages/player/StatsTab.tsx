@@ -120,14 +120,32 @@ const CUSTOM_ICONS: Record<string, string> = {
   walk_under_water_one_cm: 'turtle_helmet',
 };
 
-export function formatStat(key: string, value: number) {
+const UNITS = ['distance', 'time', 'damage', 'count'] as const;
+type Unit = (typeof UNITS)[number];
+
+/** What a general statistic counts: rows of different units are grouped and get their own bar scale. */
+function unitOf(key: string): Unit {
   const k = idPath(key);
-  if (TIME_STATS.includes(k)) return formatDuration((value / 20) * 1000);
-  if (k.endsWith('_one_cm'))
-    return value >= 100000 ? `${(value / 100000).toFixed(2)} km` : `${(value / 100).toFixed(1)} m`;
-  if (k.startsWith('damage_')) return `${(value / 20).toFixed(1)} ♥`;
-  return formatNumber(value);
+  if (TIME_STATS.includes(k)) return 'time';
+  if (k.endsWith('_one_cm')) return 'distance';
+  if (k.startsWith('damage_')) return 'damage';
+  return 'count';
 }
+
+export function formatStat(key: string, value: number) {
+  switch (unitOf(key)) {
+    case 'time':
+      return formatDuration((value / 20) * 1000);
+    case 'distance':
+      return value >= 100000 ? `${(value / 100000).toFixed(2)} km` : `${(value / 100).toFixed(1)} m`;
+    case 'damage':
+      return `${(value / 20).toFixed(1)} ♥`;
+    default:
+      return formatNumber(value);
+  }
+}
+
+const ON_FOOT = ['walk_one_cm', 'sprint_one_cm', 'crouch_one_cm', 'walk_on_water_one_cm', 'walk_under_water_one_cm'];
 
 function sum(map: Record<string, number> | undefined) {
   return Object.values(map ?? {}).reduce((a, b) => a + b, 0);
@@ -154,7 +172,13 @@ export default function StatsTab({ uuid }: { uuid: string }) {
     [t('stats.deaths', {}), formatNumber(c('deaths'))],
     [t('stats.mobKills', {}), formatNumber(c('mob_kills'))],
     [t('stats.playerKills', {}), formatNumber(c('player_kills'))],
-    [t('stats.walked', {}), formatStat('walk_one_cm', c('walk_one_cm') + c('sprint_one_cm'))],
+    [
+      t('stats.walked', {}),
+      formatStat(
+        'walk_one_cm',
+        ON_FOOT.reduce((a, k) => a + c(k), 0),
+      ),
+    ],
     [t('stats.blocksMined', {}), formatNumber(sum(get('mined')))],
     [t('stats.itemsCrafted', {}), formatNumber(sum(get('crafted')))],
     [
@@ -182,12 +206,20 @@ export default function StatsTab({ uuid }: { uuid: string }) {
           ? names.entity(k)
           : names.item(k);
     const q = search.trim().toLowerCase();
-    return entries
-      .map(([k, v]) => ({ key: k, label: label(k), value: v }))
-      .filter((r) => !q || r.label.toLowerCase().includes(q) || r.key.includes(q))
-      .sort((a, b) => b.value - a.value);
+    return (
+      entries
+        .map(([k, v]) => ({ key: k, label: label(k), value: v, unit: category === 'custom' ? unitOf(k) : 'count' }))
+        .filter((r) => !q || r.label.toLowerCase().includes(q) || r.key.includes(q))
+        // general statistics mix distances, times and counts: one group per unit, so the bars compare like with like
+        .sort((a, b) => UNITS.indexOf(a.unit) - UNITS.indexOf(b.unit) || b.value - a.value)
+    );
   }, [stats, category, search, names]);
-  const max = Math.max(1, ...rows.map((r) => r.value));
+  const max = useMemo(() => {
+    const m: Partial<Record<Unit, number>> = {};
+    for (const r of rows) m[r.unit] = Math.max(m[r.unit] ?? 1, r.value);
+    return m;
+  }, [rows]);
+  const grouped = new Set(rows.map((r) => r.unit)).size > 1;
 
   if (isLoading) return <Spinner.Centered />;
   if (error) return <Alert color='red'>{t('stats.failed', {})}</Alert>;
@@ -226,7 +258,18 @@ export default function StatsTab({ uuid }: { uuid: string }) {
       <Card withBorder p={0}>
         <Table striped highlightOnHover>
           <Table.Tbody>
-            {rows.map((r) => (
+            {rows.flatMap((r, i) => [
+              ...(grouped && rows[i - 1]?.unit !== r.unit
+                ? [
+                    <Table.Tr key={`unit-${r.unit}`} className='mcm-stat-group'>
+                      <Table.Td colSpan={4}>
+                        <Text size='xs' fw={600} c='dimmed' tt='uppercase'>
+                          {t(`stats.units.${r.unit}`, {})}
+                        </Text>
+                      </Table.Td>
+                    </Table.Tr>,
+                  ]
+                : []),
               <Table.Tr key={r.key}>
                 <Table.Td width={44}>
                   {category !== 'custom' ? (
@@ -254,7 +297,7 @@ export default function StatsTab({ uuid }: { uuid: string }) {
                 </Table.Td>
                 <Table.Td width='35%'>
                   <div className='mcm-statbar'>
-                    <span style={{ width: `${(r.value / max) * 100}%` }} />
+                    <span style={{ width: `${(r.value / (max[r.unit] ?? 1)) * 100}%` }} />
                   </div>
                 </Table.Td>
                 <Table.Td ta='right' width={140}>
@@ -262,8 +305,8 @@ export default function StatsTab({ uuid }: { uuid: string }) {
                     {category === 'custom' ? formatStat(r.key, r.value) : formatNumber(r.value)}
                   </Text>
                 </Table.Td>
-              </Table.Tr>
-            ))}
+              </Table.Tr>,
+            ])}
           </Table.Tbody>
         </Table>
       </Card>

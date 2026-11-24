@@ -48,7 +48,10 @@ export const fileSize = (n: number | null | undefined) => {
 };
 
 /** The kind being managed and its folder/loaders, for every part of the page. */
-export const KindContext = createContext<{ kind: ContentKind; target: KindTarget } | null>(null);
+/** The content kind being shown, where it goes on this server, and the server's Minecraft version. */
+export const KindContext = createContext<{ kind: ContentKind; target: KindTarget; minecraft: string | null } | null>(
+  null,
+);
 export function useKind() {
   const k = useContext(KindContext);
   if (!k) throw new Error('KindContext missing');

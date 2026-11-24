@@ -195,84 +195,95 @@ export default function InstalledList({ onChanged }: { onChanged: () => void }) 
                         {t('content.list.updateFailed', { error: i.update_error })}
                       </Text>
                     )}
-                    <Group gap='xs' mt={4}>
-                      {i.update && (
-                        <Button
-                          size='xs'
-                          leftSection={<FontAwesomeIcon icon={faCircleArrowUp} />}
-                          loading={installer.busy.has(i.file)}
-                          onClick={() => void update(i)}
-                        >
-                          {t('content.list.update', {})}
-                        </Button>
-                      )}
-                      {i.update && (i.version || i.project) && (
-                        <ChangelogButton
-                          target={{
-                            kind: i.kind,
-                            store: i.update.store,
-                            project:
-                              i.update.store === 'hangar'
-                                ? (i.project?.slug ?? i.update.project_id)
-                                : i.update.project_id,
-                            from: i.version?.id ?? null,
-                            to: i.update.id,
-                            title: i.project?.title ?? i.meta.name ?? i.file,
+                    {/* updates on the left; enable, store page and remove in the same place on every row */}
+                    <Group justify='space-between' gap='xs' mt={4}>
+                      <Group gap='xs'>
+                        {i.update && (
+                          <Button
+                            size='xs'
+                            leftSection={<FontAwesomeIcon icon={faCircleArrowUp} />}
+                            loading={installer.busy.has(i.file)}
+                            onClick={() => void update(i)}
+                          >
+                            {t('content.list.update', {})}
+                          </Button>
+                        )}
+                        {i.update && (i.version || i.project) && (
+                          <ChangelogButton
+                            target={{
+                              kind: i.kind,
+                              store: i.update.store,
+                              project:
+                                i.update.store === 'hangar'
+                                  ? (i.project?.slug ?? i.update.project_id)
+                                  : i.update.project_id,
+                              from: i.version?.id ?? null,
+                              to: i.update.id,
+                              title: i.project?.title ?? i.meta.name ?? i.file,
+                            }}
+                          />
+                        )}
+                      </Group>
+                      <Group gap='xs' wrap='nowrap'>
+                        <Switch
+                          size='sm'
+                          label={t('content.list.enable', {})}
+                          checked={i.enabled}
+                          disabled={toggling === i.file}
+                          onChange={async (e) => {
+                            const enabled = e.currentTarget.checked;
+                            setToggling(i.file);
+                            try {
+                              await contentApi.toggle(server, kind, i.file, enabled);
+                              addToast(
+                                t('content.list.toggled', {
+                                  name,
+                                  state: enabled
+                                    ? t('content.list.enabledState', {})
+                                    : t('content.list.disabledState', {}),
+                                }),
+                                'success',
+                              );
+                              refresh();
+                              onChanged();
+                            } catch (err) {
+                              addToast(httpErrorToHuman(err), 'error');
+                            } finally {
+                              setToggling(null);
+                            }
                           }}
                         />
-                      )}
-                      <Switch
-                        size='sm'
-                        label={t('content.list.enable', {})}
-                        checked={i.enabled}
-                        disabled={toggling === i.file}
-                        onChange={async (e) => {
-                          const enabled = e.currentTarget.checked;
-                          setToggling(i.file);
-                          try {
-                            await contentApi.toggle(server, kind, i.file, enabled);
-                            addToast(
-                              t('content.list.toggled', {
-                                name,
-                                state: enabled
-                                  ? t('content.list.enabledState', {})
-                                  : t('content.list.disabledState', {}),
-                              }),
-                              'success',
-                            );
-                            refresh();
-                            onChanged();
-                          } catch (err) {
-                            addToast(httpErrorToHuman(err), 'error');
-                          } finally {
-                            setToggling(null);
-                          }
-                        }}
-                      />
-                      {i.project && (
-                        <Tooltip label={t('content.openPage', {})}>
-                          <LinkIcon
-                            variant='subtle'
-                            component='a'
-                            href={i.project.url}
-                            target='_blank'
-                            rel='noreferrer'
-                            aria-label={t('content.openPage', {})}
-                          >
+                        {i.project && (
+                          <Tooltip label={t('content.openPage', {})}>
+                            <LinkIcon
+                              variant='subtle'
+                              component='a'
+                              href={i.project.url}
+                              target='_blank'
+                              rel='noreferrer'
+                              aria-label={t('content.openPage', {})}
+                            >
+                              <FontAwesomeIcon icon={faArrowUpRightFromSquare} />
+                            </LinkIcon>
+                          </Tooltip>
+                        )}
+                        {!i.project && (
+                          // keeps the remove button in the same place on every row
+                          <LinkIcon variant='subtle' aria-hidden tabIndex={-1} style={{ visibility: 'hidden' }}>
                             <FontAwesomeIcon icon={faArrowUpRightFromSquare} />
                           </LinkIcon>
+                        )}
+                        <Tooltip label={t('content.list.remove', {})}>
+                          <ActionIcon
+                            variant='subtle'
+                            color='red'
+                            onClick={() => setRemoving(i)}
+                            aria-label={t('content.list.remove', {})}
+                          >
+                            <FontAwesomeIcon icon={faTrash} />
+                          </ActionIcon>
                         </Tooltip>
-                      )}
-                      <Tooltip label={t('content.list.remove', {})}>
-                        <ActionIcon
-                          variant='subtle'
-                          color='red'
-                          onClick={() => setRemoving(i)}
-                          aria-label={t('content.list.remove', {})}
-                        >
-                          <FontAwesomeIcon icon={faTrash} />
-                        </ActionIcon>
-                      </Tooltip>
+                      </Group>
                     </Group>
                   </Stack>
                 </Group>

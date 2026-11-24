@@ -1,4 +1,4 @@
-import { faFloppyDisk, faImage, faTrash } from '@fortawesome/free-solid-svg-icons';
+import { faFloppyDisk, faTrash } from '@fortawesome/free-solid-svg-icons';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import { Text } from '@mantine/core';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -7,8 +7,9 @@ import { httpErrorToHuman } from '@/api/axios.ts';
 import Button from '@/elements/buttons/Button.tsx';
 import Group from '@/elements/layout/Group.tsx';
 import Stack from '@/elements/layout/Stack.tsx';
+import Tooltip from '@/elements/overlays/Tooltip.tsx';
 import { useToast } from '@/providers/ToastProvider.tsx';
-import { api, qk } from '../lib/api.ts';
+import { api, assetUrl, qk } from '../lib/api.ts';
 import { useServerUuid } from '../lib/hooks.ts';
 import { useExtTranslations } from '../translations.ts';
 
@@ -68,7 +69,16 @@ export default function ServerIcon({ version, onChanged }: { version: number; on
           {hasIcon ? (
             <img src={api.iconUrl(server, version)} alt='' width={64} height={64} />
           ) : (
-            <FontAwesomeIcon icon={faImage} />
+            // the game's own icon for servers without one, like the MOTD preview and the server list show
+            <Tooltip label={t('quick.world.iconDefault', {})}>
+              <img
+                src={assetUrl(server, 'assets/minecraft/textures/misc/unknown_server.png')}
+                alt=''
+                width={64}
+                height={64}
+                className='opacity-60'
+              />
+            </Tooltip>
           )}
         </span>
         <Stack gap={6}>

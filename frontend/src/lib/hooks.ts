@@ -165,6 +165,18 @@ export function relativeTime(ms: number | null | undefined, locale?: string) {
   return rtf.format(Math.round(diff / 86400 / 365), 'year');
 }
 
+/**
+ * When the player was last seen: the latest of their last login, the panel seeing them online and
+ * (on their page) the game's own logout time; the player file's last save when none is known.
+ */
+export function lastSeen(
+  p: { last_played: number | null; last_online: number | null; last_seen: number | null },
+  logout?: number | null,
+) {
+  const known = [p.last_played, p.last_online, logout].filter((v): v is number => !!v);
+  return known.length > 0 ? Math.max(...known) : p.last_seen;
+}
+
 export function formatDuration(ms: number) {
   const s = Math.floor(ms / 1000);
   const d = Math.floor(s / 86400),

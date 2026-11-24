@@ -12,6 +12,7 @@ import type {
   ContentHit,
   ContentKind,
   ContentProject,
+  ContentSearchAll,
   ContentSearchParams,
   ContentStore,
   ContentTarget,
@@ -396,6 +397,8 @@ export const contentApi = {
     ).data,
   filters: async (server: string, store: ContentStore, kind: ContentKind) =>
     (await axiosInstance.get<ContentFilters>(`${base(server)}/content/filters`, { params: { store, kind } })).data,
+  searchAll: async (server: string, params: { kind: ContentKind; query: string; sort: string }, signal?: AbortSignal) =>
+    (await axiosInstance.get<ContentSearchAll>(`${base(server)}/content/search-all`, { params, signal })).data,
   project: async (server: string, store: ContentStore, kind: ContentKind, id: string) =>
     (await axiosInstance.get<ContentProject>(`${base(server)}/content/project`, { params: { store, kind, id } })).data,
   install: async (

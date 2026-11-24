@@ -143,11 +143,12 @@ async fn get_player(state: GetState, permissions: GetPermissionManager, server: 
     let ctx = ctx(&state, server).await?;
     let mut detail = players::detail(&ctx, uuid).await.map_err(bad)?;
     // hide the IP unless the user may moderate
-    if permissions.has_server_permission(P_MODERATE).is_err()
-        && let Some(live) = detail.live.as_mut()
-        && let Some(o) = live.as_object_mut()
-    {
-        o.remove("ip");
+    if permissions.has_server_permission(P_MODERATE).is_err() {
+        for live in [detail.live.as_mut(), detail.last_live.as_mut()].into_iter().flatten() {
+            if let Some(o) = live.as_object_mut() {
+                o.remove("ip");
+            }
+        }
     }
     json(detail)
 }
@@ -186,11 +187,12 @@ async fn live_stream(state: GetState, permissions: GetPermissionManager, server:
     let moderate = permissions.has_server_permission(P_MODERATE).is_ok();
     let body = crate::stream::open(&state, &ctx.server, topics, move |topic, v| {
         let mut v = v.clone();
-        if !moderate
-            && matches!(topic, Topic::Player(_))
-            && let Some(live) = v.get_mut("live").and_then(|l| l.as_object_mut())
-        {
-            live.remove("ip");
+        if !moderate && matches!(topic, Topic::Player(_)) {
+            for key in ["live", "last_live"] {
+                if let Some(live) = v.get_mut(key).and_then(|l| l.as_object_mut()) {
+                    live.remove("ip");
+                }
+            }
         }
         v
     });
@@ -1371,6 +1373,25 @@ async fn content_search(state: GetState, permissions: GetPermissionManager, serv
 }
 
 #[derive(Deserialize)]
+struct SearchAllQuery {
+    kind: content::Kind,
+    #[serde(default)]
+    query: String,
+    #[serde(default)]
+    sort: String,
+}
+
+/// One search across every store, merged into one list of projects.
+async fn content_search_all(state: GetState, permissions: GetPermissionManager, server: GetServer, Query(q): Query<SearchAllQuery>) -> ApiResponseResult {
+    permissions.has_server_permission(P_CONTENT)?;
+    if q.query.len() > 200 {
+        return ApiResponse::error("query: at most 200 characters").ok();
+    }
+    let ctx = ctx(&state, server).await?;
+    json(content::search_all(&ctx, q.kind, &q.query, &q.sort).await.map_err(|e| bad(format!("{e:#}")))?)
+}
+
+#[derive(Deserialize)]
 struct FiltersQuery {
     store: content::Store,
     kind: content::Kind,
@@ -1868,6 +1889,7 @@ pub fn router(state: &State) -> OpenApiRouter<State> {
         .route("/content/settings", axum::routing::put(content_settings))
         .route("/content/installed", get(content_installed))
         .route("/content/search", get(content_search))
+        .route("/content/search-all", get(content_search_all))
         .route("/content/filters", get(content_filters))
         .route("/content/project", get(content_project))
         .route("/content/install", post(content_install))

@@ -1,7 +1,7 @@
 //! [Hangar](https://hangar.papermc.io/api-docs) (PaperMC's plugin repository; Paper, Velocity and
 //! Waterfall plugins).
 
-use super::{Dependency, Download, Hit, SearchPage, Store, VersionInfo, cached, http};
+use super::{Dependency, Download, Hit, SearchPage, Store, VersionInfo, cached, cached_stale, http};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -50,6 +50,8 @@ fn project_hit(p: &serde_json::Value) -> Option<Hit> {
         downloadable: true,
         installed: None,
         compatible: true,
+        supports_server: None,
+        newest_version: None,
     })
 }
 
@@ -91,7 +93,8 @@ pub async fn search(client: &reqwest::Client, state: &shared::State, p: &SearchP
         url.push_str(&format!("&category={}", p.category));
     }
     let key = format!("dev.xcrafttm.mcmanager::hangar::search::{url}");
-    let raw: Raw = cached(state, &key, 300, false, || async { Ok(Raw(http::get_json(client, &url, &[]).await?)) }).await?;
+    let owned = client.clone();
+    let raw: Raw = cached_stale(state, &key, 300, move || async move { Ok(Raw(http::get_json(&owned, &url, &[]).await?)) }).await?;
     Ok(SearchPage {
         total: raw.0["pagination"]["count"].as_u64().unwrap_or(0),
         hits: raw.0["result"].as_array().map(|r| r.iter().filter_map(project_hit).collect()).unwrap_or_default(),

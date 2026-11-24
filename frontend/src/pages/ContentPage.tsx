@@ -58,7 +58,7 @@ export default function ContentPage() {
 
   const kt = kinds.find((k) => k.kind === kindParam) ?? kinds[0];
   const tab = params.get('tab') === 'installed' ? 'installed' : 'browse';
-  const { data: installed } = useQuery({
+  const { data: installed, isLoading: installedLoading } = useQuery({
     queryKey: qk(server, 'content', 'installed', kt?.kind),
     queryFn: () => contentApi.installed(server, kt!.kind, true),
     enabled: !!kt && !CATALOG_KINDS.includes(kt.kind),
@@ -178,7 +178,7 @@ export default function ContentPage() {
           {!kt ? (
             <Alert color='gray'>{t('content.noKinds', {})}</Alert>
           ) : (
-            <KindContext.Provider value={{ kind: kt.kind, target: kt }}>
+            <KindContext.Provider value={{ kind: kt.kind, target: kt, minecraft: target.minecraft_version }}>
               <InstallerProvider onChanged={() => setChanged(true)}>
                 {kinds.length > 1 && (
                   <SegmentedControl
@@ -210,6 +210,11 @@ export default function ContentPage() {
                           installed ? (
                             <Badge size='sm' variant='light' color={updates ? 'yellow' : 'gray'}>
                               {updates ? t('content.list.updates', { count: String(updates) }) : installed.length}
+                            </Badge>
+                          ) : installedLoading ? (
+                            // the count's place while it loads, so the tab doesn't grow under the pointer
+                            <Badge size='sm' variant='light' color='gray'>
+                              …
                             </Badge>
                           ) : null
                         }

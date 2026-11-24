@@ -2,7 +2,7 @@
 //! its own). Free resources hosted on SpigotMC can be downloaded; premium and externally hosted ones
 //! link to their page.
 
-use super::{Download, Hit, SearchPage, Store, VersionInfo, cached, http};
+use super::{Download, Hit, SearchPage, Store, VersionInfo, cached, cached_stale, http};
 use serde::{Deserialize, Serialize};
 
 const API: &str = "https://api.spiget.org/v2";
@@ -38,6 +38,8 @@ fn hit(r: &serde_json::Value) -> Option<Hit> {
         downloadable,
         installed: None,
         compatible: true,
+        supports_server: None,
+        newest_version: None,
     })
 }
 
@@ -131,8 +133,9 @@ pub async fn search(client: &reqwest::Client, state: &shared::State, p: &SearchP
         (format!("{API}/resources/free?{paging}"), false, false)
     };
     let key = format!("dev.xcrafttm.mcmanager::spigot::search3::{url}");
-    let raw: Raw = cached(state, &key, 300, false, || async {
-        match http::get_json_with_header::<serde_json::Value>(client, &url, "x-total").await {
+    let owned = client.clone();
+    let raw: Raw = cached_stale(state, &key, 300, move || async move {
+        match http::get_json_with_header::<serde_json::Value>(&owned, &url, "x-total").await {
             Ok((v, total)) => {
                 // /resources/for wraps the list
                 let hits = if v.is_array() { v } else { v["match"].clone() };

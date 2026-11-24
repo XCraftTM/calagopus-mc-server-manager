@@ -33,6 +33,7 @@ import Switch from '@/elements/input/Switch.tsx';
 import TextInput from '@/elements/input/TextInput.tsx';
 import Stack from '@/elements/layout/Stack.tsx';
 import { Modal } from '@/elements/modals/Modal.tsx';
+import Tooltip from '@/elements/overlays/Tooltip.tsx';
 import { useToast } from '@/providers/ToastProvider.tsx';
 import FormattedInput, { useMiniMessage } from '../../components/FormattedInput.tsx';
 import FormFooter from '../../components/FormFooter.tsx';
@@ -80,6 +81,8 @@ export interface ActionDef {
   label: string;
   danger?: boolean;
   disabled?: boolean;
+  /** why it is disabled, shown on hover */
+  reason?: string;
   /** frequent ones go on the top level of the list's menu */
   quick?: boolean;
   run: () => void;
@@ -105,8 +108,8 @@ export function targetFromDetail(detail: PlayerDetail): ActionTarget {
     banned: !!detail.summary.banned,
     opped: detail.summary.op_level !== null,
     whitelisted: detail.summary.whitelisted,
-    frozen: !!live.frozen,
-    muted: !!live.muted,
+    frozen: !!(detail.frozen ?? live.frozen),
+    muted: !!(detail.muted ?? live.muted),
   };
 }
 
@@ -173,6 +176,7 @@ export function usePlayerActions() {
     const out: ActionDef[] = [];
     const add = (def: Omit<ActionDef, 'id'> & { id?: string }) => out.push({ id: def.label, ...def });
     const off = !tg.online;
+    const needsOnline = off ? t('actions.needsOnline', {}) : undefined;
     if (can.edit) {
       add({
         section: 'player',
@@ -180,6 +184,7 @@ export function usePlayerActions() {
         icon: faCommentDots,
         label: t('actions.message', {}),
         disabled: off,
+        reason: needsOnline,
         quick: true,
         run: () => open(tg, 'message'),
       });
@@ -189,6 +194,7 @@ export function usePlayerActions() {
         icon: faHeading,
         label: t('actions.showTitle', {}),
         disabled: off,
+        reason: needsOnline,
         quick: true,
         run: () => open(tg, 'title'),
       });
@@ -198,6 +204,7 @@ export function usePlayerActions() {
         icon: faWindowMinimize,
         label: t('actions.actionBar', {}),
         disabled: off,
+        reason: needsOnline,
         run: () => open(tg, 'action_bar'),
       });
       if (!tg.proxy) {
@@ -235,6 +242,7 @@ export function usePlayerActions() {
           label: t('actions.kill', {}),
           danger: true,
           disabled: off,
+          reason: needsOnline,
           run: () => open(tg, 'kill'),
         });
         add({
@@ -243,6 +251,7 @@ export function usePlayerActions() {
           icon: faLocationArrow,
           label: t('actions.teleportToPlayer', {}),
           disabled: off,
+          reason: needsOnline,
           run: () => open(tg, 'teleport_to_player'),
         });
         add({
@@ -251,6 +260,7 @@ export function usePlayerActions() {
           icon: faHouse,
           label: t('actions.teleportToSpawn', {}),
           disabled: off || !tg.plugin,
+          reason: needsOnline ?? (tg.plugin ? undefined : t('actions.needsHelper', {})),
           run: () => void run(tg, { action: 'teleport_to_spawn' }),
         });
         add({
@@ -259,6 +269,7 @@ export function usePlayerActions() {
           icon: faBolt,
           label: t('actions.strike', {}),
           disabled: off,
+          reason: needsOnline,
           run: () => void run(tg, { action: 'strike' }),
         });
       } else {
@@ -268,6 +279,7 @@ export function usePlayerActions() {
           icon: faNetworkWired,
           label: t('actions.sendToServer', {}),
           disabled: off,
+          reason: needsOnline,
           run: () => open(tg, 'send_to_server'),
         });
       }
@@ -313,6 +325,7 @@ export function usePlayerActions() {
         icon: faDoorOpen,
         label: t('actions.kick', {}),
         disabled: off,
+        reason: needsOnline,
         quick: true,
         run: () => open(tg, 'kick'),
       });
@@ -344,6 +357,7 @@ export function usePlayerActions() {
           label: t('actions.banIp', {}),
           danger: true,
           disabled: off,
+          reason: needsOnline,
           run: () => open(tg, 'ban_ip'),
         });
       }
@@ -490,7 +504,7 @@ export function usePlayerActions() {
 }
 
 function Action({ def }: { def: ActionDef }) {
-  return (
+  const button = (
     <Button
       variant='light'
       color={def.danger ? 'red' : undefined}
@@ -501,6 +515,14 @@ function Action({ def }: { def: ActionDef }) {
     >
       {def.label}
     </Button>
+  );
+  // a disabled button gets no hover events: the tooltip sits on a wrapper
+  return def.disabled && def.reason ? (
+    <Tooltip label={def.reason}>
+      <div className='grid'>{button}</div>
+    </Tooltip>
+  ) : (
+    button
   );
 }
 

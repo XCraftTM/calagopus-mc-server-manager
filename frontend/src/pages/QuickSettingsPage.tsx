@@ -1,6 +1,7 @@
 import {
   faArrowDown,
   faArrowUp,
+  faCopy,
   faEarthEurope,
   faFloppyDisk,
   faGamepad,
@@ -21,7 +22,7 @@ import {
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import { Text, Textarea } from '@mantine/core';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useRef, useState } from 'react';
+import { Children, useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router';
 import { httpErrorToHuman } from '@/api/axios.ts';
 import sendPowerAction from '@/api/server/sendPowerAction.ts';
@@ -42,6 +43,7 @@ import Tooltip from '@/elements/overlays/Tooltip.tsx';
 import Code from '@/elements/typography/Code.tsx';
 import { useKeyboardShortcut } from '@/plugins/quick-actions/useKeyboardShortcuts.ts';
 import { useServerCan } from '@/plugins/usePermissions.ts';
+import { usePageBreakpoint } from '@/plugins/viewport/usePageBreakpoint.ts';
 import { useToast } from '@/providers/ToastProvider.tsx';
 import McText from '../components/McText.tsx';
 import MotdPreview from '../components/MotdPreview.tsx';
@@ -71,6 +73,12 @@ function Row({ label, children }: { label: string; children: React.ReactNode }) 
 }
 
 const bytes = (n?: number) => (n === undefined ? '—' : `${(n / 1024 / 1024).toFixed(0)} MiB`);
+
+/**
+ * Fields side by side line up when their explanation goes below them (like the switches'): above, a longer
+ * one pushed its field further down than its neighbour's.
+ */
+const FIELD_ORDER: ('label' | 'input' | 'description' | 'error')[] = ['label', 'input', 'description', 'error'];
 
 function SettingInput({
   name: plainName,
@@ -124,6 +132,7 @@ function SettingInput({
         <NumberInput
           label={name}
           description={description}
+          inputWrapperOrder={FIELD_ORDER}
           min={kind.min}
           max={kind.max}
           value={value === '' ? '' : Number(value)}
@@ -135,6 +144,7 @@ function SettingInput({
         <Select
           label={name}
           description={description}
+          inputWrapperOrder={FIELD_ORDER}
           value={value}
           onChange={(v) => v && onChange(v)}
           data={kind.options.map((o) => ({
@@ -160,10 +170,10 @@ function SettingInput({
               value={value}
               onChange={(e) => onChange(e.currentTarget.value)}
             />
-            {motdPreview?.(parseFormatted(value, { miniMessage: true }))}
             <Text size='xs' c='dimmed'>
               {t('quick.proxy.motdHint', {})}
             </Text>
+            {motdPreview?.(parseFormatted(value, { miniMessage: true }))}
           </Stack>
         );
       return (
@@ -187,10 +197,11 @@ function SettingInput({
           />
           {setting.key === 'motd' && (
             <>
-              {motdPreview?.(value)}
+              {/* the hint belongs to the field, above the preview and its font switch */}
               <Text size='xs' c='dimmed'>
                 {t('format.hint', {})}
               </Text>
+              {motdPreview?.(value)}
             </>
           )}
         </Stack>
@@ -316,6 +327,28 @@ function BackendServers({
 
 /** server.properties keys and game rules people change most, applied live where the game can. */
 type SectionId = 'general' | 'gameplay' | 'world' | 'access' | 'performance' | 'ping' | 'advanced';
+
+/**
+ * Cards in two columns on wide screens, each column stacked on its own: in a grid a short card left a gap
+ * below it when its neighbour was taller. Cards alternate left and right, in order.
+ */
+/** What the server's TPS values average over, by how many it reports (Paper: 3, some forks add the last 5 s). */
+const TPS_WINDOWS: Record<number, string[]> = {
+  3: ['1 min', '5 min', '15 min'],
+  4: ['5 s', '1 min', '5 min', '15 min'],
+};
+
+function TwoColumns({ children }: { children: React.ReactNode }) {
+  const wide = usePageBreakpoint('xl');
+  const cards = Children.toArray(children).filter(Boolean);
+  if (!wide) return <Stack>{cards}</Stack>;
+  return (
+    <div className='grid grid-cols-2 gap-4 items-start'>
+      <Stack>{cards.filter((_, i) => i % 2 === 0)}</Stack>
+      <Stack>{cards.filter((_, i) => i % 2 === 1)}</Stack>
+    </div>
+  );
+}
 
 const SECTION_ICONS: Record<SectionId, IconDefinition> = {
   general: faSliders,
@@ -460,7 +493,7 @@ function SettingsForm({ icon, online, usesPacks }: { icon: boolean; online: numb
           </Stack>
         </Alert>
       )}
-      <div className='grid grid-cols-1 xl:grid-cols-2 gap-4 items-start'>
+      <TwoColumns>
         {sections(
           data.properties.map((p) => p.key),
           !!data.proxy,
@@ -503,11 +536,11 @@ function SettingsForm({ icon, online, usesPacks }: { icon: boolean; online: numb
           </TitleCard>
         ))}
         {data.proxy && (
-          <TitleCard title={t('quick.proxy.servers', {})} icon={<FontAwesomeIcon icon={faServer} />}>
+          <TitleCard key='servers' title={t('quick.proxy.servers', {})} icon={<FontAwesomeIcon icon={faServer} />}>
             <BackendServers servers={servers} order={order} onServers={setServers} onOrder={setOrder} />
           </TitleCard>
         )}
-      </div>
+      </TwoColumns>
       <Stack gap={6}>
         <Group gap='xs'>
           <Button
@@ -658,7 +691,19 @@ export default function QuickSettingsPage() {
                     <Row label={t('overview.jar', {})}>{info.jar ? <Code>{info.jar}</Code> : '—'}</Row>
                     {info.jar_sha256 && (
                       <Row label='SHA-256'>
-                        <Code>{info.jar_sha256.slice(0, 16)}…</Code>
+                        <Group gap={4} wrap='nowrap'>
+                          <Tooltip label={<span className='font-mono'>{info.jar_sha256}</span>} maw='none'>
+                            <Code>{info.jar_sha256.slice(0, 16)}…</Code>
+                          </Tooltip>
+                          <ActionIcon
+                            size='xs'
+                            variant='subtle'
+                            aria-label={t('common.copy', {})}
+                            onClick={() => navigator.clipboard?.writeText(info.jar_sha256!)}
+                          >
+                            <FontAwesomeIcon icon={faCopy} />
+                          </ActionIcon>
+                        </Group>
                       </Row>
                     )}
                     <Text size='xs' c='dimmed'>
@@ -707,9 +752,14 @@ export default function QuickSettingsPage() {
                     <Stack gap='xs'>
                       {tps !== undefined && (
                         <Row label='TPS'>
-                          <Badge color={tps >= 19 ? 'green' : tps >= 15 ? 'yellow' : 'red'}>
-                            {live.tps!.map((v) => v.toFixed(1)).join(' / ')}
-                          </Badge>
+                          <Tooltip
+                            label={TPS_WINDOWS[live.tps!.length]?.join(' / ') ?? ''}
+                            disabled={!TPS_WINDOWS[live.tps!.length]}
+                          >
+                            <Badge color={tps >= 19 ? 'green' : tps >= 15 ? 'yellow' : 'red'}>
+                              {live.tps!.map((v) => v.toFixed(1)).join(' / ')}
+                            </Badge>
+                          </Tooltip>
                         </Row>
                       )}
                       {live.mspt !== undefined && <Row label='MSPT'>{live.mspt.toFixed(1)} ms</Row>}

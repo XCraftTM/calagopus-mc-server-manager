@@ -50,7 +50,7 @@ import ServerListEditor, { LIST_FILES } from '../components/ServerListEditor.tsx
 import { configsApi, qk } from '../lib/api.ts';
 import { useCan, useServerUuid } from '../lib/hooks.ts';
 import type { ConfigDirEntry, ConfigEntry, ConfigFormat, ConfigValue, NbtNode } from '../lib/types.ts';
-import { useExtTranslations } from '../translations.ts';
+import { unsavedChanges, useExtTranslations } from '../translations.ts';
 
 const LANGUAGE: Record<ConfigFormat, string> = {
   yaml: 'yaml',
@@ -155,6 +155,9 @@ function Browser({ selected, onSelect }: { selected: string; onSelect: (e: Confi
 
 type Scalar = string | number | boolean | null;
 
+/** One width for every value field (numbers, choices, text), so the column lines up. */
+const VALUE_WIDTH = 'w-64';
+
 function ScalarInput({
   kind,
   value,
@@ -176,7 +179,7 @@ function ScalarInput({
       return (
         <NumberInput
           size='xs'
-          className={className ?? 'w-40'}
+          className={className ?? VALUE_WIDTH}
           min={entry?.min ?? undefined}
           max={entry?.max ?? undefined}
           decimalScale={kind === 'int' ? 0 : 6}
@@ -188,7 +191,7 @@ function ScalarInput({
       return (
         <TextInput
           size='xs'
-          className={className ?? 'w-72'}
+          className={className ?? VALUE_WIDTH}
           value={value === null ? '' : String(value)}
           onChange={(e) => onChange(e.currentTarget.value)}
         />
@@ -215,7 +218,7 @@ function ValueInput({
     return (
       <Select
         size='xs'
-        className='w-48'
+        className={VALUE_WIDTH}
         value={current}
         onChange={(v) => v !== null && onChange(asNumber ? Number(v) : v)}
         data={entry.choices}
@@ -757,7 +760,7 @@ function ConfigEditor({ path, onTable }: { path: string; onTable?: () => void })
             </Button>
             {tab !== 'text' && (
               <Text size='xs' c='dimmed'>
-                {t('worlds.changes', { count: String(changes.length) })}
+                {unsavedChanges(t, changes.length)}
               </Text>
             )}
           </Group>

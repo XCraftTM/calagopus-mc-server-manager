@@ -51,7 +51,7 @@ import { useGameLang, useLangFns } from '../lib/gameData.ts';
 import { relativeTime, useCan, useOverview, useServerUuid } from '../lib/hooks.ts';
 import { useLiveStream } from '../lib/stream.ts';
 import type { WorldEntry, WorldGroup, WorldGroupStats, WorldRule } from '../lib/types.ts';
-import { useExtTranslations } from '../translations.ts';
+import { unsavedChanges, useExtTranslations } from '../translations.ts';
 
 const CATEGORIES = ['player', 'mobs', 'spawning', 'drops', 'updates', 'chat', 'misc', 'other'] as const;
 
@@ -249,8 +249,12 @@ function GameRules({ world, group, syncOn }: { world: WorldEntry; group: WorldGr
       const r = await api.saveWorldRules(server, world.id, changed, sync);
       addToast(
         r.live
-          ? t('worlds.appliedLive', { count: String(r.worlds.length) })
-          : t('worlds.savedFiles', { count: String(r.worlds.length) }),
+          ? r.worlds.length === 1
+            ? t('worlds.appliedLiveOne', {})
+            : t('worlds.appliedLive', { count: String(r.worlds.length) })
+          : r.worlds.length === 1
+            ? t('worlds.savedFilesOne', {})
+            : t('worlds.savedFiles', { count: String(r.worlds.length) }),
         'success',
       );
       for (const w of group.worlds) await client.invalidateQueries({ queryKey: qk(server, 'world-rules', w.id) });
@@ -387,7 +391,7 @@ function GameRules({ world, group, syncOn }: { world: WorldEntry; group: WorldGr
             {t('common.reset', {})}
           </Button>
           <Text size='xs' c='dimmed'>
-            {t('worlds.changes', { count: String(Object.keys(changed).length) })}
+            {unsavedChanges(t, Object.keys(changed).length)}
           </Text>
         </Group>
       </div>
@@ -715,7 +719,11 @@ export default function WorldsPage() {
                   <SeedRow world={current.w} running={data.running} />
                   {current.w.players !== null && (
                     <Text size='sm' c='dimmed'>
-                      {t('worlds.players', { count: String(current.w.players) })}
+                      {current.w.players === 0
+                        ? t('worlds.playersNone', {})
+                        : current.w.players === 1
+                          ? t('worlds.playersOne', {})
+                          : t('worlds.players', { count: String(current.w.players) })}
                     </Text>
                   )}
                 </Group>

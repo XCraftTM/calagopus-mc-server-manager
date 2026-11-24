@@ -72,7 +72,8 @@
 /* inventory */
 .mcm-inventory-card {
   display: flex;
-  justify-content: center;
+  /* Mantine's card is a column: centre across it (safe: a wider inventory scrolls instead of clipping) */
+  align-items: safe center;
   overflow-x: auto;
   container-type: inline-size;
 }
@@ -748,6 +749,23 @@
   background: #3c3c3c;
 }
 
+/* a field label with an info icon (the explanation in a tooltip) */
+.mcm-help-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.mcm-help-icon {
+  font-size: 0.8em;
+  opacity: 0.6;
+  cursor: help;
+}
+
+/* statistics: the unit headings of the general list */
+.mcm-stat-group td {
+  background: var(--mantine-color-default-hover);
+}
+
 /* player actions as buttons */
 .mcm-action-grid {
   display: grid;
@@ -1204,6 +1222,19 @@
 .mcm-hit {
   height: 100%;
 }
+/* the stores a merged result is in: the one Install uses stands out */
+.mcm-source {
+  padding: 0;
+  border: none;
+  background: none;
+  cursor: pointer;
+  opacity: 0.55;
+  transition: opacity 0.15s;
+}
+.mcm-source:hover,
+.mcm-source-main {
+  opacity: 1;
+}
 .mcm-hit-body {
   height: 100%;
 }
@@ -1407,7 +1438,8 @@
   display: flex;
   flex-direction: column;
   gap: 12px;
-  padding-top: 44px;
+  /* level with the inventory card: the height of the tabs plus the panel's top padding */
+  padding-top: 53px;
 }
 .mcm-inv-buttons {
   display: flex;

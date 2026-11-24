@@ -89,10 +89,10 @@ export default function LocationTab({ detail }: { detail: PlayerDetail }) {
 
   const place = (label: string, loc: Location | null, icon: typeof faBed) =>
     loc && (
-      <Group justify='space-between' wrap='nowrap'>
-        <Group gap='xs' wrap='nowrap'>
-          <FontAwesomeIcon icon={icon} />
-          <div>
+      <Group justify='space-between' wrap='nowrap' gap='xs'>
+        <Group gap='xs' wrap='nowrap' className='min-w-0'>
+          <FontAwesomeIcon icon={icon} className='shrink-0' />
+          <div className='min-w-0'>
             <Text size='sm'>{label}</Text>
             <Text
               size='xs'
@@ -104,6 +104,7 @@ export default function LocationTab({ detail }: { detail: PlayerDetail }) {
           <Button
             size='xs'
             variant='light'
+            className='shrink-0'
             onClick={() => teleport({ ...loc, x: loc.x + 0.5, z: loc.z + 0.5, y: loc.y + 1 })}
           >
             {t('location.teleportHere', {})}
@@ -130,7 +131,8 @@ export default function LocationTab({ detail }: { detail: PlayerDetail }) {
             markers={markers}
             center={here.dimension === shown ? [here.pos[0], here.pos[2]] : undefined}
             initialZoom={2}
-            height={520}
+            // as tall as the cards beside it on wide screens, without pushing them off a short one
+            height='clamp(420px, calc(100vh - 400px), 760px)'
             onPick={editable ? (x, z) => setTarget({ dimension: shown, x, y: '', z }) : undefined}
             pickLabel={t('location.pick', {})}
           />

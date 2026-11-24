@@ -46,12 +46,18 @@ impl ColorTable {
 
     /// Final color of a block in a biome; `None` for air / unknown fully transparent blocks.
     pub fn color(&self, block: &str, biome: &str) -> Option<[u8; 4]> {
-        let c = self.blocks.get(block)?;
-        if c.rgba[3] == 0 {
-            return None;
-        }
+        Some(self.tinted(self.block(block)?, biome))
+    }
+
+    /// A block's untinted colour, `None` for unknown and fully transparent blocks.
+    pub fn block(&self, block: &str) -> Option<BlockColor> {
+        self.blocks.get(block).copied().filter(|c| c.rgba[3] != 0)
+    }
+
+    /// The block colour with the biome's tint applied.
+    pub fn tinted(&self, c: BlockColor, biome: &str) -> [u8; 4] {
         let tint = match c.tint {
-            Tint::None => return Some(c.rgba),
+            Tint::None => return c.rgba,
             Tint::Grass => self.biome(biome).grass,
             Tint::Foliage => self.biome(biome).foliage,
             Tint::DryFoliage => self.biome(biome).dry_foliage,
@@ -59,7 +65,7 @@ impl ColorTable {
             Tint::Fixed(rgb) => rgb,
         };
         let mul = |ch: u8, shift: u32| ((ch as u32 * ((tint >> shift) & 0xff)) / 255) as u8;
-        Some([mul(c.rgba[0], 16), mul(c.rgba[1], 8), mul(c.rgba[2], 0), c.rgba[3]])
+        [mul(c.rgba[0], 16), mul(c.rgba[1], 8), mul(c.rgba[2], 0), c.rgba[3]]
     }
 }
 

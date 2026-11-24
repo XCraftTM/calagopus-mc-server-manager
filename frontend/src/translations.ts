@@ -26,6 +26,7 @@ const translations = defineTranslations({
       reset: 'Reset',
       save: 'Save',
       search: 'Search…',
+      copy: 'Copy',
       unknown: 'Unknown',
     },
     toast: {
@@ -188,6 +189,8 @@ const translations = defineTranslations({
       sourceLive: 'Live data',
       sourceSaved: 'Saved data from {time}',
       sourceNone: 'No saved data',
+      lastSession: 'Last online {time}:',
+      lastSessionHelp: 'What the helper reported when the player was last online ({time}).',
       ping: 'Ping',
       client: 'Client',
       locale: 'Language',
@@ -221,6 +224,8 @@ const translations = defineTranslations({
       teleportToPlayer: 'Teleport to player…',
       teleportToSpawn: 'Teleport to spawn',
       strike: 'Strike with lightning',
+      needsOnline: 'Only while the player is online',
+      needsHelper: 'Needs the helper plugin or mod',
       kill: 'Kill',
       sendToServer: 'Send to server…',
       kick: 'Kick…',
@@ -391,7 +396,7 @@ const translations = defineTranslations({
       deaths: 'Deaths',
       mobKills: 'Mob kills',
       playerKills: 'Player kills',
-      walked: 'Distance walked',
+      walked: 'Distance on foot',
       blocksMined: 'Blocks mined',
       itemsCrafted: 'Items crafted',
       blocksPlaced: 'Blocks & items used',
@@ -409,6 +414,12 @@ const translations = defineTranslations({
         dropped: 'Dropped',
         killed: 'Killed',
         killed_by: 'Killed by',
+      },
+      units: {
+        distance: 'Distances',
+        time: 'Times',
+        damage: 'Damage',
+        count: 'Counts',
       },
     },
     advancements: {
@@ -597,10 +608,14 @@ const translations = defineTranslations({
       modified: 'Changed (default: {default})',
       resetDefault: 'Back to the default ({default})',
       noRules: 'No game rule matches.',
-      changes: '{count} unsaved change(s)',
+      changes: '{count} unsaved changes',
+      changesOne: 'One unsaved change',
+      changesNone: 'No unsaved changes',
       saveSync: 'Save for {count} worlds',
-      appliedLive: 'Applied in game ({count} world(s)).',
-      savedFiles: 'Saved for {count} world(s); takes effect on the next start.',
+      appliedLive: 'Applied in game ({count} worlds).',
+      appliedLiveOne: 'Applied in game.',
+      savedFiles: 'Saved for {count} worlds; takes effect on the next start.',
+      savedFilesOne: 'Saved; takes effect on the next start.',
       categories: {
         player: 'Player',
         mobs: 'Mobs',
@@ -747,7 +762,9 @@ const translations = defineTranslations({
         spawnChunkRadius: 'How many chunks around the world spawn stay loaded.',
         entitiesWithPassengersCanUsePortals: 'Whether mobs and vehicles with riders can travel through portals.',
       },
-      players: '{count} player(s) here',
+      players: '{count} players here',
+      playersOne: 'One player here',
+      playersNone: 'Nobody here',
       create: 'Create world',
       createButton: 'Create',
       createHelp:
@@ -958,6 +975,12 @@ const translations = defineTranslations({
       installedVersion: 'Installed {version}',
       disabledBadge: 'Disabled',
       unsupported: 'Not for this server',
+      upTo: 'Up to {version}',
+      notForVersion: 'Not published for {version}',
+      installsFrom: 'Install takes it from here',
+      alsoIn: 'Also here ({downloads} downloads)',
+      showMore: 'Show all {count}',
+      loadMoreFailed: 'Could not load more: try again',
       notDownloadable: 'Download on the website',
       openPage: 'Open page',
       projectTabs: { description: 'Description', gallery: 'Gallery ({count})', versions: 'Versions ({count})' },
@@ -997,8 +1020,6 @@ const translations = defineTranslations({
         spigotHint:
           'SpigotMC filters one thing per request (search, tested version or category); the others narrow the page, so some pages show fewer resources.',
       },
-      prev: 'Previous',
-      next: 'Next',
       versions: 'Versions',
       recommended: 'Recommended',
       allVersions: 'Show incompatible versions',
@@ -1183,6 +1204,7 @@ const translations = defineTranslations({
         saved: 'Saved to the world files.',
         icon: 'Server icon',
         iconHelp: 'Shown in the multiplayer list. Any image is scaled to 64×64.',
+        iconDefault: "No icon yet: players see the game's default icon.",
         upload: 'Upload image',
         removeIcon: 'Remove',
         iconSaved: 'Server icon saved.',
@@ -1431,6 +1453,8 @@ const translations = defineTranslations({
       unsupportedHelp: 'mcjars.app marks this version as no longer supported by the software.',
       experimentalBuild: 'Experimental build',
       updated: 'Updated {time}',
+      noDates: 'Update date unknown',
+      noDatesHelp: 'mcjars.app has no build dates for this software.',
       released: 'Released {date}',
       lastBuild: 'Newest build {build}',
       homepage: 'Website',
@@ -1578,3 +1602,12 @@ const translations = defineTranslations({
 export const useExtTranslations = translations.useTranslations.bind(translations);
 export const getExtTranslations = translations.getTranslations.bind(translations);
 export default translations;
+
+type Translate = ReturnType<typeof useExtTranslations>['t'];
+
+/** "No / One / 3 unsaved changes" under a settings form. */
+export function unsavedChanges(t: Translate, count: number) {
+  if (count === 0) return t('worlds.changesNone', {});
+  if (count === 1) return t('worlds.changesOne', {});
+  return t('worlds.changes', { count: String(count) });
+}

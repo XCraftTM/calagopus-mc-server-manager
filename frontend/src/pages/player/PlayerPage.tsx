@@ -28,6 +28,7 @@ import RankTag from '../../components/RankTag.tsx';
 import { PlayerHead } from '../../components/Skin.tsx';
 import { qk } from '../../lib/api.ts';
 import { relativeTime, useCan, usePlayer, usePlayers, useServerUuid } from '../../lib/hooks.ts';
+import { formatDateTime } from '../../lib/locale.ts';
 import { useExtTranslations } from '../../translations.ts';
 import AdvancementsTab from './AdvancementsTab.tsx';
 import HistoryTab from './HistoryTab.tsx';
@@ -67,6 +68,11 @@ export default function PlayerDetail({ player }: { player: string }) {
 
   const name = data?.summary.name ?? data?.data?.name ?? null;
   const live = data?.live;
+  // offline: what the helper sent when the player was last online, shown as such
+  const session = live ?? data?.last_live ?? null;
+  const lastSession = !live && !!data?.last_live;
+  const frozen = data?.frozen ?? live?.frozen;
+  const muted = data?.muted ?? live?.muted;
 
   return (
     <Stack className='min-w-0'>
@@ -122,8 +128,8 @@ export default function PlayerDetail({ player }: { player: string }) {
                       <Badge color='red'>{t('players.banned', {})}</Badge>
                     </Tooltip>
                   )}
-                  {live?.frozen && <Badge color='cyan'>{t('player.frozen', {})}</Badge>}
-                  {live?.muted && <Badge color='orange'>{t('player.muted', {})}</Badge>}
+                  {frozen && <Badge color='cyan'>{t('player.frozen', {})}</Badge>}
+                  {muted && <Badge color='orange'>{t('player.muted', {})}</Badge>}
                 </Group>
                 <Group gap={4}>
                   <Text size='xs' c='dimmed' ff='monospace'>
@@ -138,7 +144,7 @@ export default function PlayerDetail({ player }: { player: string }) {
                     <FontAwesomeIcon icon={faCopy} />
                   </ActionIcon>
                 </Group>
-                <Group gap='md'>
+                <Group gap='md' className='mcm-player-meta'>
                   <Text size='xs' c='dimmed'>
                     {data.source === 'live'
                       ? t('player.sourceLive', {})
@@ -146,18 +152,30 @@ export default function PlayerDetail({ player }: { player: string }) {
                         ? t('player.sourceSaved', { time: relativeTime(data.saved_at) })
                         : t('player.sourceNone', {})}
                   </Text>
-                  {live?.ping !== undefined && (
-                    <Text size='xs' c='dimmed'>{`${t('player.ping', {})}: ${live.ping} ms`}</Text>
+                  {lastSession && (
+                    <Tooltip label={t('player.lastSessionHelp', { time: formatDateTime(data.last_live_at!) })}>
+                      <Text size='xs' c='dimmed' fw={600}>
+                        <FontAwesomeIcon icon={faClockRotateLeft} className='mr-1' />
+                        {t('player.lastSession', { time: relativeTime(data.last_live_at) })}
+                      </Text>
+                    </Tooltip>
                   )}
-                  {live?.client_brand && (
+                  {typeof session?.ping === 'number' && (
+                    <Text size='xs' c='dimmed'>{`${t('player.ping', {})}: ${session.ping} ms`}</Text>
+                  )}
+                  {session?.client_brand && (
                     <Text
                       size='xs'
                       c='dimmed'
-                    >{`${t('player.client', {})}: ${live.client_brand}${live.client_version ? ` ${live.client_version}` : ''}`}</Text>
+                    >{`${t('player.client', {})}: ${session.client_brand}${session.client_version ? ` ${session.client_version}` : ''}`}</Text>
                   )}
-                  {live?.locale && <Text size='xs' c='dimmed'>{`${t('player.locale', {})}: ${live.locale}`}</Text>}
-                  {live?.ip && <Text size='xs' c='dimmed'>{`IP: ${live.ip}`}</Text>}
-                  {live?.server && <Text size='xs' c='dimmed'>{`${t('player.backend', {})}: ${live.server}`}</Text>}
+                  {session?.locale && (
+                    <Text size='xs' c='dimmed'>{`${t('player.locale', {})}: ${session.locale}`}</Text>
+                  )}
+                  {session?.ip && <Text size='xs' c='dimmed'>{`IP: ${session.ip}`}</Text>}
+                  {session?.server && (
+                    <Text size='xs' c='dimmed'>{`${t('player.backend', {})}: ${session.server}`}</Text>
+                  )}
                 </Group>
               </Stack>
             </Group>

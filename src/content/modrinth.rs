@@ -1,6 +1,6 @@
 //! [Modrinth](https://docs.modrinth.com/api/) (`api.modrinth.com/v2`).
 
-use super::{Dependency, Download, Hit, Kind, SearchPage, Store, VersionInfo, cached, http};
+use super::{Dependency, Download, Hit, Kind, SearchPage, Store, VersionInfo, cached, cached_stale, http};
 use serde::Deserialize;
 use std::collections::HashMap;
 
@@ -176,8 +176,9 @@ pub async fn search(client: &reqwest::Client, state: &shared::State, p: &SearchP
         p.limit.min(100)
     );
     let key = format!("dev.xcrafttm.mcmanager::mr::search::{url}");
-    let result: MrSearchCached = cached(state, &key, 300, false, || async {
-        let r: serde_json::Value = http::get_json(client, &url, &[]).await?;
+    let owned = client.clone();
+    let result: MrSearchCached = cached_stale(state, &key, 300, move || async move {
+        let r: serde_json::Value = http::get_json(&owned, &url, &[]).await?;
         Ok(MrSearchCached(r))
     })
     .await?;
@@ -216,6 +217,8 @@ pub async fn search(client: &reqwest::Client, state: &shared::State, p: &SearchP
                     downloadable: true,
                     installed: None,
                     compatible: true,
+                    supports_server: None,
+                    newest_version: None,
                 }
             })
             .collect(),
@@ -274,6 +277,8 @@ fn project_hit(p: MrProject, kind: Kind) -> Hit {
         downloadable: true,
         installed: None,
         compatible: true,
+        supports_server: None,
+        newest_version: None,
     }
 }
 

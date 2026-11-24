@@ -1,6 +1,6 @@
 import {
   faArrowUpRightFromSquare,
-  faChevronLeft,
+  faCheck,
   faChevronRight,
   faDownload,
   faGear,
@@ -8,8 +8,8 @@ import {
 } from '@fortawesome/free-solid-svg-icons';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import { Button as LinkButton, Text } from '@mantine/core';
-import { keepPreviousData, useQuery } from '@tanstack/react-query';
-import { useEffect, useMemo, useState } from 'react';
+import { keepPreviousData, useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router';
 import { httpErrorToHuman } from '@/api/axios.ts';
 import Button from '@/elements/buttons/Button.tsx';
@@ -24,9 +24,10 @@ import TextInput from '@/elements/input/TextInput.tsx';
 import Group from '@/elements/layout/Group.tsx';
 import SegmentedControl from '@/elements/layout/SegmentedControl.tsx';
 import Stack from '@/elements/layout/Stack.tsx';
+import Tooltip from '@/elements/overlays/Tooltip.tsx';
 import { contentApi, qk } from '../../lib/api.ts';
 import { relativeTime, useServerUuid } from '../../lib/hooks.ts';
-import type { ContentHit, ContentSearchParams, ContentStore, ContentTarget } from '../../lib/types.ts';
+import type { ContentHit, ContentSearchParams, ContentSource, ContentStore, ContentTarget } from '../../lib/types.ts';
 import { useExtTranslations } from '../../translations.ts';
 import { ContentIcon, compact, StoreBadge, useKind } from './common.tsx';
 import { InstalledButton, useInstaller } from './Installer.tsx';
@@ -66,13 +67,83 @@ function useDebounced<T>(value: T, ms: number) {
 
 const label = (s: string) => s.replace(/[-_]/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
 
+/** Loads a project's page (description, versions) while the pointer rests on its card. */
+function usePrefetchProject() {
+  const server = useServerUuid();
+  const { kind } = useKind();
+  const client = useQueryClient();
+  const timer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+  return {
+    start: (store: ContentStore, id: string) => {
+      window.clearTimeout(timer.current);
+      // a short rest, so sweeping over the list doesn't load every project
+      timer.current = window.setTimeout(() => {
+        void client.prefetchQuery({
+          queryKey: qk(server, 'content', 'project', store, kind, id),
+          queryFn: () => contentApi.project(server, store, kind, id),
+          staleTime: 60_000,
+        });
+      }, 200);
+    },
+    stop: () => window.clearTimeout(timer.current),
+  };
+}
+
+/** Whether the project is made for this server's Minecraft version, when the store says. */
+function VersionBadge({ hit }: { hit: ContentHit }) {
+  const { t } = useExtTranslations();
+  const { minecraft: mc } = useKind();
+  if (hit.supports_server === true && mc)
+    return (
+      <Badge size='xs' color='green' variant='light' leftSection={<FontAwesomeIcon icon={faCheck} />}>
+        {mc}
+      </Badge>
+    );
+  if (hit.supports_server === false)
+    return (
+      <Tooltip label={t('content.notForVersion', { version: mc ?? '?' })}>
+        <Badge size='xs' color='red' variant='light'>
+          {hit.newest_version ? t('content.upTo', { version: hit.newest_version }) : t('content.unsupported', {})}
+        </Badge>
+      </Tooltip>
+    );
+  if (!hit.compatible)
+    return (
+      <Badge size='xs' color='red' variant='light'>
+        {t('content.unsupported', {})}
+      </Badge>
+    );
+  return null;
+}
+
 /** One search result: what it is, and Install / Installed right under it. */
-function HitCard({ hit, onOpen, showStore }: { hit: ContentHit; onOpen: () => void; showStore?: boolean }) {
+function HitCard({
+  hit,
+  onOpen,
+  showStore,
+  sources,
+  onOpenSource,
+}: {
+  hit: ContentHit;
+  onOpen: () => void;
+  showStore?: boolean;
+  /** a project found in several stores: every one of them (the installing one first) */
+  sources?: ContentSource[];
+  onOpenSource?: (s: ContentSource) => void;
+}) {
   const { t } = useExtTranslations();
   const installer = useInstaller();
+  const prefetch = usePrefetchProject();
   const projectId = hit.store === 'hangar' ? hit.slug : hit.id;
   return (
-    <Card withBorder padding='sm' className='mcm-hit'>
+    <Card
+      withBorder
+      padding='sm'
+      className='mcm-hit'
+      onMouseEnter={() => prefetch.start(hit.store, projectId)}
+      onMouseLeave={prefetch.stop}
+    >
       <Group wrap='nowrap' align='stretch' gap='sm' className='mcm-hit-body'>
         <button type='button' className='mcm-hit-icon' onClick={onOpen} aria-label={hit.title}>
           <ContentIcon url={hit.icon_url} size={52} />
@@ -89,6 +160,26 @@ function HitCard({ hit, onOpen, showStore }: { hit: ContentHit; onOpen: () => vo
             )}
             {showStore && <StoreBadge store={hit.store} />}
           </Group>
+          {sources && (
+            <Group gap={4} wrap='wrap'>
+              {sources.map((s, i) => (
+                <Tooltip
+                  key={s.store}
+                  label={
+                    i === 0 ? t('content.installsFrom', {}) : t('content.alsoIn', { downloads: compact(s.downloads) })
+                  }
+                >
+                  <button
+                    type='button'
+                    className={`mcm-source ${i === 0 ? 'mcm-source-main' : ''}`}
+                    onClick={() => onOpenSource?.(s)}
+                  >
+                    <StoreBadge store={s.store} />
+                  </button>
+                </Tooltip>
+              ))}
+            </Group>
+          )}
           <Text size='sm' c='dimmed' lineClamp={2} className='mcm-hit-desc'>
             {hit.description}
           </Text>
@@ -109,11 +200,7 @@ function HitCard({ hit, onOpen, showStore }: { hit: ContentHit; onOpen: () => vo
                   {label(c)}
                 </Badge>
               ))}
-            {!hit.compatible && (
-              <Badge size='xs' color='red' variant='light'>
-                {t('content.unsupported', {})}
-              </Badge>
-            )}
+            <VersionBadge hit={hit} />
           </Group>
           <Group gap='xs' className='mcm-hit-actions'>
             {hit.installed ? (
@@ -392,58 +479,94 @@ function searchParams(
   };
 }
 
-/** Top results of one store, for the "all stores" view. */
-function StoreSection({
-  store,
+/** How many columns a CSS grid currently lays out (its template follows the width). */
+function useGridColumns() {
+  const ref = useRef<HTMLDivElement>(null);
+  const [columns, setColumns] = useState(1);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const update = () => setColumns(Math.max(1, getComputedStyle(el).gridTemplateColumns.split(' ').length));
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(el);
+    return () => observer.disconnect();
+  });
+  return [ref, columns] as const;
+}
+
+/** A project to open in the project window: Hangar knows projects by slug. */
+interface OpenRef {
+  store: ContentStore;
+  id: string;
+}
+const refOf = (h: { store: ContentStore; id: string; slug: string }): OpenRef => ({
+  store: h.store,
+  id: h.store === 'hangar' ? h.slug : h.id,
+});
+
+/** Rows of results before "Show all" in the search across every store. */
+const ALL_ROWS = 3;
+
+/** One search across every store: a card per project, with the stores that have it as chips. */
+function AllStores({
   query,
   sort,
+  hasKey,
   onShowAll,
   onOpen,
   onSettings,
-  hasKey,
 }: {
-  store: ContentStore;
   query: string;
   sort: string;
-  onShowAll: () => void;
-  onOpen: (hit: ContentHit) => void;
-  onSettings: () => void;
   hasKey: boolean;
+  onShowAll: (store: ContentStore) => void;
+  onOpen: (ref: OpenRef) => void;
+  onSettings: () => void;
 }) {
   const { t } = useExtTranslations();
   const server = useServerUuid();
-  const { kind } = useKind();
-  const needsKey = store === 'curseforge' && !hasKey;
-  const params = searchParams(store, kind, query, sort, NO_FILTERS, 0, 6);
-  const { data, isLoading, error } = useQuery({
-    queryKey: qk(server, 'content', 'search', params),
-    queryFn: ({ signal }) => contentApi.search(server, params, signal),
-    enabled: !needsKey,
+  const { kind, target: kt } = useKind();
+  const [all, setAll] = useState(false);
+  useEffect(() => setAll(false), [query, sort, kind]);
+  const params = { kind, query, sort };
+  const { data, isLoading, error, isFetching } = useQuery({
+    queryKey: qk(server, 'content', 'search-all', params),
+    queryFn: ({ signal }) => contentApi.searchAll(server, params, signal),
+    placeholderData: keepPreviousData,
     staleTime: 60_000,
   });
+  const [grid, columns] = useGridColumns();
+  // full rows only: a single card alone on the last row looked unfinished
+  const shown = all ? Infinity : Math.max(ALL_ROWS, Math.ceil(9 / columns)) * columns;
+  const needsKey = kt.stores.includes('curseforge') && !hasKey;
+  const failed = data?.stores.filter((s) => s.error && !(s.store === 'curseforge' && needsKey)) ?? [];
+
+  if (isLoading) return <Spinner.Centered />;
+  if (error) return <Alert color='red'>{t('content.loadFailed', { error: httpErrorToHuman(error) })}</Alert>;
   return (
-    <Stack gap='xs'>
-      <Group justify='space-between' wrap='nowrap'>
-        <Group gap='xs'>
-          <StoreBadge store={store} />
-          {data && (
-            <Text size='sm' c='dimmed'>
-              {t('content.results', { count: compact(data.total) })}
-            </Text>
-          )}
-        </Group>
-        {!needsKey && (
-          <Button
-            size='compact-sm'
-            variant='subtle'
-            rightSection={<FontAwesomeIcon icon={faChevronRight} />}
-            onClick={onShowAll}
-          >
-            {t('content.showAll', { store: t(`content.stores.${store}`, {}) })}
-          </Button>
-        )}
+    <Stack gap='sm'>
+      <Group gap='xs' wrap='wrap'>
+        {data?.stores
+          .filter((s) => !s.error)
+          .map((s) => (
+            <Button
+              key={s.store}
+              size='compact-sm'
+              variant='default'
+              rightSection={<FontAwesomeIcon icon={faChevronRight} />}
+              onClick={() => onShowAll(s.store)}
+            >
+              <Group gap={6} wrap='nowrap'>
+                <StoreBadge store={s.store} />
+                <Text size='sm' c='dimmed'>
+                  {t('content.results', { count: compact(s.total) })}
+                </Text>
+              </Group>
+            </Button>
+          ))}
       </Group>
-      {needsKey ? (
+      {needsKey && (
         <Alert color='gray'>
           <Group gap='sm'>
             <Text size='sm'>{t('content.needsKey', {})}</Text>
@@ -452,16 +575,31 @@ function StoreSection({
             </Button>
           </Group>
         </Alert>
-      ) : isLoading ? (
-        <Spinner.Centered />
-      ) : error ? (
-        <Alert color='red'>{t('content.loadFailed', { error: httpErrorToHuman(error) })}</Alert>
-      ) : data?.hits.length ? (
-        <div className='mcm-hits'>
-          {data.hits.map((h) => (
-            <HitCard key={h.id} hit={h} onOpen={() => onOpen(h)} />
-          ))}
-        </div>
+      )}
+      {failed.map((s) => (
+        <Text key={s.store} size='xs' c='red'>
+          {`${t(`content.stores.${s.store}`, {})}: ${s.error}`}
+        </Text>
+      ))}
+      {data?.hits.length ? (
+        <>
+          <div className={`mcm-hits ${isFetching ? 'mcm-fetching' : ''}`} ref={grid}>
+            {data.hits.slice(0, shown).map((h) => (
+              <HitCard
+                key={`${h.store}-${h.id}`}
+                hit={h}
+                sources={h.sources}
+                onOpen={() => onOpen(refOf(h))}
+                onOpenSource={(s) => onOpen(refOf(s))}
+              />
+            ))}
+          </div>
+          {data.hits.length > shown && (
+            <Button className='w-fit!' variant='default' onClick={() => setAll(true)}>
+              {t('content.showMore', { count: String(data.hits.length) })}
+            </Button>
+          )}
+        </>
       ) : (
         <Text size='sm' c='dimmed'>
           {t('content.noResults', {})}
@@ -485,8 +623,7 @@ export default function Browse({ target, onSettings }: { target: ContentTarget; 
   const query = useDebounced(text.trim(), 350);
   const [sort, setSort] = useState<string>('relevance');
   const [filters, setFilters] = useState<Filters>(NO_FILTERS);
-  const [page, setPage] = useState(0);
-  const [open, setOpen] = useState<ContentHit | null>(null);
+  const [open, setOpen] = useState<OpenRef | null>(null);
 
   const setStore = (s: string) =>
     setParams(
@@ -510,7 +647,6 @@ export default function Browse({ target, onSettings }: { target: ContentTarget; 
   useEffect(() => {
     setFilters(NO_FILTERS);
   }, [store, kind]);
-  useEffect(() => setPage(0), [store, kind, query, sort, filters]);
   // rating is a SpigotMC sort
   useEffect(() => {
     if (store !== 'spigot' && sort === 'rating') setSort('relevance');
@@ -518,17 +654,39 @@ export default function Browse({ target, onSettings }: { target: ContentTarget; 
 
   const single = store !== 'all' && (store !== 'curseforge' || target.curseforge);
   const search = useMemo(
-    () => (single ? searchParams(store as ContentStore, kind, query, sort, filters, page * PAGE, PAGE) : null),
-    [single, store, kind, query, sort, filters, page],
+    () => (single ? searchParams(store as ContentStore, kind, query, sort, filters, 0, PAGE) : null),
+    [single, store, kind, query, sort, filters],
   );
-  const results = useQuery({
+  // pages load as the end of the list scrolls into view
+  const results = useInfiniteQuery({
     queryKey: qk(server, 'content', 'search', search),
-    queryFn: ({ signal }) => contentApi.search(server, search!, signal),
+    queryFn: ({ pageParam, signal }) => contentApi.search(server, { ...search!, offset: pageParam }, signal),
+    initialPageParam: 0,
+    // by pages asked for, not hits shown: hiding installed projects leaves pages shorter
+    getNextPageParam: (last, all) => (all.length * PAGE < last.total ? all.length * PAGE : undefined),
     enabled: !!search,
     placeholderData: keepPreviousData,
     staleTime: 60_000,
   });
-  const pages = results.data ? Math.max(1, Math.ceil(results.data.total / PAGE)) : 1;
+  const hits = useMemo(() => {
+    const seen = new Set<string>();
+    // a store's ranking can shift between pages: each project once
+    return (results.data?.pages ?? []).flatMap((p) => p.hits).filter((h) => !seen.has(h.id) && !!seen.add(h.id));
+  }, [results.data]);
+  const total = results.data?.pages[0]?.total ?? 0;
+  const sentinel = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = sentinel.current;
+    if (!el || !results.hasNextPage) return;
+    const observer = new IntersectionObserver(
+      ([e]) => {
+        if (e.isIntersecting && !results.isFetchingNextPage) void results.fetchNextPage();
+      },
+      { rootMargin: '400px' },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [results.hasNextPage, results.isFetchingNextPage, results.fetchNextPage, hits.length]);
 
   return (
     <Stack>
@@ -565,20 +723,14 @@ export default function Browse({ target, onSettings }: { target: ContentTarget; 
       />
 
       {store === 'all' ? (
-        <Stack gap='xl'>
-          {kt.stores.map((s) => (
-            <StoreSection
-              key={s}
-              store={s}
-              query={query}
-              sort={sort}
-              hasKey={target.curseforge}
-              onShowAll={() => setStore(s)}
-              onOpen={setOpen}
-              onSettings={onSettings}
-            />
-          ))}
-        </Stack>
+        <AllStores
+          query={query}
+          sort={sort}
+          hasKey={target.curseforge}
+          onShowAll={setStore}
+          onOpen={setOpen}
+          onSettings={onSettings}
+        />
       ) : !single ? (
         <Alert color='gray'>
           <Group gap='sm'>
@@ -596,41 +748,25 @@ export default function Browse({ target, onSettings }: { target: ContentTarget; 
           <Stack gap='sm' className='min-w-0'>
             {results.isLoading ? (
               <Spinner.Centered />
-            ) : results.error ? (
+            ) : results.error && !hits.length ? (
               <Alert color='red'>{t('content.loadFailed', { error: httpErrorToHuman(results.error) })}</Alert>
-            ) : results.data?.hits.length ? (
+            ) : hits.length ? (
               <>
                 <Text size='sm' c='dimmed'>
-                  {t('content.results', { count: compact(results.data.total) })}
+                  {t('content.results', { count: compact(total) })}
                 </Text>
-                <div className={`mcm-hits ${results.isFetching ? 'mcm-fetching' : ''}`}>
-                  {results.data.hits.map((h) => (
-                    <HitCard key={h.id} hit={h} onOpen={() => setOpen(h)} />
+                <div className={`mcm-hits ${results.isFetching && !results.isFetchingNextPage ? 'mcm-fetching' : ''}`}>
+                  {hits.map((h) => (
+                    <HitCard key={h.id} hit={h} onOpen={() => setOpen(refOf(h))} />
                   ))}
                 </div>
-                <Group gap='xs'>
-                  <Button
-                    size='xs'
-                    variant='default'
-                    disabled={page === 0}
-                    leftSection={<FontAwesomeIcon icon={faChevronLeft} />}
-                    onClick={() => setPage((p) => Math.max(0, p - 1))}
-                  >
-                    {t('content.prev', {})}
+                <div ref={sentinel} />
+                {results.isFetchingNextPage && <Spinner.Centered />}
+                {results.isFetchNextPageError && (
+                  <Button className='w-fit!' variant='default' onClick={() => void results.fetchNextPage()}>
+                    {t('content.loadMoreFailed', {})}
                   </Button>
-                  <Text size='sm' c='dimmed'>
-                    {`${page + 1} / ${pages}`}
-                  </Text>
-                  <Button
-                    size='xs'
-                    variant='default'
-                    disabled={page + 1 >= pages}
-                    rightSection={<FontAwesomeIcon icon={faChevronRight} />}
-                    onClick={() => setPage((p) => p + 1)}
-                  >
-                    {t('content.next', {})}
-                  </Button>
-                </Group>
+                )}
               </>
             ) : (
               <Text size='sm' c='dimmed'>
@@ -640,13 +776,7 @@ export default function Browse({ target, onSettings }: { target: ContentTarget; 
           </Stack>
         </div>
       )}
-      {open && (
-        <ProjectModal
-          store={open.store}
-          id={open.store === 'hangar' ? open.slug : open.id}
-          onClose={() => setOpen(null)}
-        />
-      )}
+      {open && <ProjectModal store={open.store} id={open.id} onClose={() => setOpen(null)} />}
     </Stack>
   );
 }

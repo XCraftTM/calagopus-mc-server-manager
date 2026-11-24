@@ -1,7 +1,7 @@
 //! [CurseForge](https://docs.curseforge.com/rest-api/) (needs an API key from
 //! console.curseforge.com).
 
-use super::{Dependency, Download, Hit, Kind, SearchPage, Store, VersionInfo, cached, http};
+use super::{Dependency, Download, Hit, Kind, SearchPage, Store, VersionInfo, cached, cached_stale, http};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -92,6 +92,8 @@ fn mod_hit(m: &serde_json::Value, kind: Kind) -> Option<Hit> {
         downloadable: m["allowModDistribution"].as_bool().unwrap_or(true),
         installed: None,
         compatible: true,
+        supports_server: None,
+        newest_version: None,
     })
 }
 
@@ -191,7 +193,8 @@ pub async fn search(client: &reqwest::Client, state: &shared::State, key: &str, 
         url.push_str(&format!("&categoryId={c}"));
     }
     let cache_key = format!("dev.xcrafttm.mcmanager::cf::search::{url}");
-    let raw: Raw = cached(state, &cache_key, 300, false, || async { Ok(Raw(http::get_json(client, &url, &headers(key)).await?)) }).await?;
+    let (owned, headers) = (client.clone(), headers(key));
+    let raw: Raw = cached_stale(state, &cache_key, 300, move || async move { Ok(Raw(http::get_json(&owned, &url, &headers).await?)) }).await?;
     Ok(SearchPage {
         total: raw.0["pagination"]["totalCount"].as_u64().unwrap_or(0).min(10_000),
         hits: raw.0["data"].as_array().map(|d| d.iter().filter_map(|m| mod_hit(m, p.kind)).collect()).unwrap_or_default(),

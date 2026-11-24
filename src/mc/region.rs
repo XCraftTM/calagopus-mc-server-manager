@@ -6,40 +6,72 @@
 //! 1.18+, packed arrays with (pre-1.16) and without (1.16+) values spanning longs.
 
 use crate::{
-    mc::colors::ColorTable,
+    mc::colors::{BlockColor, ColorTable},
     nbt::{self, Compound, CompoundExt, Tag},
 };
 
 pub const TILE: u32 = 512;
 
-struct Section {
+/// Palette indices of a section's 4096 blocks (yzx order).
+enum Indices<'a> {
+    /// The palette has a single entry.
+    Single,
+    /// Read straight from the packed longs: most sections below the surface are never looked at,
+    /// so unpacking all of them up front was most of a render's time.
+    Packed { data: &'a [i64], bits: usize, spanning: bool },
+    Unpacked(Vec<u16>),
+}
+
+impl Indices<'_> {
+    fn get(&self, i: usize) -> usize {
+        match self {
+            Indices::Single => 0,
+            Indices::Unpacked(v) => v.get(i).copied().unwrap_or(0) as usize,
+            &Indices::Packed { data, bits, spanning } => {
+                let (word, offset) = if spanning {
+                    (i * bits / 64, i * bits % 64)
+                } else {
+                    let per_long = 64 / bits;
+                    (i / per_long, (i % per_long) * bits)
+                };
+                let Some(&lo) = data.get(word) else { return 0 };
+                let mut v = (lo as u64) >> offset;
+                if spanning
+                    && offset + bits > 64
+                    && let Some(&hi) = data.get(word + 1)
+                {
+                    v |= (hi as u64) << (64 - offset);
+                }
+                (v & ((1u64 << bits) - 1)) as usize
+            }
+        }
+    }
+}
+
+struct Section<'a> {
     y: i32,
-    palette: Vec<String>,
-    /// 4096 palette indices (yzx order) or empty when the palette has a single entry
-    indices: Vec<u16>,
-    biome_palette: Vec<String>,
+    palette: Vec<&'a str>,
+    indices: Indices<'a>,
+    biome_palette: Vec<&'a str>,
     /// 64 biome indices (4×4×4 cells) or empty
     biome_indices: Vec<u16>,
 }
 
-impl Section {
-    fn block(&self, x: usize, y: usize, z: usize) -> &str {
-        if self.indices.is_empty() {
-            return self.palette.first().map(String::as_str).unwrap_or("minecraft:air");
-        }
-        let i = self.indices[(y << 8) | (z << 4) | x] as usize;
-        self.palette.get(i).map(String::as_str).unwrap_or("minecraft:air")
+impl<'a> Section<'a> {
+    fn index(&self, x: usize, y: usize, z: usize) -> usize {
+        self.indices.get((y << 8) | (z << 4) | x)
     }
 
-    fn biome(&self, x: usize, y: usize, z: usize) -> Option<&str> {
-        if self.biome_palette.is_empty() {
-            return None;
-        }
-        if self.biome_indices.is_empty() {
-            return self.biome_palette.first().map(String::as_str);
+    fn block(&self, x: usize, y: usize, z: usize) -> &'a str {
+        self.palette.get(self.index(x, y, z)).copied().unwrap_or("minecraft:air")
+    }
+
+    fn biome(&self, x: usize, y: usize, z: usize) -> Option<&'a str> {
+        if self.biome_palette.len() < 2 || self.biome_indices.is_empty() {
+            return self.biome_palette.first().copied();
         }
         let i = self.biome_indices[((y >> 2) << 4) | ((z >> 2) << 2) | (x >> 2)] as usize;
-        self.biome_palette.get(i).map(String::as_str)
+        self.biome_palette.get(i).copied()
     }
 }
 
@@ -78,20 +110,20 @@ fn unpack(data: &[i64], bits: usize, count: usize, spanning: bool) -> Vec<u16> {
     out
 }
 
-fn palette_names(list: Option<&Vec<Tag>>) -> Vec<String> {
+fn palette_names(list: Option<&Vec<Tag>>) -> Vec<&str> {
     list.map(|l| {
         l.iter()
             .map(|t| match t {
-                Tag::Compound(c) => c.get_str("Name").unwrap_or("minecraft:air").to_string(),
-                Tag::String(s) => s.clone(),
-                _ => "minecraft:air".into(),
+                Tag::Compound(c) => c.get_str("Name").unwrap_or("minecraft:air"),
+                Tag::String(s) => s.as_str(),
+                _ => "minecraft:air",
             })
             .collect()
     })
     .unwrap_or_default()
 }
 
-fn parse_sections(chunk: &Compound, data_version: i32) -> Vec<Section> {
+fn parse_sections(chunk: &Compound, data_version: i32) -> Vec<Section<'_>> {
     let spanning = data_version < 2527; // 20w17a: values no longer span longs
     let mut out = Vec::new();
     let list = chunk.get_list("sections").or_else(|| chunk.get_list("Sections"));
@@ -112,9 +144,9 @@ fn parse_sections(chunk: &Compound, data_version: i32) -> Vec<Section> {
         let indices = match data {
             Some(Tag::LongArray(longs)) if palette.len() > 1 => {
                 let bits = (usize::BITS - (palette.len() - 1).leading_zeros()).max(4) as usize;
-                unpack(longs, bits, 4096, spanning)
+                Indices::Packed { data: longs, bits, spanning }
             }
-            _ => Vec::new(),
+            _ => Indices::Single,
         };
         let (biome_palette, biome_indices) = match s.get_compound("biomes") {
             Some(b) => {
@@ -137,14 +169,14 @@ fn parse_sections(chunk: &Compound, data_version: i32) -> Vec<Section> {
 }
 
 /// A 1.8–1.12 section: block ids (8 bits, plus 4 from `Add`) and metadata (4 bits), yzx order.
-fn legacy_section(y: i32, blocks: &[i8], s: &Compound) -> Section {
+fn legacy_section(y: i32, blocks: &[i8], s: &Compound) -> Section<'static> {
     let nibbles = |key: &str| match s.get(key) {
         Some(Tag::ByteArray(a)) if a.len() >= 2048 => Some(a.clone()),
         _ => None,
     };
     let (data, add) = (nibbles("Data"), nibbles("Add"));
     let nibble = |a: &Option<Vec<i8>>, i: usize| a.as_ref().map(|a| ((a[i >> 1] as u8) >> ((i & 1) * 4)) & 15).unwrap_or(0);
-    let mut palette: Vec<String> = Vec::new();
+    let mut palette: Vec<&'static str> = Vec::new();
     let mut seen: std::collections::HashMap<u16, u16> = std::collections::HashMap::new();
     let mut indices = Vec::with_capacity(4096);
     for (i, &block) in blocks.iter().take(4096).enumerate() {
@@ -152,13 +184,13 @@ fn legacy_section(y: i32, blocks: &[i8], s: &Compound) -> Section {
         let meta = nibble(&data, i);
         let key = (id << 4) | meta as u16;
         let index = *seen.entry(key).or_insert_with(|| {
-            palette.push(crate::mc::legacy::block_state(id, meta).name.clone());
+            palette.push(crate::mc::legacy::block_state(id, meta).name.as_str());
             (palette.len() - 1) as u16
         });
         indices.push(index);
     }
     indices.resize(4096, 0);
-    Section { y, palette, indices, biome_palette: Vec::new(), biome_indices: Vec::new() }
+    Section { y, palette, indices: Indices::Unpacked(indices), biome_palette: Vec::new(), biome_indices: Vec::new() }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -208,49 +240,101 @@ fn is_water(name: &str) -> bool {
     matches!(name, "minecraft:water" | "minecraft:bubble_column" | "minecraft:seagrass" | "minecraft:tall_seagrass" | "minecraft:kelp" | "minecraft:kelp_plant")
 }
 
-fn scan_column(sections: &[Section], x: usize, z: usize, mode: Mode, colors: &ColorTable) -> Column {
+/// Small plants drawn as the ground they grow on, like the game's own maps do: flowers and grass
+/// otherwise speckle meadows and forests.
+fn is_decoration(name: &str) -> bool {
+    is_passable(name) && !is_air(name) && !matches!(name, "minecraft:snow" | "minecraft:sugar_cane" | "minecraft:sweet_berry_bush" | "minecraft:vine" | "minecraft:glow_lichen")
+}
+
+/// What a palette entry means for the map, worked out once per section instead of per block.
+#[derive(Clone, Copy)]
+enum Kind {
+    Air,
+    Water,
+    /// unknown, invisible or a decoration: look further down
+    Skip,
+    Block(BlockColor),
+}
+
+fn kind(name: &str, colors: &ColorTable, water: bool) -> Kind {
+    if is_air(name) {
+        Kind::Air
+    } else if is_water(name) {
+        if water { Kind::Water } else { Kind::Skip }
+    } else if is_decoration(name) {
+        Kind::Skip
+    } else {
+        colors.block(name).map_or(Kind::Skip, Kind::Block)
+    }
+}
+
+struct Prepared<'s, 'a> {
+    section: &'s Section<'a>,
+    kinds: Vec<Kind>,
+    empty: bool,
+}
+
+fn prepare<'s, 'a>(sections: &'s [Section<'a>], colors: &ColorTable, water: bool) -> Vec<Prepared<'s, 'a>> {
+    sections
+        .iter()
+        .map(|section| {
+            let kinds: Vec<Kind> = section.palette.iter().map(|n| kind(n, colors, water)).collect();
+            // a single entry is the whole section; with more, unused entries may linger in the palette
+            let empty = kinds.len() == 1 && matches!(kinds[0], Kind::Air);
+            Prepared { section, kinds, empty }
+        })
+        .collect()
+}
+
+/// Deeper water than this all shades the same.
+const DEEP_WATER: i32 = 13;
+const PLAINS: &str = "minecraft:plains";
+
+fn scan_column(sections: &[Prepared], x: usize, z: usize, mode: Mode, colors: &ColorTable, water: Option<BlockColor>) -> Column {
     let mut seen_air = matches!(mode, Mode::Surface);
-    let mut water_top: Option<(i32, [u8; 4])> = None;
-    let mut fallback_biome = "minecraft:plains".to_string();
-    for s in sections {
-        for ly in (0..16).rev() {
-            let y = s.y * 16 + ly as i32;
-            if let Mode::Cave { start_y } = mode
-                && y > start_y
-            {
-                continue;
-            }
-            let block = s.block(x, ly, z);
-            let biome = s.biome(x, ly, z).map(str::to_string).unwrap_or_else(|| fallback_biome.clone());
-            fallback_biome = biome.clone();
-            if is_air(block) {
-                seen_air = true;
-                continue;
-            }
-            if !seen_air {
-                continue;
-            }
-            if is_water(block) {
-                if water_top.is_none()
-                    && let Some(c) = colors.color("minecraft:water", &biome)
-                {
-                    water_top = Some((y, c));
+    let mut water_top: Option<(i32, &str)> = None;
+    let water_column = |wy: i32, biome: &str, depth: i32| Column {
+        color: water.map(|w| colors.tinted(w, biome)),
+        height: wy,
+        water_depth: depth,
+    };
+    for p in sections {
+        let top = match mode {
+            Mode::Surface => 15,
+            Mode::Cave { start_y } => (start_y - p.section.y * 16).min(15),
+        };
+        if top < 0 {
+            continue;
+        }
+        if p.empty {
+            seen_air = true;
+            continue;
+        }
+        for ly in (0..=top as usize).rev() {
+            let y = p.section.y * 16 + ly as i32;
+            match p.kinds.get(p.section.index(x, ly, z)).copied().unwrap_or(Kind::Air) {
+                Kind::Air => seen_air = true,
+                _ if !seen_air => {}
+                Kind::Skip => {}
+                Kind::Water => match water_top {
+                    None => water_top = Some((y, p.section.biome(x, ly, z).unwrap_or(PLAINS))),
+                    Some((wy, biome)) if wy - y >= DEEP_WATER => return water_column(wy, biome, DEEP_WATER),
+                    Some(_) => {}
+                },
+                Kind::Block(c) => {
+                    if let Some((wy, biome)) = water_top {
+                        return water_column(wy, biome, wy - y);
+                    }
+                    let biome = p.section.biome(x, ly, z).unwrap_or(PLAINS);
+                    return Column { color: Some(colors.tinted(c, biome)), height: y, water_depth: 0 };
                 }
-                continue;
             }
-            let Some(c) = colors.color(block, &biome) else {
-                continue;
-            };
-            if let Some((wy, wc)) = water_top {
-                return Column { color: Some(wc), height: wy, water_depth: wy - y };
-            }
-            return Column { color: Some(c), height: y, water_depth: 0 };
         }
     }
-    if let Some((wy, wc)) = water_top {
-        return Column { color: Some(wc), height: wy, water_depth: 32 };
+    match water_top {
+        Some((wy, biome)) => water_column(wy, biome, DEEP_WATER),
+        None => Column { color: None, height: i32::MIN, water_depth: 0 },
     }
-    Column { color: None, height: i32::MIN, water_depth: 0 }
 }
 
 /// Reads the chunk compounds of a region file. Chunks stored externally (`.mcc`) or with unsupported
@@ -337,7 +421,14 @@ pub fn render(region: &[u8], mode: Mode, colors: &ColorTable) -> (Vec<u8>, usize
     let mut base: Vec<Option<[u8; 4]>> = vec![None; size * size];
     let mut rendered = 0;
 
-    for (cx, cz, root) in chunks(region) {
+    if region.len() < 8192 {
+        return (vec![0u8; size * size * 4], 0);
+    }
+    let water = colors.block("minecraft:water");
+    // one chunk at a time: holding all 1024 parsed chunks took hundreds of megabytes
+    for i in 0..1024 {
+        let Some(root) = chunk_at_index(region, i) else { continue };
+        let (cx, cz) = (i % 32, i / 32);
         let dv = root.get_i64("DataVersion").unwrap_or(0) as i32;
         let chunk = root.get_compound("Level").unwrap_or(&root);
         if !chunk_is_complete(chunk) {
@@ -347,10 +438,11 @@ pub fn render(region: &[u8], mode: Mode, colors: &ColorTable) -> (Vec<u8>, usize
         if sections.is_empty() {
             continue;
         }
+        let sections = prepare(&sections, colors, water.is_some());
         rendered += 1;
         for z in 0..16 {
             for x in 0..16 {
-                let col = scan_column(&sections, x, z, mode, colors);
+                let col = scan_column(&sections, x, z, mode, colors, water);
                 let px = cx * 16 + x;
                 let pz = cz * 16 + z;
                 let idx = pz * size + px;
@@ -464,6 +556,38 @@ mod tests {
         data[1] = 0b1;
         let v = unpack(&data, 5, 13, true);
         assert_eq!(v[12], 31);
+    }
+
+    /// `MCM_BENCH_REGIONS=<dir> cargo test -p dev_xcrafttm_mcmanager --release bench_render -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn bench_render() {
+        use crate::mc::colors::Tint;
+        let Ok(dir) = std::env::var("MCM_BENCH_REGIONS") else { return };
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let data = std::fs::read(entry.path()).unwrap();
+            // a colour for every block of the region, like the game's table has one
+            let mut colors = ColorTable::default();
+            for (_, _, root) in chunks(&data) {
+                let chunk = root.get_compound("Level").unwrap_or(&root);
+                for s in chunk.get_list("sections").into_iter().flatten().filter_map(Tag::as_compound) {
+                    let palette = s.get_compound("block_states").and_then(|b| b.get_list("palette"));
+                    for name in palette_names(palette) {
+                        let h = name.bytes().fold(7u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32));
+                        let alpha = if is_air(name) { 0 } else { 255 };
+                        colors.blocks.insert(name.to_string(), BlockColor { rgba: [h as u8, (h >> 8) as u8, (h >> 16) as u8, alpha], tint: Tint::None });
+                    }
+                }
+            }
+            let start = std::time::Instant::now();
+            let runs = 3;
+            let mut digest = 0u64;
+            for _ in 0..runs {
+                let (pixels, n) = render(&data, Mode::Surface, &colors);
+                digest = pixels.iter().fold(n as u64, |h, &b| h.wrapping_mul(31).wrapping_add(b as u64));
+            }
+            println!("{:?}: {:?} per render (digest {digest:x})", entry.file_name(), start.elapsed() / runs);
+        }
     }
 
     #[test]

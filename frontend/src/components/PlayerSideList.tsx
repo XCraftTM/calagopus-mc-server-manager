@@ -3,7 +3,7 @@ import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import { Text } from '@mantine/core';
 import type { ReactNode } from 'react';
 import { useNavigate, useSearchParams } from 'react-router';
-import { relativeTime, useServerUuid } from '../lib/hooks.ts';
+import { lastSeen, relativeTime, useServerUuid } from '../lib/hooks.ts';
 import type { PlayerSummary } from '../lib/types.ts';
 import { useExtTranslations } from '../translations.ts';
 import RankTag from './RankTag.tsx';
@@ -75,7 +75,7 @@ export default function PlayerSideList({
                   {p.online
                     ? t('players.online', {})
                     : p.has_data || p.last_played || p.last_seen
-                      ? relativeTime(p.last_played ?? p.last_seen)
+                      ? relativeTime(lastSeen(p))
                       : t('players.neverJoined', {})}
                 </Text>
               </span>

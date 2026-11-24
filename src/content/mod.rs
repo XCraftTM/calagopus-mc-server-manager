@@ -97,6 +97,13 @@ pub struct Hit {
     pub installed: Option<InstalledRef>,
     /// Published for this server's software and version.
     pub compatible: bool,
+    /// Made for this server's Minecraft version: `None` when the store doesn't say (SpigotMC's
+    /// tested versions are the author's own and often behind, so only a match counts there).
+    #[serde(default)]
+    pub supports_server: Option<bool>,
+    /// The newest Minecraft release it is published for.
+    #[serde(default)]
+    pub newest_version: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, utoipa::ToSchema)]
@@ -154,25 +161,106 @@ pub struct VersionInfo {
     pub changelog: Option<String>,
 }
 
+/// Cache keys being fetched right now: requests for the same key wait for the first one instead
+/// of all asking the store (several viewers, or a value that just expired).
+static IN_FLIGHT: std::sync::LazyLock<parking_lot::Mutex<HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// Runs `f` as the only fetch of `key` in this panel; the others wait for it to finish.
+async fn single_flight<T>(key: &str, f: impl Future<Output = T>) -> T {
+    let lock = IN_FLIGHT.lock().entry(key.to_string()).or_default().clone();
+    let result = {
+        let _guard = lock.lock().await;
+        f.await
+    };
+    let mut map = IN_FLIGHT.lock();
+    // the last one out removes the entry (the map holds one reference, this call another)
+    if map.get(key).is_some_and(|l| std::sync::Arc::strong_count(l) <= 2) {
+        map.remove(key);
+    }
+    result
+}
+
+async fn cache_get<T: DeserializeOwned>(state: &shared::State, key: &str) -> Option<T> {
+    let s = state.cache.get::<String>(key).await.ok()??;
+    serde_json::from_str(&s).ok()
+}
+
+async fn cache_set<T: Serialize>(state: &shared::State, key: &str, ttl: u64, v: &T) {
+    if let Ok(s) = serde_json::to_string(v) {
+        let _ = state.cache.set(key, ttl, &s).await;
+    }
+}
+
 /// Cache wrapper storing JSON text (values hold `serde_json::Value`s, which the panel's binary
-/// cache format can't round-trip).
+/// cache format can't round-trip). Concurrent misses of one key fetch once.
 pub async fn cached<T, F, Fut>(state: &shared::State, key: &str, ttl: u64, refresh: bool, f: F) -> anyhow::Result<T>
 where
     T: Serialize + DeserializeOwned,
     F: FnOnce() -> Fut,
     Fut: Future<Output = anyhow::Result<T>>,
 {
-    if !refresh
-        && let Ok(Some(s)) = state.cache.get::<String>(key).await
-        && let Ok(v) = serde_json::from_str(&s)
-    {
+    if !refresh && let Some(v) = cache_get(state, key).await {
         return Ok(v);
     }
-    let v = f().await?;
-    if let Ok(s) = serde_json::to_string(&v) {
-        let _ = state.cache.set(key, ttl, &s).await;
+    single_flight(key, async {
+        // a request waited here while another fetched it
+        if !refresh && let Some(v) = cache_get(state, key).await {
+            return Ok(v);
+        }
+        let v = f().await?;
+        cache_set(state, key, ttl, &v).await;
+        Ok(v)
+    })
+    .await
+}
+
+#[derive(Serialize, Deserialize)]
+struct Timestamped<T> {
+    /// unix seconds
+    at: i64,
+    value: T,
+}
+
+/// Values older than `ttl` are still served this many times longer by `cached_stale`.
+const STALE_FOR: u64 = 12;
+
+/// `cached` for searches: a value older than `ttl` is still returned at once (for up to
+/// `STALE_FOR` times as long) while a fresh one is fetched in the background, so an expired search
+/// no longer shows a spinner. `f` owns what it needs, as it may outlive the request.
+pub async fn cached_stale<T, F, Fut>(state: &shared::State, key: &str, ttl: u64, f: F) -> anyhow::Result<T>
+where
+    T: Serialize + DeserializeOwned + Send + Sync + 'static,
+    F: FnOnce() -> Fut + Send + 'static,
+    Fut: Future<Output = anyhow::Result<T>> + Send + 'static,
+{
+    let key = format!("{key}::stale");
+    let now = chrono::Utc::now().timestamp();
+    if let Some(hit) = cache_get::<Timestamped<T>>(state, &key).await {
+        if now - hit.at >= ttl as i64 && IN_FLIGHT.lock().get(&key).is_none() {
+            let state = state.clone();
+            tokio::spawn(async move {
+                single_flight(&key.clone(), async {
+                    match f().await {
+                        Ok(value) => cache_set(&state, &key, ttl * STALE_FOR, &Timestamped { at: chrono::Utc::now().timestamp(), value }).await,
+                        Err(e) => tracing::debug!("could not refresh {key}: {e:#}"),
+                    }
+                })
+                .await
+            });
+        }
+        return Ok(hit.value);
     }
-    Ok(v)
+    single_flight(&key, async {
+        if let Some(hit) = cache_get::<Timestamped<T>>(state, &key).await {
+            return Ok(hit.value);
+        }
+        let value = f().await?;
+        let stored = Timestamped { at: now, value };
+        cache_set(state, &key, ttl * STALE_FOR, &stored).await;
+        Ok(stored.value)
+    })
+    .await
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -427,24 +515,93 @@ async fn meta_for(ctx: &Ctx, folder: &str, name: &str, directory: bool, sha256: 
     meta
 }
 
+/// What the files of a content folder were identified as, per server and kind, while the folder
+/// stays the same. Every search marks installed results, and identifying means Wings hashing every
+/// jar two or three times: the "all stores" view alone asked for that four times at once.
+struct Identified {
+    signature: u64,
+    at: std::time::Instant,
+    items: Vec<Installed>,
+}
+
+type IdentifiedSlot = std::sync::Arc<tokio::sync::Mutex<Option<Identified>>>;
+static IDENTIFIED: std::sync::LazyLock<parking_lot::Mutex<HashMap<(uuid::Uuid, Kind), IdentifiedSlot>>> =
+    std::sync::LazyLock::new(Default::default);
+/// Store data (titles, icons) is refreshed at least this often even when no file changed.
+const IDENTIFIED_TTL: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// The folder as it is now: names, sizes and modification times (a rename, toggle, install or
+/// removal changes it), plus whether CurseForge can be asked.
+fn folder_signature(folder: &str, entries: &[fs::Entry], curseforge: bool) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    folder.hash(&mut h);
+    curseforge.hash(&mut h);
+    let mut list: Vec<_> = entries.iter().map(|e| (&e.name, e.size, e.modified, e.directory)).collect();
+    list.sort();
+    list.hash(&mut h);
+    h.finish()
+}
+
 pub async fn installed(ctx: &Ctx, kind: Kind, check_updates: bool, refresh: bool) -> anyhow::Result<Vec<Installed>> {
     let target = target(ctx, false).await?;
     let kt = target.kind(kind)?.clone();
-    let fs: &dyn ServerFs = &ctx.fs;
-    let entries = fs.list(&kt.folder).await?.unwrap_or_default();
+    let entries = ctx.fs.list(&kt.folder).await?.unwrap_or_default();
     let entries: Vec<_> = entries.into_iter().filter(|e| content_file(kind, &e.name, e.directory)).collect();
+    let cf_key = curseforge_key(ctx).await;
+    let signature = folder_signature(&kt.folder, &entries, cf_key.is_some());
+
+    let slot = IDENTIFIED.lock().entry((ctx.uuid(), kind)).or_default().clone();
+    let mut items = {
+        // one identification at a time per server and kind: requests arriving meanwhile wait and reuse it
+        let mut memo = slot.lock().await;
+        match memo.as_ref() {
+            Some(m) if !refresh && m.signature == signature && m.at.elapsed() < IDENTIFIED_TTL => m.items.clone(),
+            _ => {
+                let items = identify(ctx, kind, &kt, &entries, cf_key.as_deref()).await?;
+                *memo = Some(Identified { signature, at: std::time::Instant::now(), items: items.clone() });
+                items
+            }
+        }
+    };
+
+    if check_updates {
+        let http = client(ctx);
+        let state = &ctx.state;
+        let mc = target.minecraft_version.clone();
+        let mut futures = Vec::new();
+        for (n, v) in items.iter().enumerate().filter_map(|(n, i)| Some((n, i.version.clone()?))) {
+            let kt = &kt;
+            let mc = mc.as_deref();
+            let key = cf_key.as_deref();
+            futures.push(async move { (n, find_update(http, state, kt, mc, key, &v, refresh).await) });
+        }
+        let results: Vec<(usize, anyhow::Result<Option<VersionInfo>>)> = futures_util::stream::iter(futures).buffer_unordered(6).collect().await;
+        for (n, r) in results {
+            match r {
+                Ok(u) => items[n].update = u,
+                Err(e) => items[n].update_error = Some(format!("{e:#}")),
+            }
+        }
+    }
+    Ok(items)
+}
+
+/// Identifies the files of a content folder: hashes, then the stores (Modrinth, the panel's own
+/// installs, CurseForge, Hangar) and the projects' details.
+async fn identify(ctx: &Ctx, kind: Kind, kt: &KindTarget, entries: &[fs::Entry], cf_key: Option<&str>) -> anyhow::Result<Vec<Installed>> {
+    let fs: &dyn ServerFs = &ctx.fs;
     let files: Vec<String> = entries.iter().filter(|e| !e.directory).map(|e| fs::join(&[&kt.folder, &e.name])).collect();
 
     let sha256 = fs.fingerprints(&files, "sha256").await.unwrap_or_default();
     let sha1 = fs.fingerprints(&files, "sha1").await.unwrap_or_default();
-    let cf_key = curseforge_key(ctx).await;
     let cf = match &cf_key {
         Some(_) => fs.fingerprints(&files, "curseforge").await.unwrap_or_default(),
         None => HashMap::new(),
     };
 
     let mut futures = Vec::new();
-    for e in &entries {
+    for e in entries {
         let path = fs::join(&[&kt.folder, &e.name]);
         let sha = sha256.get(&path).cloned();
         let folder = kt.folder.clone();
@@ -560,23 +717,6 @@ pub async fn installed(ctx: &Ctx, kind: Kind, check_updates: bool, refresh: bool
         };
     }
 
-    if check_updates {
-        let mc = target.minecraft_version.clone();
-        let mut futures = Vec::new();
-        for (n, v) in items.iter().enumerate().filter_map(|(n, i)| Some((n, i.version.clone()?))) {
-            let kt = &kt;
-            let mc = mc.as_deref();
-            let key = cf_key.as_deref();
-            futures.push(async move { (n, find_update(http, state, kt, mc, key, &v, refresh).await) });
-        }
-        let results: Vec<(usize, anyhow::Result<Option<VersionInfo>>)> = futures_util::stream::iter(futures).buffer_unordered(6).collect().await;
-        for (n, r) in results {
-            match r {
-                Ok(u) => items[n].update = u,
-                Err(e) => items[n].update_error = Some(format!("{e:#}")),
-            }
-        }
-    }
     Ok(items)
 }
 
@@ -806,6 +946,26 @@ async fn installed_index(ctx: &Ctx, kind: Kind) -> (HashMap<(Store, String), Ins
     (by_project, names)
 }
 
+/// A release ("1.21.4", "26.3") as numbers to compare; snapshots and pre-releases give `None`.
+fn release_key(v: &str) -> Option<Vec<u32>> {
+    let parts: Option<Vec<u32>> = v.split('.').map(|p| p.parse().ok()).collect();
+    parts.filter(|p| p.len() >= 2)
+}
+
+/// Whether `game_versions` include the server's version `mc`, and the newest release among them.
+fn version_support(store: Store, game_versions: &[String], mc: &str) -> (Option<bool>, Option<String>) {
+    let newest = game_versions.iter().filter_map(|v| Some((release_key(v)?, v))).max_by(|a, b| a.0.cmp(&b.0)).map(|(_, v)| v.clone());
+    if mc.is_empty() || game_versions.is_empty() {
+        return (None, newest);
+    }
+    let supports = match store {
+        // minor lines ("1.21"), filled in by the author
+        Store::Spigot => game_versions.iter().any(|g| mc == g || mc.starts_with(&format!("{g}."))).then_some(true),
+        _ => Some(game_versions.iter().any(|g| g == mc)),
+    };
+    (supports, newest)
+}
+
 pub async fn search(ctx: &Ctx, q: &SearchQuery) -> anyhow::Result<SearchPage> {
     let target = target(ctx, false).await?;
     let kt = target.kind(q.kind)?.clone();
@@ -914,6 +1074,7 @@ pub async fn search(ctx: &Ctx, q: &SearchQuery) -> anyhow::Result<SearchPage> {
         if hit.installed.is_none() {
             hit.installed = names.get(&hit.title.to_lowercase()).or_else(|| names.get(&hit.slug.to_lowercase())).cloned();
         }
+        (hit.supports_server, hit.newest_version) = version_support(hit.store, &hit.game_versions, &mc);
         hit.compatible = match hit.store {
             Store::Modrinth => {
                 hit.loaders.iter().any(|l| kt.loaders.contains(l)) && (mc.is_empty() || hit.game_versions.is_empty() || hit.game_versions.contains(&mc))
@@ -927,6 +1088,163 @@ pub async fn search(ctx: &Ctx, q: &SearchQuery) -> anyhow::Result<SearchPage> {
         page.hits.retain(|h| h.installed.is_none());
     }
     Ok(page)
+}
+
+// ------------------------------------------------------------------------------------------------
+// one search across every store
+
+/// One store's part of a search across all of them.
+#[derive(Serialize, Clone, Debug, utoipa::ToSchema)]
+pub struct StoreTotal {
+    pub store: Store,
+    pub total: u64,
+    pub error: Option<String>,
+}
+
+/// Where else a merged result is published.
+#[derive(Serialize, Clone, Debug, utoipa::ToSchema)]
+pub struct Source {
+    pub store: Store,
+    pub id: String,
+    pub slug: String,
+    pub url: String,
+    pub downloads: u64,
+    pub compatible: bool,
+    pub installed: bool,
+}
+
+/// A project as one card: the best store to install it from, plus every store that has it.
+#[derive(Serialize, Clone, Debug, utoipa::ToSchema)]
+pub struct MergedHit {
+    #[serde(flatten)]
+    pub hit: Hit,
+    /// Every store it was found in, the installing one first.
+    pub sources: Vec<Source>,
+}
+
+#[derive(Serialize, Clone, Debug, utoipa::ToSchema)]
+pub struct SearchAll {
+    pub hits: Vec<MergedHit>,
+    pub stores: Vec<StoreTotal>,
+}
+
+/// Results per store in a search across all of them.
+const ALL_PER_STORE: u64 = 12;
+/// Store preference when a project is in several: Modrinth and Hangar give hashes and complete
+/// version data, CurseForge needs a key, SpigotMC often only links to a download.
+const STORE_ORDER: [Store; 4] = [Store::Modrinth, Store::Hangar, Store::Curseforge, Store::Spigot];
+
+/// Name as compared across stores: "Simple Voice Chat" and "SimpleVoiceChat" are one project.
+fn merge_key(s: &str) -> String {
+    s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+}
+
+/// The name without what SpigotMC titles often add: "Skoice: Proximity Voice Chat",
+/// "OpenAudioMc - Music and voice", "Visualizer [1.7.10-26.3]", "Plugin (Paper)".
+fn base_name(title: &str) -> &str {
+    let cut = [" - ", " | ", ": ", " [", " (", " – "].iter().filter_map(|sep| title.find(sep)).min().unwrap_or(title.len());
+    title[..cut].trim()
+}
+
+/// The same project in two stores: the same name (or base name), by the same author when both
+/// stores say who.
+fn same_project(a: &Hit, b: &Hit) -> bool {
+    if a.store == b.store {
+        return false;
+    }
+    let (base_a, base_b) = (merge_key(base_name(&a.title)), merge_key(base_name(&b.title)));
+    // a base name of a letter or two would match too much
+    let names_match = merge_key(&a.title) == merge_key(&b.title) || (base_a.len() >= 4 && base_a == base_b);
+    if !names_match {
+        return false;
+    }
+    match (a.author.as_deref().map(merge_key), b.author.as_deref().map(merge_key)) {
+        (Some(x), Some(y)) if !x.is_empty() && !y.is_empty() => x == y,
+        _ => true,
+    }
+}
+
+/// Merges the stores' result lists (each in its own order) into one list of projects.
+fn merge_results(per_store: Vec<(Store, Vec<Hit>)>, sort: &str) -> Vec<MergedHit> {
+    // (rank in its store, hit) per project
+    let mut groups: Vec<Vec<(usize, Hit)>> = Vec::new();
+    for (_, hits) in per_store {
+        for (rank, hit) in hits.into_iter().enumerate() {
+            match groups.iter_mut().find(|g| g.iter().all(|(_, h)| same_project(h, &hit))) {
+                Some(g) => g.push((rank, hit)),
+                None => groups.push(vec![(rank, hit)]),
+            }
+        }
+    }
+    let store_pos = |s: Store| STORE_ORDER.iter().position(|x| *x == s).unwrap_or(STORE_ORDER.len());
+    let mut merged: Vec<(usize, MergedHit)> = groups
+        .into_iter()
+        .map(|mut g| {
+            // installed first, then what installs from the panel for this server, then the store order
+            g.sort_by_key(|(_, h)| {
+                (
+                    h.installed.is_none(),
+                    !(h.compatible && h.downloadable),
+                    h.supports_server != Some(true),
+                    store_pos(h.store),
+                )
+            });
+            let best_rank = g.iter().map(|(r, _)| *r).min().unwrap_or(0);
+            let sources = g
+                .iter()
+                .map(|(_, h)| Source {
+                    store: h.store,
+                    id: h.id.clone(),
+                    slug: h.slug.clone(),
+                    url: h.url.clone(),
+                    downloads: h.downloads,
+                    compatible: h.compatible,
+                    installed: h.installed.is_some(),
+                })
+                .collect();
+            let mut hit = g[0].1.clone();
+            hit.downloads = g.iter().map(|(_, h)| h.downloads).sum();
+            hit.follows = g.iter().filter_map(|(_, h)| h.follows).reduce(|a, b| a + b);
+            hit.updated = g.iter().filter_map(|(_, h)| h.updated.clone()).max();
+            (best_rank, MergedHit { hit, sources })
+        })
+        .collect();
+    match sort {
+        "downloads" => merged.sort_by_key(|(_, m)| std::cmp::Reverse(m.hit.downloads)),
+        "follows" => merged.sort_by_key(|(_, m)| std::cmp::Reverse(m.hit.follows.unwrap_or(0))),
+        "updated" => merged.sort_by(|(_, a), (_, b)| b.hit.updated.cmp(&a.hit.updated)),
+        // relevance (and newest, which the stores date differently): each store's top results
+        // first, projects found in more stores ahead, then the more downloaded
+        _ => merged.sort_by_key(|(rank, m)| (*rank, std::cmp::Reverse(m.sources.len()), std::cmp::Reverse(m.hit.downloads))),
+    }
+    merged.into_iter().map(|(_, m)| m).collect()
+}
+
+/// Searches every store this server can install from at once, as one list of projects.
+pub async fn search_all(ctx: &Ctx, kind: Kind, query: &str, sort: &str) -> anyhow::Result<SearchAll> {
+    let target = target(ctx, false).await?;
+    let kt = target.kind(kind)?.clone();
+    let sort = if sort == "rating" { "relevance" } else { sort };
+    let stores: Vec<Store> = STORE_ORDER.into_iter().filter(|s| kt.stores.contains(s)).collect();
+    let searches = stores.iter().map(|&store| async move {
+        let q: SearchQuery = serde_json::from_value(serde_json::json!({
+            "store": store, "kind": kind, "query": query, "sort": sort, "limit": ALL_PER_STORE,
+        }))?;
+        search(ctx, &q).await
+    });
+    let pages = futures_util::future::join_all(searches).await;
+    let mut totals = Vec::new();
+    let mut per_store = Vec::new();
+    for (store, page) in stores.into_iter().zip(pages) {
+        match page {
+            Ok(p) => {
+                totals.push(StoreTotal { store, total: p.total, error: None });
+                per_store.push((store, p.hits));
+            }
+            Err(e) => totals.push(StoreTotal { store, total: 0, error: Some(format!("{e:#}")) }),
+        }
+    }
+    Ok(SearchAll { hits: merge_results(per_store, sort), stores: totals })
 }
 
 #[derive(Serialize, Clone, Debug, utoipa::ToSchema)]
@@ -1480,6 +1798,66 @@ pub async fn remove(ctx: &Ctx, kind: Kind, file: &str) -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn merges_one_project_across_stores() {
+        use super::{Hit, Store, merge_results};
+        let hit = |store: Store, title: &str, author: &str, downloads: u64| Hit {
+            store,
+            id: format!("{}-{title}", store.as_str()),
+            slug: title.to_lowercase(),
+            title: title.into(),
+            author: Some(author.into()),
+            description: String::new(),
+            icon_url: None,
+            downloads,
+            follows: None,
+            updated: None,
+            categories: Vec::new(),
+            loaders: Vec::new(),
+            game_versions: Vec::new(),
+            client_side: None,
+            server_side: None,
+            url: String::new(),
+            downloadable: true,
+            installed: None,
+            compatible: true,
+            supports_server: None,
+            newest_version: None,
+        };
+        let merged = merge_results(
+            vec![
+                (Store::Modrinth, vec![hit(Store::Modrinth, "Simple Voice Chat", "henkelmax", 100), hit(Store::Modrinth, "Chunky", "pop4959", 50)]),
+                (Store::Hangar, vec![hit(Store::Hangar, "SimpleVoiceChat", "henkelmax", 10), hit(Store::Hangar, "WorldEdit", "EngineHub", 5)]),
+                (Store::Curseforge, vec![hit(Store::Curseforge, "WorldEdit", "sk89q", 7)]),
+            ],
+            "relevance",
+        );
+        assert_eq!(merged.len(), 4, "the voice chat is one card; WorldEdit by two authors stays two");
+        assert_eq!(merged[0].hit.store, Store::Modrinth);
+        assert_eq!(merged[0].sources.len(), 2);
+        assert_eq!(merged[0].hit.downloads, 110);
+
+        let spigot = merge_results(
+            vec![
+                (Store::Modrinth, vec![hit(Store::Modrinth, "Skoice", "Lucaa", 1)]),
+                (Store::Spigot, vec![Hit { author: None, ..hit(Store::Spigot, "Skoice: Proximity Voice Chat", "", 2) }]),
+            ],
+            "relevance",
+        );
+        assert_eq!(spigot.len(), 1, "SpigotMC's tagline doesn't split the project");
+    }
+
+    #[test]
+    fn version_support_per_store() {
+        use super::{Store, version_support};
+        let v = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(version_support(Store::Modrinth, &v(&["1.21.4", "26.3", "25w14a"]), "26.3"), (Some(true), Some("26.3".into())));
+        assert_eq!(version_support(Store::Modrinth, &v(&["1.20.1", "1.21.4"]), "26.3"), (Some(false), Some("1.21.4".into())));
+        assert_eq!(version_support(Store::Spigot, &v(&["1.21"]), "1.21.4"), (Some(true), Some("1.21".into())));
+        assert_eq!(version_support(Store::Spigot, &v(&["1.20"]), "1.21.4"), (None, Some("1.20".into())));
+        assert_eq!(version_support(Store::Curseforge, &[], "1.21.4"), (None, None));
+    }
+
     use super::*;
 
     fn v(id: &str, number: &str, loaders: &[&str], file: &str, date: &str, channel: &str) -> VersionInfo {

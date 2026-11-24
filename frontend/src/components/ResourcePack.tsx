@@ -29,6 +29,7 @@ import { useServerCan } from '@/plugins/usePermissions.ts';
 import { useToast } from '@/providers/ToastProvider.tsx';
 import { api, qk } from '../lib/api.ts';
 import { useServerUuid } from '../lib/hooks.ts';
+import type { ServerPack } from '../lib/types.ts';
 import { uploadToServer } from '../lib/upload.ts';
 import { useExtTranslations } from '../translations.ts';
 import McText from './McText.tsx';
@@ -38,6 +39,18 @@ import { formatBytes } from './WorldTransfer.tsx';
  * The server resource pack: what players get (icon, description, size, SHA-1 check), the
  * `server.properties` settings, and hosting a pack from the server's files in the panel.
  */
+/** The form's values from the saved settings (the prompt is stored as a text component: a JSON string shows as its text). */
+function formFrom(data: ServerPack) {
+  let prompt = data.prompt;
+  try {
+    const v = JSON.parse(prompt);
+    if (typeof v === 'string') prompt = v;
+  } catch {
+    // not JSON
+  }
+  return { url: data.url, sha1: data.sha1, required: data.required, prompt };
+}
+
 export default function ResourcePack() {
   const { t } = useExtTranslations();
   const server = useServerUuid();
@@ -46,7 +59,7 @@ export default function ResourcePack() {
   const canRestart = useServerCan('control.restart');
   const canUpload = useServerCan('files.create');
   const key = qk(server, 'resource-pack');
-  const { data, isLoading, error, isFetching, refetch } = useQuery({
+  const { data, isLoading, error } = useQuery({
     queryKey: key,
     queryFn: () => api.resourcePack(server),
   });
@@ -60,23 +73,20 @@ export default function ResourcePack() {
 
   useEffect(() => {
     if (!data) return;
-    // the prompt is stored as a text component; plain JSON strings are shown as text
-    let prompt = data.prompt;
-    try {
-      const v = JSON.parse(prompt);
-      if (typeof v === 'string') prompt = v;
-    } catch {
-      // not JSON
-    }
-    setForm({ url: data.url, sha1: data.sha1, required: data.required, prompt });
+    setForm(formFrom(data));
     if (!file && data.files.length) setFile(data.files[0].path);
   }, [data]);
 
   if (isLoading) return <Spinner.Centered />;
   if (error || !data) return <Alert color='red'>{httpErrorToHuman(error)}</Alert>;
 
+  // compared with the form as loaded: a prompt saved as a JSON string is shown (and edited) as its text
+  const saved = formFrom(data);
   const dirty =
-    form.url !== data.url || form.sha1 !== data.sha1 || form.required !== data.required || form.prompt !== data.prompt;
+    form.url !== saved.url ||
+    form.sha1 !== saved.sha1 ||
+    form.required !== saved.required ||
+    form.prompt !== saved.prompt;
   const done = async (needsRestart: boolean) => {
     setRestart(needsRestart);
     await client.invalidateQueries({ queryKey: key });
@@ -327,8 +337,8 @@ export default function ResourcePack() {
               >
                 {t('common.save', {})}
               </Button>
-              <Button variant='default' loading={isFetching} onClick={() => void refetch()}>
-                {t('common.refresh', {})}
+              <Button variant='default' disabled={!dirty || saving} onClick={() => setForm(saved)}>
+                {t('common.reset', {})}
               </Button>
             </Group>
           </Stack>

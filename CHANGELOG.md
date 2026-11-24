@@ -46,8 +46,27 @@ All notable changes to this project are documented here. The format follows
 - The map and the player's Location tab show positions 4 times a second (was every 1–2 seconds) over the stream,
   heads glide between updates and turn with the player; the Location tab's map glides along with the player;
   teleports jump.
+- Players: the page of an offline player shows what the helper reported when they were last online (ping, client,
+  language, IP, backend server), marked "Last online …" with the time. The panel keeps it per server in its
+  database, written at most every 30 seconds while someone watches the player list or the player.
+- Players: frozen and muted show (and toggle correctly) for offline players too, from the helper's `state.json`.
+- Disabled player actions say why on hover (only while the player is online, needs the helper).
 
 ### Changed
+
+- Content browser, "all stores": one search across every store, as one list of projects. A project in several
+  stores (Simple Voice Chat on Modrinth and Hangar) is one card with the stores as chips; Install takes it from the
+  installed store, else the one that installs from the panel for this server (Modrinth, Hangar, CurseForge,
+  SpigotMC). Names match without SpigotMC's taglines ("Skoice: Proximity Voice Chat"); a name by two different
+  authors stays two cards. Each store's result count leads to its own list; three rows, then "Show all".
+- Content browser: every card says whether it is made for this server's Minecraft version ("✓ 26.3", or "Up to
+  1.21.4" when it isn't); SpigotMC's self-reported tested versions only count when they match.
+- Content browser: a store's list loads more as it scrolls (was pages); a project's page loads while the pointer
+  rests on its card, so it opens at once.
+- Content: identifying installed files (Wings hashing every jar, then the stores) happens once while the folder
+  stays the same, instead of on every search: "all stores" asked for it four times at once. Requests for the same
+  store answer wait for one fetch, and an expired search shows its last results at once while a fresh one loads
+  in the background.
 
 - Needs Calagopus Panel 1.2.6 or newer, which changed how a server is synced after an update (the extension did not
   build on 1.2.6). Also builds on 1.2.7, which dropped the YAML library from the panel's shared dependencies.
@@ -58,8 +77,40 @@ All notable changes to this project are documented here. The format follows
 - World Manager without a world (a new server, or its world was deleted): it offers to create the main world (name,
   seed and world type go into `server.properties` and the server starts and generates it) or to import one as the
   main world; it was an error message before.
+- Map: tiles render about 8 times faster (1.8 s → 0.2 s for a full region): blocks are read straight from the
+  packed section data and only for the sections a column reaches, block colours are looked up once per section
+  palette, and chunks are parsed one at a time instead of all at once. Flowers, grass and other small plants are drawn
+  as the ground they grow on, like the game's own maps, instead of speckling meadows and forests (existing tiles
+  render again once).
+- Statistics: the general list is grouped by unit (distances, times, damage, counts), each with its own bar scale,
+  so a distance in centimetres no longer dwarfs a count. "Distance walked" became "Distance on foot" and adds
+  crouching and walking on and under water to walking and sprinting.
+- Location tab: the map is as tall as the cards beside it.
+- Quick Settings: the cards stack in two independent columns (a short card left a gap below it); fields side by side
+  show their explanation below them, so they line up; the colour-code hint sits under the MOTD field instead of
+  under the font switch; without an icon, the server icon shows the game's default one (as the preview does).
+- Server information: the full SHA-256 of the server jar in a tooltip, with a copy button; the TPS badge says which
+  periods its values cover.
+- Content: the "all stores" view shows full rows of results (a single card no longer sits alone on a second row);
+  on Installed, enable, store page and remove sit at the right edge of every row, in the same place with or without
+  an update or a store page.
+- Server Version: software without build dates (Fabric, Quilt, Legacy Fabric) says so, so every card's footer has the
+  same height.
+- Configs: number, choice and text fields have one width, so the value column lines up.
 
 ### Fixed
+
+- Players: "last seen" is the same in the player list and on the player's page (the latest of the last login, the
+  last time the panel saw the player online and the game's logout time); the list showed the login time.
+- Overview: Saturation's explanation moved into a tooltip, so its field lines up with Health and Hunger.
+- Location tab: the "Teleport here" buttons of the respawn point and the last death were cut off.
+- Resource pack: the form's second button is Reset (like every other form) instead of a second Refresh, and a prompt
+  saved as a JSON string no longer counts as an unsaved change.
+- Worlds and Configs: "1 player(s)", "change(s)" and "world(s)" read as proper singular and plural.
+- Inventory: the inventory and the ender chest are centred in their card again (they sat at the left edge), and Give
+  item / Clear line up with the card.
+- Overview: live updates (saturation, hunger, …) no longer flash the Apply and Reset buttons for a frame, which made
+  the cards below jump on every update.
 
 - Content updates offer the newest release again when a project renames its jar (Orebfuscator 5.6.2:
   `orebfuscator-plugin-…` → `orebfuscator-bukkit-…`) or adds a loader: the file name and loaders only choose between

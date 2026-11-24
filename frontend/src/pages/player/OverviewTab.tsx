@@ -1,4 +1,13 @@
-import { faFlask, faHeartPulse, faInfo, faPlus, faSliders, faTrash, faUser } from '@fortawesome/free-solid-svg-icons';
+import {
+  faCircleInfo,
+  faFlask,
+  faHeartPulse,
+  faInfo,
+  faPlus,
+  faSliders,
+  faTrash,
+  faUser,
+} from '@fortawesome/free-solid-svg-icons';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import { Slider, Text } from '@mantine/core';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -21,7 +30,7 @@ import { PlayerModel } from '../../components/Skin.tsx';
 import StatBars from '../../components/StatBars.tsx';
 import { assetUrl } from '../../lib/api.ts';
 import { idPath, roman, useLangFns } from '../../lib/gameData.ts';
-import { relativeTime, useCan, usePlayerMutations } from '../../lib/hooks.ts';
+import { lastSeen, relativeTime, useCan, usePlayerMutations } from '../../lib/hooks.ts';
 import { formatDateTime } from '../../lib/locale.ts';
 import type { EffectInstance, GameMode, PlayerDetail, PlayerPatch } from '../../lib/types.ts';
 import { useExtTranslations } from '../../translations.ts';
@@ -186,6 +195,18 @@ function Effects({
   );
 }
 
+/** A field label with its explanation in a tooltip, so fields with and without one line up. */
+function HelpLabel({ label, help }: { label: string; help: string }) {
+  return (
+    <span className='mcm-help-label'>
+      {label}
+      <Tooltip label={help} multiline w={240}>
+        <FontAwesomeIcon icon={faCircleInfo} className='mcm-help-icon' />
+      </Tooltip>
+    </span>
+  );
+}
+
 const BOOL = z.boolean();
 
 export default function OverviewTab({ detail }: { detail: PlayerDetail }) {
@@ -217,10 +238,12 @@ export default function OverviewTab({ detail }: { detail: PlayerDetail }) {
       fire: view.fire,
       air: view.air,
     };
+    // the updater may run after `shown` moved on: compare with the values from before this update
+    const before = shown.current;
     setForm((f) => {
       const merged = { ...f };
       for (const k of Object.keys(next) as (keyof typeof next)[]) {
-        if (f[k] === shown.current[k]) merged[k] = next[k];
+        if (f[k] === before[k]) merged[k] = next[k];
       }
       return merged;
     });
@@ -231,7 +254,9 @@ export default function OverviewTab({ detail }: { detail: PlayerDetail }) {
   useEffect(() => setWalk(view.abilities.walk_speed), [view.abilities.walk_speed]);
   useEffect(() => setFly(view.abilities.fly_speed), [view.abilities.fly_speed]);
 
-  const changed = (Object.keys(form) as (keyof typeof form)[]).filter((k) => form[k] !== view[k]);
+  // compared with the values the form took over, not the newest live ones: those arrive a render before the form
+  // follows them, which flashed the Apply/Reset buttons (and moved the cards below) on every live update
+  const changed = (Object.keys(form) as (keyof typeof form)[]).filter((k) => form[k] !== shown.current[k]);
   const latest = useRef(view);
   latest.current = view;
   const applyVitals = () => {
@@ -300,7 +325,7 @@ export default function OverviewTab({ detail }: { detail: PlayerDetail }) {
                   t('overview.lastSeen', {}),
                   detail.summary.online
                     ? t('players.online', {})
-                    : relativeTime(view.last_played ?? detail.summary.last_seen),
+                    : relativeTime(lastSeen(detail.summary, view.last_played)),
                 ],
                 [t('overview.dimension', {}), names.dimension(view.dimension)],
                 [t('overview.position', {}), view.pos.map((v) => Math.floor(v)).join(', ')],
@@ -344,8 +369,7 @@ export default function OverviewTab({ detail }: { detail: PlayerDetail }) {
                 onChange={(v) => setForm({ ...form, food: Number(v) })}
               />
               <NumberInput
-                label={t('overview.saturation', {})}
-                description={t('overview.saturationHelp', {})}
+                label={<HelpLabel label={t('overview.saturation', {})} help={t('overview.saturationHelp', {})} />}
                 min={0}
                 max={Math.max(0, form.food)}
                 step={0.5}
@@ -382,19 +406,7 @@ export default function OverviewTab({ detail }: { detail: PlayerDetail }) {
             {editable && changed.length > 0 && (
               <Group justify='flex-start'>
                 <Button onClick={() => void applyVitals()}>{t('common.apply', {})}</Button>
-                <Button
-                  variant='default'
-                  onClick={() =>
-                    setForm({
-                      health: view.health,
-                      food: view.food,
-                      saturation: view.saturation,
-                      xp_level: view.xp_level,
-                      fire: view.fire,
-                      air: view.air,
-                    })
-                  }
-                >
+                <Button variant='default' onClick={() => setForm({ ...shown.current })}>
                   {t('common.reset', {})}
                 </Button>
               </Group>

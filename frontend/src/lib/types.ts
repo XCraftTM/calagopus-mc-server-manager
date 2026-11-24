@@ -194,6 +194,8 @@ export interface PlayerSummary {
   last_played: number | null;
   /** when the player file was last written */
   data_updated: number | null;
+  /** when the panel last saw the player online (through the helper), or now when online */
+  last_online: number | null;
   has_data: boolean;
   gamemode: GameMode | null;
   health: number | null;
@@ -272,6 +274,12 @@ export interface PlayerDetail {
   source: 'live' | 'saved' | 'none';
   saved_at: number | null;
   live: LivePlayerExtras | null;
+  /** the helper's data from when the player was last online, while they are offline */
+  last_live: LivePlayerExtras | null;
+  last_live_at: number | null;
+  /** also for offline players, from the helper's saved state; null when unknown */
+  frozen: boolean | null;
+  muted: boolean | null;
   online_state: OnlineState;
   editable: boolean;
   edit_channel: 'plugin' | 'file' | 'console' | 'none';
@@ -935,6 +943,31 @@ export interface ContentHit {
   downloadable: boolean;
   installed: InstalledRef | null;
   compatible: boolean;
+  /** made for this server's Minecraft version; null when the store doesn't say */
+  supports_server: boolean | null;
+  /** the newest Minecraft release it is published for */
+  newest_version: string | null;
+}
+
+/** Where else a merged result (one search across every store) is published. */
+export interface ContentSource {
+  store: ContentStore;
+  id: string;
+  slug: string;
+  url: string;
+  downloads: number;
+  compatible: boolean;
+  installed: boolean;
+}
+
+/** A project found in one or more stores: the best one to install from, plus every store that has it. */
+export interface MergedHit extends ContentHit {
+  sources: ContentSource[];
+}
+
+export interface ContentSearchAll {
+  hits: MergedHit[];
+  stores: { store: ContentStore; total: number; error: string | null }[];
 }
 
 export interface ContentVersion {

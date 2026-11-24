@@ -224,7 +224,7 @@ async fn color_table(ctx: &Ctx) -> anyhow::Result<Arc<ColorTable>> {
 }
 
 /// Bumped whenever rendering changes, so cached tiles from older versions are not reused.
-const RENDER_VERSION: u32 = 2;
+const RENDER_VERSION: u32 = 3;
 
 /// Region renders at once across all servers: rendering is CPU-heavy and a big map asks for
 /// hundreds of tiles, which must not starve the panel (or a game server on the same machine).
