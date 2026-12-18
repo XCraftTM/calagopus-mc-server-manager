@@ -13,6 +13,7 @@ pub mod jar;
 pub mod mod_assets;
 pub mod modpack;
 pub mod modrinth;
+pub mod pumpkin_market;
 pub mod registry;
 pub mod settings;
 pub mod spigot;
@@ -49,6 +50,7 @@ pub enum Store {
     Hangar,
     Curseforge,
     Spigot,
+    Pumpkin,
 }
 
 impl Store {
@@ -58,6 +60,7 @@ impl Store {
             Store::Hangar => "hangar",
             Store::Curseforge => "curseforge",
             Store::Spigot => "spigot",
+            Store::Pumpkin => "pumpkin",
         }
     }
 
@@ -67,6 +70,7 @@ impl Store {
             "hangar" => Some(Store::Hangar),
             "curseforge" => Some(Store::Curseforge),
             "spigot" => Some(Store::Spigot),
+            "pumpkin" => Some(Store::Pumpkin),
             _ => None,
         }
     }
@@ -94,6 +98,9 @@ pub struct Hit {
     pub url: String,
     /// Can be installed from the panel (not premium, not hosted elsewhere, distribution allowed).
     pub downloadable: bool,
+    /// Price label for paid plugins (e.g. `"$1.49"`), `None` when free.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub price: Option<String>,
     pub installed: Option<InstalledRef>,
     /// Published for this server's software and version.
     pub compatible: bool,
@@ -312,7 +319,7 @@ impl Target {
 /// Software choices for the override (upper case, like mcjars.app).
 pub const SOFTWARE: &[&str] = &[
     "PAPER", "PURPUR", "FOLIA", "LEAF", "PUFFERFISH", "SPIGOT", "BUKKIT", "VELOCITY", "WATERFALL", "BUNGEECORD", "FABRIC",
-    "QUILT", "FORGE", "NEOFORGE", "MOHIST", "MAGMA", "ARCLIGHT", "YOUER", "VANILLA",
+    "QUILT", "FORGE", "NEOFORGE", "MOHIST", "MAGMA", "ARCLIGHT", "YOUER", "PUMPKIN", "VANILLA",
 ];
 
 pub fn plugin_loaders(software: &str) -> Option<Vec<&'static str>> {
@@ -342,6 +349,17 @@ pub fn mod_loaders(software: &str) -> Option<Vec<&'static str>> {
 
 pub fn kinds_for(software: Option<&str>, level_name: Option<&str>) -> Vec<KindTarget> {
     let sw = software.unwrap_or("VANILLA");
+    if sw.eq_ignore_ascii_case(crate::pumpkin::SOFTWARE) {
+        // Pumpkin runs WebAssembly plugins from Pumpkin Market; hide Modrinth and CurseForge
+        return vec![KindTarget {
+            kind: Kind::Plugin,
+            folder: "plugins".into(),
+            default_folder: "plugins".into(),
+            loaders: vec!["pumpkin".into()],
+            stores: vec![Store::Pumpkin],
+            hangar_platform: None,
+        }];
+    }
     let mut out = Vec::new();
     if let Some(loaders) = plugin_loaders(sw) {
         let hangar = if loaders.contains(&"velocity") {
@@ -493,7 +511,8 @@ const DISABLED: &str = ".disabled";
 fn content_file(kind: Kind, name: &str, directory: bool) -> bool {
     let base = name.strip_suffix(DISABLED).unwrap_or(name).to_lowercase();
     match kind {
-        Kind::Plugin | Kind::Mod => !directory && base.ends_with(".jar"),
+        Kind::Plugin => !directory && (base.ends_with(".jar") || base.ends_with(".wasm")),
+        Kind::Mod => !directory && base.ends_with(".jar"),
         Kind::Datapack => directory || base.ends_with(".zip"),
         // not files in a folder
         Kind::Modpack => false,
@@ -508,6 +527,9 @@ async fn meta_for(ctx: &Ctx, folder: &str, name: &str, directory: bool, sha256: 
             Ok(Some(t)) => jar::pack_mcmeta(&t).unwrap_or_default(),
             _ => jar::Meta::default(),
         };
+    }
+    if name.strip_suffix(DISABLED).unwrap_or(name).to_ascii_lowercase().ends_with(".wasm") {
+        return jar::Meta::default();
     }
     let cache = ctx.settings.cache_dir().join("content-meta");
     if let Some(sha) = sha256
@@ -657,13 +679,21 @@ async fn identify(ctx: &Ctx, kind: Kind, kt: &KindTarget, entries: &[fs::Entry],
     let state = &ctx.state;
 
     // 1. Modrinth by SHA-1
-    let sha1_list: Vec<String> = sha1.values().cloned().collect();
+    let sha1_list: Vec<String> = if kt.stores.contains(&Store::Modrinth) {
+        sha1.values().cloned().collect()
+    } else {
+        Vec::new()
+    };
     let mr = modrinth::by_hashes(http, state, &sha1_list).await.unwrap_or_default();
-    // 2. what the panel installed itself (SpigotMC, and a fallback when a store is down)
+    // 2. what the panel installed itself (SpigotMC, Pumpkin Market, and a fallback when a store is down)
     let hashes: Vec<String> = items.iter().filter_map(|i| i.sha256.clone()).collect();
     let remembered = settings::sources(state, ctx.uuid(), &hashes).await.unwrap_or_default();
     // 3. CurseForge by fingerprint
-    let fps: Vec<u32> = cf.values().filter_map(|v| v.parse().ok()).collect();
+    let fps: Vec<u32> = if kt.stores.contains(&Store::Curseforge) {
+        cf.values().filter_map(|v| v.parse().ok()).collect()
+    } else {
+        Vec::new()
+    };
     let cf_found = match &cf_key {
         Some(key) if !fps.is_empty() => curseforge::by_fingerprints(http, state, key, &fps).await.unwrap_or_default(),
         _ => HashMap::new(),
@@ -677,7 +707,7 @@ async fn identify(ctx: &Ctx, kind: Kind, kt: &KindTarget, entries: &[fs::Entry],
         let from_cf = cf.get(&path).and_then(|f| f.parse::<u32>().ok()).and_then(|f| cf_found.get(&f)).cloned();
         item.version = match preferred {
             Some(Store::Curseforge) => from_cf.or(from_mr),
-            Some(Store::Spigot) => None,
+            Some(Store::Spigot | Store::Pumpkin) => None,
             _ => from_mr.or(from_cf),
         };
         if item.version.is_none()
@@ -740,6 +770,7 @@ async fn identify(ctx: &Ctx, kind: Kind, kt: &KindTarget, entries: &[fs::Entry],
             Store::Modrinth => mr_projects.get(&v.project_id).cloned(),
             Store::Curseforge => cf_projects.get(&v.project_id).cloned(),
             Store::Spigot => spigot::project(http, state, &v.project_id).await.ok(),
+            Store::Pumpkin => pumpkin_market::project(http, state, &v.project_id).await.ok(),
             Store::Hangar => None,
         };
     }
@@ -772,6 +803,7 @@ async fn candidates(
             curseforge::versions(http, state, key, project, mc.unwrap_or_default(), loader, refresh).await?
         }
         Store::Spigot => spigot::versions(http, state, project, refresh).await?,
+        Store::Pumpkin => pumpkin_market::versions(http, state, project, refresh).await?,
     };
     list.retain(|v| compatible(v, kt, mc, store));
     list.sort_by(|a, b| b.date.cmp(&a.date));
@@ -783,12 +815,12 @@ fn compatible(v: &VersionInfo, kt: &KindTarget, mc: Option<&str>, store: Store) 
     let loader_ok = match store {
         // CurseForge only tags mods with loaders; Bukkit plugins and datapacks carry none
         Store::Curseforge if v.loaders.is_empty() || kt.kind != Kind::Mod => true,
-        // Hangar files are per platform; SpigotMC has one file for every Bukkit server
-        Store::Hangar | Store::Spigot => true,
+        // Hangar files are per platform; SpigotMC and Pumpkin Market serve one loader per store
+        Store::Hangar | Store::Spigot | Store::Pumpkin => true,
         _ => v.loaders.iter().any(|l| kt.loaders.contains(l)),
     };
     let version_ok = match (mc, store) {
-        (_, Store::Spigot) => true,
+        (_, Store::Spigot | Store::Pumpkin) => true,
         (Some(mc), _) => v.game_versions.is_empty() || v.game_versions.iter().any(|g| g == mc),
         (None, _) => true,
     };
@@ -844,7 +876,7 @@ fn newer(a: &VersionInfo, b: &VersionInfo) -> std::cmp::Ordering {
 /// project that renames its jar (`orebfuscator-plugin-5.6.1.jar` → `orebfuscator-bukkit-5.6.2.jar`)
 /// or adds a loader still gets its newest release offered.
 pub fn pick_update(installed: &VersionInfo, candidates: &[VersionInfo]) -> Option<VersionInfo> {
-    if installed.store == Store::Spigot {
+    if matches!(installed.store, Store::Spigot | Store::Pumpkin) {
         let latest = candidates.first()?;
         return (latest.number != installed.number && !latest.number.is_empty()).then(|| latest.clone());
     }
@@ -942,6 +974,9 @@ pub struct SearchQuery {
     /// SpigotMC: include premium resources (they can't be installed from the panel)
     #[serde(default)]
     pub premium: bool,
+    /// Pumpkin Market: hide paid plugins
+    #[serde(default)]
+    pub free_only: bool,
 }
 
 fn default_limit() -> u64 {
@@ -1090,6 +1125,21 @@ pub async fn search(ctx: &Ctx, q: &SearchQuery) -> anyhow::Result<SearchPage> {
             )
             .await?
         }
+        Store::Pumpkin => {
+            pumpkin_market::search(
+                http,
+                state,
+                &pumpkin_market::SearchParams {
+                    query: &q.query,
+                    category: &q.categories,
+                    include_paid: !q.free_only,
+                    sort: &q.sort,
+                    offset,
+                    limit,
+                },
+            )
+            .await?
+        }
     };
 
     for hit in page.hits.iter_mut() {
@@ -1160,7 +1210,7 @@ pub struct SearchAll {
 const ALL_PER_STORE: u64 = 12;
 /// Store preference when a project is in several: Modrinth and Hangar give hashes and complete
 /// version data, CurseForge needs a key, SpigotMC often only links to a download.
-const STORE_ORDER: [Store; 4] = [Store::Modrinth, Store::Hangar, Store::Curseforge, Store::Spigot];
+const STORE_ORDER: [Store; 5] = [Store::Modrinth, Store::Hangar, Store::Curseforge, Store::Spigot, Store::Pumpkin];
 
 /// Name as compared across stores: "Simple Voice Chat" and "SimpleVoiceChat" are one project.
 fn merge_key(s: &str) -> String {
@@ -1361,12 +1411,14 @@ pub async fn project(ctx: &Ctx, store: Store, kind: Kind, id: &str) -> anyhow::R
         Store::Hangar => hangar::project(http, state, id).await?,
         Store::Curseforge => curseforge::project(http, state, key.as_deref().ok_or_else(|| anyhow::anyhow!("no CurseForge API key set"))?, id, kind).await?,
         Store::Spigot => spigot::project(http, state, id).await?,
+        Store::Pumpkin => pumpkin_market::project(http, state, id).await?,
     };
     let all = match store {
         Store::Modrinth => modrinth::versions(http, state, &project.id, &[], &[], false).await?,
         Store::Hangar => hangar::versions(http, state, &project.slug, "", 2, false).await?,
         Store::Curseforge => curseforge::versions(http, state, key.as_deref().unwrap_or_default(), &project.id, "", None, false).await?,
         Store::Spigot => spigot::versions(http, state, &project.id, false).await?,
+        Store::Pumpkin => pumpkin_market::versions(http, state, &project.id, false).await?,
     };
     let compatible: Vec<VersionInfo> = all
         .iter()
@@ -1380,6 +1432,7 @@ pub async fn project(ctx: &Ctx, store: Store, kind: Kind, id: &str) -> anyhow::R
         Store::Hangar => hangar::page(http, state, id).await,
         Store::Curseforge => curseforge::page(http, state, key.as_deref().unwrap_or_default(), &project.id).await,
         Store::Spigot => spigot::page(http, state, id).await,
+        Store::Pumpkin => pumpkin_market::page(http, state, id).await,
     }
     .unwrap_or_else(|e| {
         tracing::debug!("project page of {id}: {e:#}");
@@ -1557,9 +1610,11 @@ const MAX_DOWNLOAD: u64 = 256 * 1024 * 1024;
 
 fn safe_file_name(name: &str, kind: Kind) -> anyhow::Result<String> {
     let name = name.trim();
+    let lower = name.to_lowercase();
     let ok_ext = match kind {
-        Kind::Plugin | Kind::Mod => name.to_lowercase().ends_with(".jar"),
-        Kind::Datapack => name.to_lowercase().ends_with(".zip") || name.to_lowercase().ends_with(".jar"),
+        Kind::Plugin => lower.ends_with(".jar") || lower.ends_with(".wasm"),
+        Kind::Mod => lower.ends_with(".jar"),
+        Kind::Datapack => lower.ends_with(".zip") || lower.ends_with(".jar"),
         Kind::Modpack => false,
     };
     if !fs::safe_segment(name) || name.starts_with('.') || name.len() > 200 || !ok_ext {
@@ -1590,6 +1645,7 @@ async fn resolve(
         Store::Hangar => hangar::project(http, state, project_id).await?,
         Store::Curseforge => curseforge::project(http, state, cf_key.ok_or_else(|| anyhow::anyhow!("no CurseForge API key set"))?, project_id, kt.kind).await?,
         Store::Spigot => spigot::project(http, state, project_id).await?,
+        Store::Pumpkin => pumpkin_market::project(http, state, project_id).await?,
     };
     let version = match version_id {
         Some(v) => match store {
@@ -1608,6 +1664,10 @@ async fn resolve(
                 }
             }
             Store::Spigot => spigot::versions(http, state, &project.id, false).await?.into_iter().next().ok_or_else(|| anyhow::anyhow!("version not found"))?,
+            Store::Pumpkin => {
+                let list = pumpkin_market::versions(http, state, &project.id, false).await?;
+                list.iter().find(|x| x.id == v).cloned().or_else(|| list.into_iter().next()).ok_or_else(|| anyhow::anyhow!("version not found"))?
+            }
         },
         None => {
             let list = candidates(http, state, kt, mc, cf_key, store, if store == Store::Hangar { &project.slug } else { &project.id }, false).await?;
@@ -1723,12 +1783,17 @@ fn store_hosts(store: Store) -> (&'static [&'static str], bool) {
         Store::Curseforge => (&["edge.forgecdn.net", "mediafilez.forgecdn.net", ".forgecdn.net"], true),
         // Spiget may redirect through spigotmc/spiget CDN; outbound_client still enforces APP_BLOCKED_CIDRS
         Store::Spigot => (&["api.spiget.org", "cdn.spiget.org", "www.spigotmc.org", "spigotmc.org"], false),
+        Store::Pumpkin => (&["market.pumpkinmc.org", "assets.pumpkinmc.org"], true),
     }
 }
 
-fn verify(bytes: &[u8], d: &Download, kind: Kind) -> anyhow::Result<()> {
+fn verify(bytes: &[u8], d: &Download, kind: Kind, store: Store) -> anyhow::Result<()> {
     use sha2::Digest;
-    if matches!(kind, Kind::Plugin | Kind::Mod | Kind::Datapack) {
+    if store == Store::Pumpkin {
+        if bytes.len() < 4 || &bytes[..4] != b"\0asm" {
+            anyhow::bail!("the downloaded file is not a valid WebAssembly plugin");
+        }
+    } else if matches!(kind, Kind::Plugin | Kind::Mod | Kind::Datapack) {
         if bytes.len() < 4 || !matches!(&bytes[..4], b"PK\x03\x04" | b"PK\x05\x06") {
             anyhow::bail!("the downloaded file is not a valid jar/zip archive");
         }
@@ -1775,7 +1840,7 @@ pub async fn install(ctx: &Ctx, req: &InstallRequest) -> anyhow::Result<Plan> {
         let download = resolved.version.download.clone().ok_or_else(|| anyhow::anyhow!("{}: no download", item.title))?;
         let (hosts, strict) = store_hosts(item.store);
         let bytes = http::download_outbound(&ctx.state.env, &download.url, MAX_DOWNLOAD, hosts, strict).await?;
-        verify(&bytes, &download, req.kind).map_err(|e| anyhow::anyhow!("{}: {e}", item.title))?;
+        verify(&bytes, &download, req.kind, item.store).map_err(|e| anyhow::anyhow!("{}: {e}", item.title))?;
         use sha2::Digest;
         let sha256 = hex::encode(sha2::Sha256::digest(&bytes));
         // an update keeps a disabled file disabled
@@ -1868,6 +1933,7 @@ mod tests {
             server_side: None,
             url: String::new(),
             downloadable: true,
+            price: None,
             installed: None,
             compatible: true,
             supports_server: None,

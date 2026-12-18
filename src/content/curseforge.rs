@@ -90,6 +90,7 @@ fn mod_hit(m: &serde_json::Value, kind: Kind) -> Option<Hit> {
         client_side: None,
         server_side: None,
         downloadable: m["allowModDistribution"].as_bool().unwrap_or(true),
+        price: None,
         installed: None,
         compatible: true,
         supports_server: None,

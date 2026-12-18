@@ -221,10 +221,11 @@ export function isMinecraftServer(
   if (features.some((f) => ['eula', 'java_version', 'minecraft', 'mc_version'].includes(f.toLowerCase()))) return true;
   const name = server.egg.name ?? '';
   if (
-    /minecraft|paper|spigot|bukkit|purpur|folia|velocity|bungee|waterfall|fabric|forge|quilt|sponge|pufferfish|mohist|arclight|leaf|vanilla/i.test(
+    /minecraft|paper|spigot|bukkit|purpur|folia|velocity|bungee|waterfall|fabric|forge|neoforge|quilt|sponge|pufferfish|mohist|arclight|leaf|vanilla|pumpkin/i.test(
       name,
     )
   )
     return true;
+  if (/pumpkin/i.test(server.startup ?? '')) return true;
   return /\.jar\b/.test(server.startup ?? '') && /java/i.test(`${server.startup} ${server.image}`);
 }

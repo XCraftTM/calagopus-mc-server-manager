@@ -57,7 +57,7 @@ import { useLangFns } from '../lib/gameData.ts';
 import { formatDuration, useCan, useOverview, usePlayers, useServerUuid } from '../lib/hooks.ts';
 import { useLiveStream } from '../lib/stream.ts';
 import type { BackendServer, SettingKind, TextComponent } from '../lib/types.ts';
-import { useExtTranslations } from '../translations.ts';
+import { tryT, useExtTranslations } from '../translations.ts';
 
 function Row({ label, children }: { label: string; children: React.ReactNode }) {
   return (
@@ -102,8 +102,7 @@ function SettingInput({
 }) {
   const { t } = useExtTranslations();
   const kind = setting.kind;
-  const known = t(`quick.descriptions.${setting.key.replace(/[^a-z0-9]/gi, '_')}` as 'quick.descriptions.motd', {});
-  const description = known.startsWith('quick.descriptions.') ? setting.key : known;
+  const description = tryT(t, `quick.descriptions.${setting.key.replace(/[^a-z0-9]/gi, '_')}`) ?? setting.key;
   const name =
     live === false ? (
       <span className='inline-flex items-center gap-2'>
@@ -150,9 +149,7 @@ function SettingInput({
           data={kind.options.map((o) => ({
             value: o,
             label:
-              setting.key === 'gamemode'
-                ? t(`gamemode.${o}` as 'gamemode.survival', {})
-                : t(`quick.choices.${o}` as 'quick.choices.easy', {}),
+              (setting.key === 'gamemode' ? tryT(t, `gamemode.${o}`) : tryT(t, `quick.choices.${o}`)) ?? o,
           }))}
         />
       );
@@ -467,10 +464,7 @@ function SettingsForm({ icon, online, usesPacks }: { icon: boolean; online: numb
   const maxKey =
     data.properties.find((p) => /^(max-players|max_players|show-max-players|player_limit)$/.test(p.key))?.key ??
     'max-players';
-  const label = (k: string) => {
-    const known = t(`quick.labels.${k.replace(/[^a-z0-9]/gi, '_')}` as 'quick.labels.motd', {});
-    return known.startsWith('quick.labels.') ? k : known;
-  };
+  const label = (k: string) => tryT(t, `quick.labels.${k.replace(/[^a-z0-9]/gi, '_')}`) ?? k;
 
   const save = async () => {
     setSaving(true);
@@ -546,7 +540,7 @@ function SettingsForm({ icon, online, usesPacks }: { icon: boolean; online: numb
         ).map((section) => (
           <TitleCard
             key={section.id}
-            title={t(`quick.sections.${section.id}` as 'quick.sections.general', {})}
+            title={tryT(t, `quick.sections.${section.id}`) ?? section.id}
             icon={<FontAwesomeIcon icon={SECTION_ICONS[section.id]} />}
           >
             <div className='grid grid-cols-1 md:grid-cols-2 gap-4'>

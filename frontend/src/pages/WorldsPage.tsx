@@ -51,7 +51,7 @@ import { useGameLang, useLangFns } from '../lib/gameData.ts';
 import { relativeTime, useCan, useOverview, useServerUuid } from '../lib/hooks.ts';
 import { useLiveStream } from '../lib/stream.ts';
 import type { WorldEntry, WorldGroup, WorldGroupStats, WorldRule } from '../lib/types.ts';
-import { unsavedChanges, useExtTranslations } from '../translations.ts';
+import { tryT, unsavedChanges, useExtTranslations } from '../translations.ts';
 
 const CATEGORIES = ['player', 'mobs', 'spawning', 'drops', 'updates', 'chat', 'misc', 'other'] as const;
 
@@ -259,8 +259,7 @@ function GameRules({ world, group, syncOn }: { world: WorldEntry; group: WorldGr
   const descriptionOf = (r: WorldRule) => {
     for (const k of r.lang) if (lang?.[`${k}.description`]) return lang[`${k}.description`];
     // our own for the rules the game doesn't describe
-    const own = t(`worlds.rules.${r.key}` as 'worlds.rules.keep_inventory', {});
-    return own.startsWith('worlds.rules.') ? null : own;
+    return tryT(t, `worlds.rules.${r.key}`);
   };
 
   useKeyboardShortcut('s', () => void saveRef.current(), { id: 'general.save', enabled: dirty && !saving });
@@ -308,8 +307,7 @@ function GameRules({ world, group, syncOn }: { world: WorldEntry; group: WorldGr
   if (isLoading) return <Spinner.Centered />;
   if (error || !data) return <Alert color='red'>{error ? httpErrorToHuman(error) : t('worlds.failed', {})}</Alert>;
 
-  const categoryName = (c: string) =>
-    lang?.[`gamerule.category.${c}`] ?? t(`worlds.categories.${c}` as 'worlds.categories.misc', {});
+  const categoryName = (c: string) => lang?.[`gamerule.category.${c}`] ?? tryT(t, `worlds.categories.${c}`) ?? c;
 
   return (
     <Stack>

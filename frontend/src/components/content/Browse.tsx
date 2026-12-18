@@ -51,6 +51,7 @@ const LOADERS = new Set([
   'datapack',
   'geyser',
   'minecraft',
+  'pumpkin',
 ]);
 
 const SORTS = ['relevance', 'downloads', 'follows', 'newest', 'updated', 'rating'] as const;
@@ -133,9 +134,12 @@ function HitCard({
   onOpenSource?: (s: ContentSource) => void;
 }) {
   const { t } = useExtTranslations();
+  const { minecraft: mc } = useKind();
   const installer = useInstaller();
   const prefetch = usePrefetchProject();
   const projectId = hit.store === 'hangar' ? hit.slug : hit.id;
+  const tags = hit.categories.filter((c) => !LOADERS.has(c.toLowerCase())).slice(0, 3);
+  const hasVersion = (hit.supports_server === true && !!mc) || hit.supports_server === false || !hit.compatible;
   return (
     <Card
       withBorder
@@ -192,16 +196,22 @@ function HitCard({
                 {t('content.updatedAgo', { time: relativeTime(Date.parse(hit.updated)) })}
               </Text>
             )}
-            {hit.categories
-              .filter((c) => !LOADERS.has(c))
-              .slice(0, 3)
-              .map((c) => (
+            {hit.price && (
+              <Badge size='xs' color='yellow' variant='light'>
+                {hit.price}
+              </Badge>
+            )}
+          </Group>
+          {(tags.length > 0 || hasVersion) && (
+            <Group gap={4} wrap='wrap'>
+              {tags.map((c) => (
                 <Badge key={c} size='xs' variant='default'>
                   {label(c)}
                 </Badge>
               ))}
-            <VersionBadge hit={hit} />
-          </Group>
+              <VersionBadge hit={hit} />
+            </Group>
+          )}
           <Group gap='xs' className='mcm-hit-actions'>
             {hit.installed ? (
               <InstalledButton installed={hit.installed} title={hit.title} />
@@ -255,6 +265,8 @@ interface Filters {
   inDescription: boolean;
   tested: boolean;
   premium: boolean;
+  /** Pumpkin Market */
+  freeOnly: boolean;
 }
 
 const NO_FILTERS: Filters = {
@@ -268,6 +280,7 @@ const NO_FILTERS: Filters = {
   inDescription: false,
   tested: false,
   premium: false,
+  freeOnly: false,
 };
 
 /** Filter panel; what it offers depends on the store (Modrinth has the most). */
@@ -310,11 +323,18 @@ function FilterPanel({
           checked={filters.hideInstalled}
           onChange={(e) => set({ hideInstalled: e.currentTarget.checked })}
         />
-        {store !== 'spigot' && (
+        {store !== 'spigot' && store !== 'pumpkin' && (
           <Checkbox
             label={t('content.filters.showUnsupported', {})}
             checked={filters.showUnsupported}
             onChange={(e) => set({ showUnsupported: e.currentTarget.checked })}
+          />
+        )}
+        {store === 'pumpkin' && (
+          <Checkbox
+            label={t('content.filters.freeOnly', {})}
+            checked={filters.freeOnly}
+            onChange={(e) => set({ freeOnly: e.currentTarget.checked })}
           />
         )}
         {store === 'spigot' && target.minecraft_version && (
@@ -372,7 +392,7 @@ function FilterPanel({
         />
       )}
 
-      {(store === 'hangar' || store === 'curseforge') && categories.length > 0 && (
+      {(store === 'hangar' || store === 'curseforge' || store === 'pumpkin') && categories.length > 0 && (
         <Select
           label={t('content.filters.category', {})}
           clearable
@@ -476,6 +496,7 @@ function searchParams(
     in_description: f.inDescription,
     tested: f.tested,
     premium: f.premium,
+    free_only: f.freeOnly,
   };
 }
 
@@ -616,9 +637,12 @@ export default function Browse({ target, onSettings }: { target: ContentTarget; 
   const { kind, target: kt } = useKind();
   const [params, setParams] = useSearchParams();
   const storeParam = params.get('store');
-  const store: ContentStore | 'all' = kt.stores.includes(storeParam as ContentStore)
-    ? (storeParam as ContentStore)
-    : 'all';
+  const store: ContentStore | 'all' =
+    kt.stores.length === 1
+      ? kt.stores[0]
+      : kt.stores.includes(storeParam as ContentStore)
+        ? (storeParam as ContentStore)
+        : 'all';
   const [text, setText] = useState(params.get('q') ?? '');
   const query = useDebounced(text.trim(), 350);
   const [sort, setSort] = useState<string>('relevance');
@@ -647,9 +671,9 @@ export default function Browse({ target, onSettings }: { target: ContentTarget; 
   useEffect(() => {
     setFilters(NO_FILTERS);
   }, [store, kind]);
-  // rating is a SpigotMC sort
+  // rating is a SpigotMC sort; Pumpkin Market has no follower count
   useEffect(() => {
-    if (store !== 'spigot' && sort === 'rating') setSort('relevance');
+    if ((store !== 'spigot' && sort === 'rating') || (store === 'pumpkin' && sort === 'follows')) setSort('relevance');
   }, [store, sort]);
 
   const single = store !== 'all' && (store !== 'curseforge' || target.curseforge);
@@ -714,21 +738,25 @@ export default function Browse({ target, onSettings }: { target: ContentTarget; 
           className='w-[180px]'
           value={sort}
           onChange={(v) => v && setSort(v)}
-          data={SORTS.filter((s) => s !== 'rating' || store === 'spigot').map((s) => ({
+          data={SORTS.filter(
+            (s) => (s !== 'rating' || store === 'spigot') && (s !== 'follows' || store !== 'pumpkin'),
+          ).map((s) => ({
             value: s,
             label: t(`content.sorts.${s}`, {}),
           }))}
         />
       </Group>
-      <SegmentedControl
-        className='mcm-store-switch'
-        value={store}
-        onChange={setStore}
-        data={[
-          { value: 'all', label: t('content.stores.all', {}) },
-          ...kt.stores.map((s) => ({ value: s, label: t(`content.stores.${s}`, {}) })),
-        ]}
-      />
+      {kt.stores.length > 1 && (
+        <SegmentedControl
+          className='mcm-store-switch'
+          value={store}
+          onChange={setStore}
+          data={[
+            { value: 'all', label: t('content.stores.all', {}) },
+            ...kt.stores.map((s) => ({ value: s, label: t(`content.stores.${s}`, {}) })),
+          ]}
+        />
+      )}
 
       {store === 'all' ? (
         <AllStores

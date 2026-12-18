@@ -48,6 +48,7 @@ fn project_hit(p: &serde_json::Value) -> Option<Hit> {
         server_side: None,
         url: format!("https://hangar.papermc.io/{owner}/{slug}"),
         downloadable: true,
+        price: None,
         installed: None,
         compatible: true,
         supports_server: None,

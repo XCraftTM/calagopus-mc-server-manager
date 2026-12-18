@@ -1572,6 +1572,9 @@ async fn content_filters(state: GetState, permissions: GetPermissionManager, ser
                 })
                 .collect::<Vec<_>>(),
         }),
+        content::Store::Pumpkin => json!({
+            "categories": content::pumpkin_market::CATEGORIES.iter().map(|c| json!({ "name": c })).collect::<Vec<_>>(),
+        }),
     };
     json(result)
 }

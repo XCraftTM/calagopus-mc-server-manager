@@ -13,6 +13,7 @@ export const STORE_COLOR: Record<ContentStore, string> = {
   hangar: 'blue',
   curseforge: 'orange',
   spigot: 'yellow',
+  pumpkin: 'orange',
 };
 
 export function StoreBadge({ store }: { store: ContentStore }) {

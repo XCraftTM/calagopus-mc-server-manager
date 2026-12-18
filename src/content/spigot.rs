@@ -36,6 +36,7 @@ fn hit(r: &serde_json::Value) -> Option<Hit> {
         client_side: None,
         server_side: None,
         downloadable,
+        price: None,
         installed: None,
         compatible: true,
         supports_server: None,

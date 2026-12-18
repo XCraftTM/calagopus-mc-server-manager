@@ -919,7 +919,7 @@ export type WorldAction =
 export type ContentKind = 'plugin' | 'mod' | 'datapack' | 'modpack';
 /** Installed as a whole (not files in a folder): no installed list. */
 export const CATALOG_KINDS: ContentKind[] = ['modpack'];
-export type ContentStore = 'modrinth' | 'hangar' | 'curseforge' | 'spigot';
+export type ContentStore = 'modrinth' | 'hangar' | 'curseforge' | 'spigot' | 'pumpkin';
 
 export interface KindTarget {
   kind: ContentKind;
@@ -965,6 +965,7 @@ export interface ContentHit {
   server_side: string | null;
   url: string;
   downloadable: boolean;
+  price?: string | null;
   installed: InstalledRef | null;
   compatible: boolean;
   /** made for this server's Minecraft version; null when the store doesn't say */
@@ -1106,6 +1107,7 @@ export interface ContentSearchParams {
   in_description?: boolean;
   tested?: boolean;
   premium?: boolean;
+  free_only?: boolean;
 }
 
 export interface EnchantmentDef {

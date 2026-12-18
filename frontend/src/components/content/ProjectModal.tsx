@@ -75,6 +75,11 @@ export default function ProjectModal({
             <Stack gap={4} className='min-w-0 flex-1'>
               <Group gap='xs'>
                 <StoreBadge store={p.store} />
+                {p.price && (
+                  <Badge size='sm' color='yellow' variant='light'>
+                    {p.price}
+                  </Badge>
+                )}
                 {p.author && (
                   <Text size='sm' c='dimmed'>
                     {t('content.by', { author: p.author })}

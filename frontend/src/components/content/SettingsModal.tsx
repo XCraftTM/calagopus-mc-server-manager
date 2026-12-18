@@ -150,40 +150,44 @@ export default function SettingsModal({
               </div>
             </>
           )}
-          <Divider />
-          <Stack gap={4}>
-            <Group gap='xs'>
-              <Text fw={600}>{t('content.settingsModal.curseforge', {})}</Text>
-              {target.curseforge && !removeKey && (
-                <Badge size='sm' color='green' variant='light'>
-                  {t('content.settingsModal.keySet', {})}
-                </Badge>
-              )}
-            </Group>
-            <Text size='sm' c='dimmed'>
-              {t('content.settingsModal.curseforgeHelp', {})}
-            </Text>
-          </Stack>
-          <Group gap='xs' align='flex-end' wrap='nowrap'>
-            <PasswordInput
-              className='flex-1'
-              label={t('content.settingsModal.key', {})}
-              placeholder={target.curseforge ? t('content.settingsModal.keyPlaceholder', {}) : '$2a$10$…'}
-              value={key}
-              disabled={removeKey}
-              onChange={(e) => setKey(e.currentTarget.value)}
-            />
-            {target.curseforge && (
-              <Button
-                variant={removeKey ? 'filled' : 'default'}
-                color='red'
-                leftSection={<FontAwesomeIcon icon={faTrash} />}
-                onClick={() => setRemoveKey((r) => !r)}
-              >
-                {t('content.settingsModal.removeKey', {})}
-              </Button>
-            )}
-          </Group>
+          {(target.kinds.some((k) => k.stores.includes('curseforge')) || target.curseforge) && (
+            <>
+              <Divider />
+              <Stack gap={4}>
+                <Group gap='xs'>
+                  <Text fw={600}>{t('content.settingsModal.curseforge', {})}</Text>
+                  {target.curseforge && !removeKey && (
+                    <Badge size='sm' color='green' variant='light'>
+                      {t('content.settingsModal.keySet', {})}
+                    </Badge>
+                  )}
+                </Group>
+                <Text size='sm' c='dimmed'>
+                  {t('content.settingsModal.curseforgeHelp', {})}
+                </Text>
+              </Stack>
+              <Group gap='xs' align='flex-end' wrap='nowrap'>
+                <PasswordInput
+                  className='flex-1'
+                  label={t('content.settingsModal.key', {})}
+                  placeholder={target.curseforge ? t('content.settingsModal.keyPlaceholder', {}) : '$2a$10$…'}
+                  value={key}
+                  disabled={removeKey}
+                  onChange={(e) => setKey(e.currentTarget.value)}
+                />
+                {target.curseforge && (
+                  <Button
+                    variant={removeKey ? 'filled' : 'default'}
+                    color='red'
+                    leftSection={<FontAwesomeIcon icon={faTrash} />}
+                    onClick={() => setRemoveKey((r) => !r)}
+                  >
+                    {t('content.settingsModal.removeKey', {})}
+                  </Button>
+                )}
+              </Group>
+            </>
+          )}
           <Group gap='xs'>
             <Button type='submit' leftSection={<FontAwesomeIcon icon={faFloppyDisk} />} loading={saving}>
               {t('common.save', {})}

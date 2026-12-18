@@ -1004,6 +1004,7 @@ const translations = defineTranslations({
         hangar: 'Hangar',
         curseforge: 'CurseForge',
         spigot: 'SpigotMC',
+        pumpkin: 'Pumpkin Market',
       },
       sorts: {
         relevance: 'Relevance',
@@ -1073,6 +1074,7 @@ const translations = defineTranslations({
         description: 'Description',
         tested: 'Tested on {version}',
         premium: 'Show premium',
+        freeOnly: 'Free only',
         general: 'General',
         spigotHint:
           'SpigotMC filters one thing per request (search, tested version or category); the others narrow the page, so some pages show fewer resources.',
@@ -1661,6 +1663,17 @@ export const getExtTranslations = translations.getTranslations.bind(translations
 export default translations;
 
 type Translate = ReturnType<typeof useExtTranslations>['t'];
+
+/** Translates a dynamically built key; returns `null` when no translation exists instead of throwing. */
+export function tryT(t: Translate, key: string, values: Record<string, string | number> = {}): string | null {
+  if (!(key in translations.mapping)) return null;
+  try {
+    const out = (t as (k: string, v: Record<string, string | number>) => string)(key, values);
+    return out === key ? null : out;
+  } catch {
+    return null;
+  }
+}
 
 /** "No / One / 3 unsaved changes" under a settings form. */
 export function unsavedChanges(t: Translate, count: number) {
