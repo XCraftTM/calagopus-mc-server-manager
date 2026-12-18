@@ -1,4 +1,3 @@
 package_name = "dev.xcrafttm.mcmanager"
 name = "Minecraft Server Manager"
 panel_version = ">=1.2.6"
-license_text = "Licensed under the GNU General Public License v3.0 (GPL-3.0-only). See LICENSE in the repository."

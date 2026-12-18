@@ -41,14 +41,14 @@ pub fn enabled(settings: &ExtensionSettingsData, module: &str) -> bool {
 
 /// Egg names that point at Minecraft: Java Edition server software.
 const JAVA_NAMES: &[&str] = &[
-    "minecraft", "paper", "spigot", "bukkit", "purpur", "folia", "velocity", "bungee", "waterfall", "fabric", "forge", "quilt",
-    "sponge", "pufferfish", "mohist", "arclight", "leaf", "vanilla", "magma", "catserver", "canvas",
+    "minecraft", "paper", "spigot", "bukkit", "purpur", "folia", "velocity", "bungee", "waterfall", "fabric", "forge", "neoforge",
+    "quilt", "sponge", "pufferfish", "mohist", "arclight", "leaf", "vanilla", "magma", "catserver", "canvas", "pumpkin",
 ];
 /// Other games and Bedrock servers whose names also say "minecraft".
 const NOT_JAVA: &[&str] = &["bedrock", "pocketmine", "nukkit", "geyser", "mcpe", "pmmp"];
 
-/// The egg-based guess: features the panel's Minecraft eggs carry, a Minecraft-ish name, or a Java
-/// start command running a jar.
+/// The egg-based guess: features the panel's Minecraft eggs carry, a Minecraft-ish name, a Java
+/// start command running a jar, or a Pumpkin server binary.
 pub fn looks_like_java_edition(name: &str, features: &[impl AsRef<str>], startup: &str, image: &str) -> bool {
     let lower = name.to_lowercase();
     if NOT_JAVA.iter().any(|n| lower.contains(n)) {
@@ -60,17 +60,22 @@ pub fn looks_like_java_edition(name: &str, features: &[impl AsRef<str>], startup
     if JAVA_NAMES.iter().any(|n| lower.contains(n)) {
         return true;
     }
+    let cmd = startup.to_lowercase();
+    if cmd.contains("pumpkin") {
+        return true;
+    }
     startup.contains(".jar") && format!("{startup} {image}").to_lowercase().contains("java")
 }
 
 /// Whether the extension shows up on this server at all.
 pub fn served(settings: &ExtensionSettingsData, server: &Server) -> bool {
     let listed = settings.eggs.contains(&server.egg.uuid);
+    let assigned_for_version = settings.version_type_eggs.iter().any(|t| t.egg == server.egg.uuid);
     match settings.egg_mode {
         EggMode::Allow => listed,
         EggMode::Auto | EggMode::Deny => {
             !(settings.egg_mode == EggMode::Deny && listed)
-                && looks_like_java_edition(&server.egg.name, &server.egg.features, &server.startup, &server.image)
+                && (assigned_for_version || looks_like_java_edition(&server.egg.name, &server.egg.features, &server.startup, &server.image))
         }
     }
 }
@@ -182,6 +187,9 @@ mod tests {
     fn egg_guess() {
         let none: [&str; 0] = [];
         assert!(looks_like_java_edition("Paper", &none, "", ""));
+        assert!(looks_like_java_edition("Pumpkin", &none, "./pumpkin", "ghcr.io/x/debian:bookworm"));
+        assert!(looks_like_java_edition("Custom Rust", &none, "./pumpkin", "ghcr.io/x/debian:bookworm"));
+        assert!(looks_like_java_edition("NeoForge", &none, "", ""));
         assert!(!looks_like_java_edition("Minecraft Bedrock", &none, "", ""));
         assert!(looks_like_java_edition("Custom", &["eula"], "", ""));
         assert!(looks_like_java_edition("Custom", &none, "java -jar server.jar", "ghcr.io/x/java:21"));
