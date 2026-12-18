@@ -205,11 +205,13 @@ final class Game {
             Optional<NameAndId> known = server.services().nameToIdCache().get(uuid);
             if (known.isPresent()) return known.get();
         }
-        if (name != null) {
+        // the uuid the panel sent is the player; a lookup by name can answer with somebody else
+        // (a name that changed hands, an offline-mode uuid) and may ask Mojang on the server thread
+        if (uuid != null && name != null) return new NameAndId(uuid, name);
+        if (uuid == null && name != null) {
             Optional<NameAndId> known = server.services().nameToIdCache().get(name);
             if (known.isPresent()) return known.get();
         }
-        if (uuid != null && name != null) return new NameAndId(uuid, name);
         throw new IllegalArgumentException("unknown player");
     }
     //#else
@@ -221,21 +223,25 @@ final class Game {
     private static GameProfile id(MinecraftServer server, UUID uuid, String name) {
         ServerPlayer online = uuid != null ? server.getPlayerList().getPlayer(uuid) : null;
         if (online != null) return id(online);
+        // the uuid the panel sent is the player; a lookup by name can answer with somebody else
+        // (a name that changed hands, an offline-mode uuid) and may ask Mojang on the server thread
         //#if MC >= 1.17
         if (uuid != null) {
             Optional<GameProfile> known = server.getProfileCache().get(uuid);
             if (known.isPresent()) return known.get();
         }
-        if (name != null) {
+        if (uuid != null && name != null) return new GameProfile(uuid, name);
+        if (uuid == null && name != null) {
             Optional<GameProfile> known = server.getProfileCache().get(name);
             if (known.isPresent()) return known.get();
         }
         //#else
         GameProfile known = uuid != null ? server.getProfileCache().get(uuid) : null;
-        if (known == null && name != null) known = server.getProfileCache().get(name);
+        if (known != null) return known;
+        if (uuid != null && name != null) return new GameProfile(uuid, name);
+        if (uuid == null && name != null) known = server.getProfileCache().get(name);
         if (known != null) return known;
         //#endif
-        if (uuid != null && name != null) return new GameProfile(uuid, name);
         throw new IllegalArgumentException("unknown player");
     }
     //#endif
@@ -524,6 +530,29 @@ final class Game {
 
     // ---------------------------------------------------------------- worlds
 
+    /** The lowest block of a level (0 before the 1.17 height change). */
+    static int minY(ServerLevel level) {
+        //#if MC >= 1.21.2
+        return level.getMinY();
+        //#elif MC >= 1.17
+        return level.getMinBuildHeight();
+        //#else
+        return 0;
+        //#endif
+    }
+
+    static boolean isAir(ServerLevel level, BlockPos pos) {
+        return level.getBlockState(pos).isAir();
+    }
+
+    static boolean isSolid(ServerLevel level, BlockPos pos) {
+        //#if MC >= 1.20
+        return level.getBlockState(pos).isSolid();
+        //#else
+        return level.getBlockState(pos).getMaterial().isSolid();
+        //#endif
+    }
+
     static double borderDamage(WorldBorder b) {
         return b.getDamagePerBlock();
     }
@@ -698,5 +727,106 @@ final class Game {
         JsonObject r = new JsonObject();
         r.add("enchantments", out);
         return r;
+    }
+
+    // ---------------------------------------------------------------- inventory
+
+    static net.minecraft.world.item.ItemStack itemFromNbt(MinecraftServer server, byte[] gzippedNbt) throws Exception {
+        java.io.ByteArrayInputStream in = new java.io.ByteArrayInputStream(gzippedNbt);
+        //#if MC >= 1.20.3
+        net.minecraft.nbt.CompoundTag tag = net.minecraft.nbt.NbtIo.readCompressed(in, net.minecraft.nbt.NbtAccounter.create(2 * 1024 * 1024L));
+        //#else
+        net.minecraft.nbt.CompoundTag tag = net.minecraft.nbt.NbtIo.readCompressed(in);
+        //#endif
+        //#if MC >= 1.20.5
+        RegistryOps<net.minecraft.nbt.Tag> ops = RegistryOps.create(net.minecraft.nbt.NbtOps.INSTANCE, server.registryAccess());
+        return net.minecraft.world.item.ItemStack.CODEC.parse(ops, tag).result()
+                .orElseThrow(() -> new IllegalArgumentException("invalid item NBT"));
+        //#else
+        return net.minecraft.world.item.ItemStack.of(tag);
+        //#endif
+    }
+
+    static net.minecraft.world.item.ItemStack getSlot(ServerPlayer p, String slot) {
+        if (slot.startsWith("inv:")) {
+            int i = parseSlotIndex(slot, 4, 36);
+            //#if MC >= 1.17
+            return p.getInventory().getItem(i);
+            //#else
+            return p.inventory.getItem(i);
+            //#endif
+        }
+        if (slot.startsWith("ender:")) {
+            int i = parseSlotIndex(slot, 6, 27);
+            return p.getEnderChestInventory().getItem(i);
+        }
+        return p.getItemBySlot(equipmentSlot(slot));
+    }
+
+    static void setSlot(ServerPlayer p, String slot, net.minecraft.world.item.ItemStack stack) {
+        net.minecraft.world.item.ItemStack s = stack == null ? net.minecraft.world.item.ItemStack.EMPTY : stack;
+        if (slot.startsWith("inv:")) {
+            int i = parseSlotIndex(slot, 4, 36);
+            //#if MC >= 1.17
+            p.getInventory().setItem(i, s);
+            //#else
+            p.inventory.setItem(i, s);
+            //#endif
+            return;
+        }
+        if (slot.startsWith("ender:")) {
+            int i = parseSlotIndex(slot, 6, 27);
+            p.getEnderChestInventory().setItem(i, s);
+            return;
+        }
+        p.setItemSlot(equipmentSlot(slot), s);
+    }
+
+    static void validateSlot(String slot) {
+        if (slot == null) throw new IllegalArgumentException("missing slot");
+        if (slot.startsWith("inv:")) {
+            parseSlotIndex(slot, 4, 36);
+            return;
+        }
+        if (slot.startsWith("ender:")) {
+            parseSlotIndex(slot, 6, 27);
+            return;
+        }
+        equipmentSlot(slot);
+    }
+
+    private static int parseSlotIndex(String slot, int offset, int max) {
+        int i;
+        try {
+            i = Integer.parseInt(slot.substring(offset));
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException("invalid slot: " + slot);
+        }
+        if (i < 0 || i >= max) throw new IllegalArgumentException("invalid slot: " + slot);
+        return i;
+    }
+
+    private static net.minecraft.world.entity.EquipmentSlot equipmentSlot(String slot) {
+        switch (slot) {
+            case "armor:feet":
+                return net.minecraft.world.entity.EquipmentSlot.FEET;
+            case "armor:legs":
+                return net.minecraft.world.entity.EquipmentSlot.LEGS;
+            case "armor:chest":
+                return net.minecraft.world.entity.EquipmentSlot.CHEST;
+            case "armor:head":
+                return net.minecraft.world.entity.EquipmentSlot.HEAD;
+            case "offhand":
+                return net.minecraft.world.entity.EquipmentSlot.OFFHAND;
+            default:
+                throw new IllegalArgumentException("invalid slot: " + slot);
+        }
+    }
+
+    static void broadcastInventory(ServerPlayer p) {
+        p.inventoryMenu.broadcastChanges();
+        if (p.containerMenu != null && p.containerMenu != p.inventoryMenu) {
+            p.containerMenu.broadcastChanges();
+        }
     }
 }

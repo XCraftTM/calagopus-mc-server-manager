@@ -5,6 +5,7 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.inject.Inject;
 import com.velocitypowered.api.event.Subscribe;
+import com.velocitypowered.api.event.command.CommandExecuteEvent;
 import com.velocitypowered.api.event.connection.DisconnectEvent;
 import com.velocitypowered.api.event.connection.PostLoginEvent;
 import com.velocitypowered.api.event.player.ServerConnectedEvent;
@@ -14,6 +15,7 @@ import com.velocitypowered.api.plugin.annotation.DataDirectory;
 import com.velocitypowered.api.proxy.Player;
 import com.velocitypowered.api.proxy.ProxyServer;
 import com.velocitypowered.api.proxy.server.RegisteredServer;
+import dev.xcrafttm.mcmanager.common.BridgeError;
 import dev.xcrafttm.mcmanager.common.BridgeServer;
 import dev.xcrafttm.mcmanager.common.ChatLog;
 import com.velocitypowered.api.event.player.PlayerChatEvent;
@@ -67,9 +69,8 @@ public final class McManagerVelocity {
         JsonArray caps = new JsonArray();
         for (String c : new String[] {"players", "actions", "history", "servers", "chat", "private_chat"}) caps.add(c);
         hello.add("capabilities", caps);
-        proxy.getCommandManager().register(
-                proxy.getCommandManager().metaBuilder("panelreply").aliases("preply").plugin(this).build(),
-                (com.velocitypowered.api.command.SimpleCommand) this::panelReply);
+        // /panelreply is not a registered command: the backend server's helper has one of the same
+        // name, and a proxy command would take every reply away from it (see onCommand)
         // Velocity runs from the server root; plugins/<id>/ is the data directory
         Path root = Path.of("").toAbsolutePath();
         bridge = new BridgeServer(root, logger, hello, this::handle);
@@ -103,6 +104,8 @@ public final class McManagerVelocity {
         Long since = joinedAt.remove(e.getPlayer().getUniqueId());
         if (since != null) d.addProperty("session_ms", System.currentTimeMillis() - since);
         history.record(e.getPlayer().getUniqueId(), "quit", d);
+        conversations.remove(e.getPlayer().getUniqueId());
+        lastReply.remove(e.getPlayer().getUniqueId());
     }
 
     @Subscribe
@@ -194,7 +197,7 @@ public final class McManagerVelocity {
             case "player.action":
                 return action(req);
             default:
-                throw new IllegalArgumentException("not supported on a Velocity proxy: " + type);
+                throw BridgeError.unsupported("not supported on a Velocity proxy: " + type);
         }
     }
 
@@ -243,20 +246,42 @@ public final class McManagerVelocity {
                 .append(reply)
                 .build());
         logger.info("[Panel] " + name + " -> " + p.getUsername() + ": " + message);
+        conversations.put(p.getUniqueId(), System.currentTimeMillis() + CONVERSATION_MS);
         chat.add("private_out", null, name, message, component, p.getUniqueId(), p.getUsername());
         return new JsonObject();
     }
 
     private final Map<UUID, Long> lastReply = new ConcurrentHashMap<>();
+    /** Players this proxy's panel wrote to, each with the time until which their /panelreply belongs here. */
+    private final Map<UUID, Long> conversations = new ConcurrentHashMap<>();
+    private static final long CONVERSATION_MS = 30 * 60_000L;
 
-    /** /panelreply <message>: a player answering the panel. */
-    private void panelReply(com.velocitypowered.api.command.SimpleCommand.Invocation inv) {
-        if (!(inv.source() instanceof Player p)) {
-            inv.source().sendMessage(Component.text("Only players can reply to the panel."));
+    /**
+     * /panelreply (and /preply) belongs to the proxy only while its own panel has an open private
+     * conversation with the player; every other one goes on to the backend server, whose helper
+     * has the same command for its panel.
+     */
+    @Subscribe
+    public void onCommand(CommandExecuteEvent e) {
+        if (!(e.getCommandSource() instanceof Player p)) return;
+        String line = e.getCommand().trim();
+        String[] parts = line.split("\\s+", 2);
+        String label = parts[0].toLowerCase(java.util.Locale.ROOT);
+        if (!label.equals("panelreply") && !label.equals("preply")) return;
+        Long until = conversations.get(p.getUniqueId());
+        if (until == null || until < System.currentTimeMillis()) {
+            conversations.remove(p.getUniqueId());
+            e.setResult(CommandExecuteEvent.CommandResult.forwardToServer());
             return;
         }
-        if (inv.arguments().length == 0) {
-            p.sendMessage(Component.text("Usage: /" + inv.alias() + " <message>", NamedTextColor.GRAY));
+        e.setResult(CommandExecuteEvent.CommandResult.denied());
+        panelReply(p, label, parts.length > 1 ? parts[1] : "");
+    }
+
+    /** /panelreply <message>: a player answering the panel. */
+    private void panelReply(Player p, String label, String text) {
+        if (text.isBlank()) {
+            p.sendMessage(Component.text("Usage: /" + label + " <message>", NamedTextColor.GRAY));
             return;
         }
         long now = System.currentTimeMillis();
@@ -265,7 +290,7 @@ public final class McManagerVelocity {
             p.sendMessage(Component.text("Slow down a little.", NamedTextColor.RED));
             return;
         }
-        String message = String.join(" ", inv.arguments()).replaceAll("§.", "").replaceAll("\\p{Cntrl}", "").trim();
+        String message = text.replaceAll("§.", "").replaceAll("\\p{Cntrl}", "").trim();
         if (message.isEmpty()) return;
         if (message.length() > 256) message = message.substring(0, 256);
         chat.add("private_in", p.getUniqueId(), p.getUsername(), message, null, null, null);
@@ -304,7 +329,7 @@ public final class McManagerVelocity {
                 if (target.isEmpty()) throw new IllegalArgumentException("unknown server");
                 p.createConnectionRequest(target.get()).fireAndForget();
             }
-            default -> throw new IllegalArgumentException("not supported on a Velocity proxy: " + action);
+            default -> throw BridgeError.unsupported("not supported on a Velocity proxy: " + action);
         }
         return new JsonObject();
     }

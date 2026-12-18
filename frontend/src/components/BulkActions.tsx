@@ -11,6 +11,7 @@ import Switch from '@/elements/input/Switch.tsx';
 import TextInput from '@/elements/input/TextInput.tsx';
 import Group from '@/elements/layout/Group.tsx';
 import Stack from '@/elements/layout/Stack.tsx';
+import ConfirmationModal from '@/elements/modals/ConfirmationModal.tsx';
 import { Modal } from '@/elements/modals/Modal.tsx';
 import Tooltip from '@/elements/overlays/Tooltip.tsx';
 import { useToast } from '@/providers/ToastProvider.tsx';
@@ -20,7 +21,7 @@ import { useCan, useOverview, usePlayers, useServerUuid } from '../lib/hooks.ts'
 import type { BulkResult, PlayerAction, PlayerSummary } from '../lib/types.ts';
 import { useExtTranslations } from '../translations.ts';
 import FormattedInput, { useMiniMessage } from './FormattedInput.tsx';
-import NumberInput from './NumberField.tsx';
+import NumberInput, { type NumberValue, numberInRange, toNumber } from './NumberField.tsx';
 import { PlayerHead } from './Skin.tsx';
 
 type Kind =
@@ -61,6 +62,8 @@ const MODERATION: Kind[] = [
   'unmute',
 ];
 const DANGER: Kind[] = ['kick', 'ban'];
+/** Asked about once more with the number of players: hard to take back for a whole list. */
+const CONFIRMED: Kind[] = ['kick', 'ban', 'op', 'deop'];
 
 /**
  * One action on many players: selected ones (bulk) or everyone online (broadcast of a message,
@@ -83,10 +86,16 @@ function BulkModal({ opened, onClose, broadcast }: { opened: boolean; onClose: (
   const [text, setText] = useState('');
   const [subtitle, setSubtitle] = useState('');
   const [reason, setReason] = useState('');
-  const [minutes, setMinutes] = useState<number | ''>('');
+  // number fields as typed (see NumberField): empty stays empty
+  const [minutes, setMinutes] = useState<NumberValue>('');
   const [timing, setTiming] = useState(false);
-  const [times, setTimes] = useState({ in: 0.5, stay: 3.5, out: 1 });
+  const [times, setTimes] = useState<{ in: NumberValue; stay: NumberValue; out: NumberValue }>({
+    in: 0.5,
+    stay: 3.5,
+    out: 1,
+  });
   const [busy, setBusy] = useState(false);
+  const [confirming, setConfirming] = useState(false);
   const [result, setResult] = useState<BulkResult | null>(null);
 
   const all = players?.players ?? [];
@@ -130,7 +139,11 @@ function BulkModal({ opened, onClose, broadcast }: { opened: boolean; onClose: (
 
   const targets: PlayerSummary[] = broadcast ? online : all.filter((p) => selected.has(p.uuid));
   const component = (s: string) => parseFormatted(s, { miniMessage });
-  const ticks = (s: number) => Math.round(s * 20);
+  const ticks = (s: NumberValue) => Math.round((toNumber(s) ?? 0) * 20);
+  // an empty duration means "for good"; anything else has to be a number of minutes
+  const minutesValue = toNumber(minutes);
+  const minutesOk = minutes === '' || numberInRange(minutes, 1);
+  const timesOk = !timing || (['in', 'stay', 'out'] as const).every((k) => numberInRange(times[k], 0, 3600));
   const action = (): PlayerAction => {
     switch (kind) {
       case 'message':
@@ -147,12 +160,12 @@ function BulkModal({ opened, onClose, broadcast }: { opened: boolean; onClose: (
       case 'kick':
         return { action: 'kick', reason: reason || null };
       case 'ban':
-        return { action: 'ban', reason: reason || null, duration_minutes: minutes === '' ? null : minutes };
+        return { action: 'ban', reason: reason || null, duration_minutes: minutesValue };
       case 'freeze':
       case 'unfreeze':
         return { action: 'freeze', enabled: kind === 'freeze' };
       case 'mute':
-        return { action: 'mute', enabled: true, minutes: minutes === '' ? null : minutes };
+        return { action: 'mute', enabled: true, minutes: minutesValue };
       case 'unmute':
         return { action: 'mute', enabled: false };
       default:
@@ -161,8 +174,14 @@ function BulkModal({ opened, onClose, broadcast }: { opened: boolean; onClose: (
   };
   const needsText = kind === 'message' || kind === 'title' || kind === 'action_bar';
   const offline = ONLINE_ONLY.includes(kind) ? targets.filter((p) => !p.online).length : 0;
+  const invalid =
+    targets.length === 0 ||
+    (needsText && !text.trim()) ||
+    (kind === 'title' && !timesOk) ||
+    ((kind === 'ban' || kind === 'mute') && !minutesOk);
 
   const run = async () => {
+    if (busy || invalid) return;
     setBusy(true);
     try {
       const r = await api.bulk(
@@ -289,7 +308,8 @@ function BulkModal({ opened, onClose, broadcast }: { opened: boolean; onClose: (
                       step={0.5}
                       decimalScale={2}
                       value={times[k]}
-                      onChange={(v) => setTimes((x) => ({ ...x, [k]: v === '' ? 0 : Number(v) }))}
+                      error={!numberInRange(times[k], 0, 3600)}
+                      onChange={(v) => setTimes((x) => ({ ...x, [k]: v }))}
                     />
                   ))}
                 </div>
@@ -310,7 +330,8 @@ function BulkModal({ opened, onClose, broadcast }: { opened: boolean; onClose: (
               description={t('actions.durationHelp', {})}
               min={1}
               value={minutes}
-              onChange={(v) => setMinutes(v === '' ? '' : Number(v))}
+              error={!minutesOk}
+              onChange={setMinutes}
             />
           )}
           {offline > 0 && (
@@ -334,8 +355,8 @@ function BulkModal({ opened, onClose, broadcast }: { opened: boolean; onClose: (
               color={DANGER.includes(kind) ? 'red' : undefined}
               leftSection={<FontAwesomeIcon icon={broadcast ? faBullhorn : faUsersGear} />}
               loading={busy}
-              disabled={targets.length === 0 || (needsText && !text.trim())}
-              onClick={() => void run()}
+              disabled={invalid}
+              onClick={() => (CONFIRMED.includes(kind) ? setConfirming(true) : void run())}
             >
               {t('bulk.run', { count: String(targets.length) })}
             </Button>
@@ -345,6 +366,29 @@ function BulkModal({ opened, onClose, broadcast }: { opened: boolean; onClose: (
           </Group>
         </Stack>
       </div>
+      <ConfirmationModal
+        className='mcm-root'
+        opened={confirming}
+        onClose={() => setConfirming(false)}
+        title={t('bulk.confirmTitle', {})}
+        confirm={t('bulk.run', { count: String(targets.length) })}
+        onConfirmed={async () => {
+          await run();
+          setConfirming(false);
+        }}
+      >
+        <Stack gap='xs'>
+          <Text size='sm'>
+            {t('bulk.confirmText', {
+              action: t(`bulk.kinds.${kind}` as 'bulk.kinds.message', {}),
+              count: String(targets.length),
+            })}
+          </Text>
+          <Text size='xs' c='dimmed' lineClamp={4}>
+            {targets.map((p) => p.name ?? p.uuid.slice(0, 8)).join(', ')}
+          </Text>
+        </Stack>
+      </ConfirmationModal>
     </Modal>
   );
 }

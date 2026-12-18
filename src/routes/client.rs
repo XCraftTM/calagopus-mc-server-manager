@@ -5,7 +5,7 @@ use crate::{
     mc::{item, models, player::{InventoryOp, PlayerPatch}},
     chat, content, media, notes, players,
     players::PlayerAction,
-    plugin_jar, quick_settings, templates, world_settings,
+    plugin_jar, quick_settings, snapshots, templates, world_settings,
 };
 use utoipa_axum::router::OpenApiRouter;
 use axum::{
@@ -33,6 +33,8 @@ pub const P_MAP: &str = "mc-manager.map";
 pub const P_PLUGIN: &str = "mc-manager.plugin";
 pub const P_CHAT: &str = "mc-manager.chat";
 pub const P_SETTINGS: &str = "mc-manager.settings";
+pub const P_WORLDS: &str = "mc-manager.worlds";
+pub const P_VERSIONS: &str = "mc-manager.versions";
 pub const P_CONTENT: &str = "mc-manager.content";
 pub const P_CONFIGS: &str = "mc-manager.configs";
 
@@ -74,7 +76,9 @@ struct RefreshQuery {
 }
 
 async fn overview(state: GetState, permissions: GetPermissionManager, server: GetServer, Query(q): Query<RefreshQuery>) -> ApiResponseResult {
-    let any = [P_READ, P_MAP, P_PLUGIN, P_SETTINGS, P_CHAT, P_CONTENT].iter().any(|p| permissions.has_server_permission(p).is_ok());
+    let any = [P_READ, P_MAP, P_PLUGIN, P_SETTINGS, P_WORLDS, P_VERSIONS, P_CHAT, P_CONTENT, P_CONFIGS]
+        .iter()
+        .any(|p| permissions.has_server_permission(p).is_ok());
     if !any {
         permissions.has_server_permission(P_READ)?;
     }
@@ -101,7 +105,9 @@ async fn overview(state: GetState, permissions: GetPermissionManager, server: Ge
 
 /// Just the helper plugin's state (a fresh connection), for pages waiting for it to come up.
 async fn plugin_status(state: GetState, permissions: GetPermissionManager, server: GetServer) -> ApiResponseResult {
-    let any = [P_READ, P_MAP, P_PLUGIN, P_SETTINGS, P_CHAT, P_CONTENT].iter().any(|p| permissions.has_server_permission(p).is_ok());
+    let any = [P_READ, P_MAP, P_PLUGIN, P_SETTINGS, P_WORLDS, P_VERSIONS, P_CHAT, P_CONTENT, P_CONFIGS]
+        .iter()
+        .any(|p| permissions.has_server_permission(p).is_ok());
     if !any {
         permissions.has_server_permission(P_READ)?;
     }
@@ -195,7 +201,8 @@ async fn live_stream(state: GetState, permissions: GetPermissionManager, server:
             }
         }
         v
-    });
+    })
+    .map_err(|e| ApiResponse::error(e).with_status(axum::http::StatusCode::TOO_MANY_REQUESTS))?;
     ApiResponse::new(body)
         .with_header("Content-Type", "text/event-stream")
         .with_header("Cache-Control", "no-cache, no-transform")
@@ -257,12 +264,16 @@ async fn patch_player(
 #[derive(Deserialize)]
 struct InventoryPayload {
     ops: Vec<InventoryOp>,
+    #[serde(default)]
+    expect: Option<std::collections::HashMap<String, String>>,
 }
 
+#[allow(clippy::too_many_arguments)] // axum extractors
 async fn inventory(
     state: GetState,
     permissions: GetPermissionManager,
     server: GetServer,
+    user: GetUser,
     logger: GetServerActivityLogger,
     Path((_, player)): Path<(String, String)>,
     Query(q): Query<NameQuery>,
@@ -274,7 +285,28 @@ async fn inventory(
     permissions.has_server_permission(P_INVENTORY)?;
     let uuid = parse_player(&player)?;
     let ctx = ctx(&state, server).await?;
-    let result = players::inventory(&ctx, uuid, q.name.as_deref(), &data.ops).await.map_err(bad)?;
+    // verify preconditions once before taking a snapshot so stale requests fail cleanly with 409
+    let pre_storage = players::storage(&ctx, uuid).await.ok().flatten();
+    if let (Some(exp), Some((view, _))) = (&data.expect, &pre_storage)
+        && !exp.is_empty()
+        && let Err(e) = players::check_expect(view, exp)
+    {
+        return if e.downcast_ref::<players::ConflictError>().is_some() {
+            ApiResponse::error(format!("{e:#}")).with_status(axum::http::StatusCode::CONFLICT).ok()
+        } else {
+            Err(bad(format!("{e:#}")))
+        };
+    }
+    if let Some((view, source)) = &pre_storage {
+        snapshots::save_view(&ctx, uuid, &snapshots::Author { uuid: user.uuid, name: &user.username }, "inventory", source, view).await;
+    }
+    let result = match players::inventory(&ctx, uuid, q.name.as_deref(), &data.ops, data.expect.as_ref()).await {
+        Ok(r) => r,
+        Err(e) if e.downcast_ref::<players::ConflictError>().is_some() => {
+            return ApiResponse::error(format!("{e:#}")).with_status(axum::http::StatusCode::CONFLICT).ok();
+        }
+        Err(e) => return Err(bad(format!("{e:#}"))),
+    };
     let summary: Vec<String> = data
         .ops
         .iter()
@@ -291,10 +323,75 @@ async fn inventory(
     json(json!({ "channel": result.channel }))
 }
 
+async fn list_snapshots(state: GetState, permissions: GetPermissionManager, server: GetServer, Path((_, player)): Path<(String, String)>) -> ApiResponseResult {
+    permissions.has_server_permission(P_INVENTORY)?;
+    let uuid = parse_player(&player)?;
+    let ctx = ctx(&state, server).await?;
+    json(json!({ "snapshots": snapshots::list(&ctx, uuid).await.map_err(bad)?, "keep": snapshots::KEEP }))
+}
+
+async fn get_snapshot(
+    state: GetState,
+    permissions: GetPermissionManager,
+    server: GetServer,
+    Path((_, player, id)): Path<(String, String, String)>,
+) -> ApiResponseResult {
+    permissions.has_server_permission(P_INVENTORY)?;
+    let uuid = parse_player(&player)?;
+    let id = uuid::Uuid::parse_str(&id).map_err(|_| ApiResponse::error("invalid snapshot uuid"))?;
+    let ctx = ctx(&state, server).await?;
+    let Some((snapshot, items)) = snapshots::get(&ctx, uuid, id).await.map_err(bad)? else {
+        return ApiResponse::error("snapshot not found").with_status(axum::http::StatusCode::NOT_FOUND).ok();
+    };
+    let dv = match snapshot.data_version {
+        Some(dv) => dv,
+        None => ctx.info(false).await.ok().and_then(|i| i.data_version).unwrap_or(item::DV_NBT_TEXT),
+    };
+    let items: Vec<serde_json::Value> = snapshots::views(&items, dv).into_iter().map(|(slot, item)| json!({ "slot": slot, "item": item })).collect();
+    json(json!({ "snapshot": snapshot, "items": items }))
+}
+
+/// Puts a snapshot back (a snapshot of the current state comes first, so this can be undone too).
+async fn restore_snapshot(
+    state: GetState,
+    permissions: GetPermissionManager,
+    server: GetServer,
+    user: GetUser,
+    logger: GetServerActivityLogger,
+    Path((_, player, id)): Path<(String, String, String)>,
+    Query(q): Query<NameQuery>,
+) -> ApiResponseResult {
+    permissions.has_server_permission(P_INVENTORY)?;
+    let uuid = parse_player(&player)?;
+    let id = uuid::Uuid::parse_str(&id).map_err(|_| ApiResponse::error("invalid snapshot uuid"))?;
+    let ctx = ctx(&state, server).await?;
+    let Some((snapshot, items)) = snapshots::get(&ctx, uuid, id).await.map_err(bad)? else {
+        return ApiResponse::error("snapshot not found").with_status(axum::http::StatusCode::NOT_FOUND).ok();
+    };
+    // without what the player carries now there is nothing to undo the restore with: refuse
+    let Some(current) = snapshots::before_change(&ctx, uuid, &snapshots::Author { uuid: user.uuid, name: &user.username }, "restore").await else {
+        return ApiResponse::error("can't keep what the player carries now as a snapshot (no player data, or the helper didn't answer), so the restore couldn't be undone; nothing was changed").ok();
+    };
+    let ops = snapshots::restore_ops(&items, Some(&current));
+    if ops.is_empty() {
+        return json(json!({ "channel": "none", "changed": 0 }));
+    }
+    let result = players::inventory(&ctx, uuid, q.name.as_deref(), &ops, None).await.map_err(bad)?;
+    logger
+        .log(
+            "server:mcmanager.player-inventory-restore",
+            json!({ "player": uuid, "name": q.name, "channel": result.channel, "snapshot": snapshot.uuid, "taken": snapshot.created, "slots": ops.len() }),
+        )
+        .await;
+    json(json!({ "channel": result.channel, "changed": ops.len() }))
+}
+
+#[allow(clippy::too_many_arguments)] // axum extractors
 async fn action(
     state: GetState,
     permissions: GetPermissionManager,
     server: GetServer,
+    user: GetUser,
     logger: GetServerActivityLogger,
     Path((_, player)): Path<(String, String)>,
     Query(q): Query<NameQuery>,
@@ -309,6 +406,10 @@ async fn action(
     let ctx = ctx(&state, server).await?;
     if action.is_moderation() {
         module(&ctx, "moderation")?;
+    }
+    // the player drops everything (unless keepInventory): a snapshot to give it back
+    if matches!(action, PlayerAction::Kill) && crate::modules::enabled(&ctx.settings, "inventory") {
+        snapshots::before_change(&ctx, uuid, &snapshots::Author { uuid: user.uuid, name: &user.username }, "kill").await;
     }
     let result = players::action(&ctx, uuid, q.name.as_deref(), &action).await.map_err(bad)?;
     logger
@@ -335,6 +436,7 @@ async fn bulk_action(
     state: GetState,
     permissions: GetPermissionManager,
     server: GetServer,
+    user: GetUser,
     logger: GetServerActivityLogger,
     shared::Payload(data): shared::Payload<BulkPayload>,
 ) -> ApiResponseResult {
@@ -357,14 +459,23 @@ async fn bulk_action(
     if data.action.is_moderation() {
         module(&ctx, "moderation")?;
     }
+    let snapshot_kill = matches!(data.action, PlayerAction::Kill) && crate::modules::enabled(&ctx.settings, "inventory");
+    let author_uuid = user.uuid;
+    let author_name = user.username.clone();
     let ctx = &ctx;
     let action = &data.action;
     use futures_util::StreamExt;
     let results: Vec<_> = futures_util::stream::iter(targets.clone())
-        .map(|(uuid, name)| async move {
-            match players::action(ctx, uuid, name.as_deref(), action).await {
-                Ok(r) => json!({ "uuid": uuid, "ok": true, "channel": r.channel }),
-                Err(e) => json!({ "uuid": uuid, "ok": false, "error": format!("{e:#}") }),
+        .map(|(uuid, name)| {
+            let author_name = author_name.clone();
+            async move {
+                if snapshot_kill {
+                    snapshots::before_change(ctx, uuid, &snapshots::Author { uuid: author_uuid, name: &author_name }, "kill").await;
+                }
+                match players::action(ctx, uuid, name.as_deref(), action).await {
+                    Ok(r) => json!({ "uuid": uuid, "ok": true, "channel": r.channel }),
+                    Err(e) => json!({ "uuid": uuid, "ok": false, "error": format!("{e:#}") }),
+                }
             }
         })
         .buffered(8)
@@ -557,24 +668,39 @@ async fn font(state: GetState, permissions: GetPermissionManager, server: GetSer
     let ctx = ctx(&state, server).await?;
     let stack = if q.vanilla { ctx.vanilla_assets().await } else { ctx.assets_for(user.uuid).await }.map_err(|e| bad(format!("{e:#}")))?;
     let providers = tokio::task::spawn_blocking(move || {
-        fn collect(stack: &crate::mc::assets::AssetStack, path: &str, depth: usize, out: &mut Vec<serde_json::Value>) {
-            if depth > 4 {
+        const MAX_FILES: usize = 64;
+        const MAX_PROVIDERS: usize = 512;
+        fn collect(
+            stack: &crate::mc::assets::AssetStack,
+            path: &str,
+            depth: usize,
+            visited: &mut std::collections::HashSet<String>,
+            out: &mut Vec<serde_json::Value>,
+        ) {
+            if depth > 4 || out.len() >= MAX_PROVIDERS || visited.len() >= MAX_FILES {
+                return;
+            }
+            if !crate::mc::assets::is_servable(path) || !visited.insert(path.to_string()) {
                 return;
             }
             let Some(json) = stack.read_json(path) else { return };
             for p in json.get("providers").and_then(|p| p.as_array()).into_iter().flatten() {
+                if out.len() >= MAX_PROVIDERS {
+                    return;
+                }
                 let kind = p.get("type").and_then(|t| t.as_str()).unwrap_or("").trim_start_matches("minecraft:");
                 match (kind, p.get("id").and_then(|i| i.as_str())) {
                     ("reference", Some(id)) => {
                         let (ns, name) = id.split_once(':').unwrap_or(("minecraft", id));
-                        collect(stack, &format!("assets/{ns}/font/{name}.json"), depth + 1, out);
+                        collect(stack, &format!("assets/{ns}/font/{name}.json"), depth + 1, visited, out);
                     }
                     _ => out.push(p.clone()),
                 }
             }
         }
+        let mut visited = std::collections::HashSet::new();
         let mut out = Vec::new();
-        collect(&stack, "assets/minecraft/font/default.json", 0, &mut out);
+        collect(&stack, "assets/minecraft/font/default.json", 0, &mut visited, &mut out);
         out
     })
     .await
@@ -765,14 +891,23 @@ struct NotePayload {
     content: String,
 }
 
-async fn item_templates(state: GetState, permissions: GetPermissionManager, user: GetUser) -> ApiResponseResult {
+async fn item_templates(state: GetState, permissions: GetPermissionManager, server: GetServer, user: GetUser) -> ApiResponseResult {
     permissions.has_server_permission(P_READ)?;
+    let dv = ctx(&state, server)
+        .await
+        .ok()
+        .map(|c| async move { c.info(false).await.ok().and_then(|i| i.data_version) });
+    let dv = match dv {
+        Some(fut) => fut.await.unwrap_or(item::DV_NBT_TEXT),
+        None => item::DV_NBT_TEXT,
+    };
     let rows = templates::list(&state, user.uuid).await.map_err(bad)?;
     let items: Vec<serde_json::Value> = rows
         .into_iter()
         .filter_map(|(slot, snbt)| {
             let c = crate::nbt::snbt::parse_compound(&snbt).ok()?;
-            Some(json!({ "slot": slot, "item": crate::mc::item::view(&c, Some(slot as i32)) }))
+            let item_dv = c.get_i64("DataVersion").map(|n| n as i32).unwrap_or(dv);
+            Some(json!({ "slot": slot, "item": crate::mc::item::view(&c, Some(slot as i32), item_dv) }))
         })
         .collect();
     json(json!({ "templates": items, "slots": templates::SLOTS }))
@@ -791,7 +926,7 @@ async fn set_item_template(
     Path((_, slot)): Path<(String, i16)>,
     shared::Payload(data): shared::Payload<TemplatePayload>,
 ) -> ApiResponseResult {
-    permissions.has_server_permission(P_READ)?;
+    permissions.has_server_permission(P_INVENTORY)?;
     if !(0..templates::SLOTS).contains(&slot) {
         return ApiResponse::error("invalid template slot").ok();
     }
@@ -819,7 +954,12 @@ struct ParsePayload {
     raw: String,
 }
 
-async fn parse_item(permissions: GetPermissionManager, shared::Payload(data): shared::Payload<ParsePayload>) -> ApiResponseResult {
+async fn parse_item(
+    state: GetState,
+    permissions: GetPermissionManager,
+    server: GetServer,
+    shared::Payload(data): shared::Payload<ParsePayload>,
+) -> ApiResponseResult {
     permissions.has_server_permission(P_READ)?;
     if data.raw.len() > templates::MAX_SNBT {
         return ApiResponse::error("item is too large").ok();
@@ -828,7 +968,12 @@ async fn parse_item(permissions: GetPermissionManager, shared::Payload(data): sh
     if c.get_str("id").is_none() {
         return ApiResponse::error("item: missing id").ok();
     }
-    json(json!({ "item": crate::mc::item::view(&c, None) }))
+    let dv = match ctx(&state, server).await {
+        Ok(c) => c.info(false).await.ok().and_then(|i| i.data_version).unwrap_or(item::DV_NBT_TEXT),
+        Err(_) => item::DV_NBT_TEXT,
+    };
+    let item_dv = c.get_i64("DataVersion").map(|n| n as i32).unwrap_or(dv);
+    json(json!({ "item": crate::mc::item::view(&c, None, item_dv) }))
 }
 
 async fn add_note(
@@ -890,6 +1035,7 @@ async fn pregen_status(state: GetState, permissions: GetPermissionManager, serve
 
 async fn pregen_start(state: GetState, permissions: GetPermissionManager, server: GetServer) -> ApiResponseResult {
     permissions.has_server_permission(P_MAP)?;
+    permissions.has_server_permission(P_SETTINGS)?;
     let ctx = ctx(&state, server).await?;
     json(media::pregen_start(&ctx).await.map_err(|e| bad(format!("{e:#}")))?)
 }
@@ -959,7 +1105,7 @@ async fn chat_private(
 }
 
 async fn worlds_list(state: GetState, permissions: GetPermissionManager, server: GetServer) -> ApiResponseResult {
-    permissions.has_server_permission(P_SETTINGS)?;
+    permissions.has_server_permission(P_WORLDS)?;
     let ctx = ctx(&state, server).await?;
     json(crate::worlds::list(&ctx).await.map_err(|e| bad(format!("{e:#}")))?)
 }
@@ -970,7 +1116,7 @@ struct WorldQuery {
 }
 
 async fn world_rules(state: GetState, permissions: GetPermissionManager, server: GetServer, Query(q): Query<WorldQuery>) -> ApiResponseResult {
-    permissions.has_server_permission(P_SETTINGS)?;
+    permissions.has_server_permission(P_WORLDS)?;
     let ctx = ctx(&state, server).await?;
     json(crate::worlds::rules(&ctx, &q.world).await.map_err(|e| bad(format!("{e:#}")))?)
 }
@@ -983,7 +1129,7 @@ async fn set_world_rules(
     Query(q): Query<WorldQuery>,
     shared::Payload(data): shared::Payload<crate::worlds::RulesPatch>,
 ) -> ApiResponseResult {
-    permissions.has_server_permission(P_SETTINGS)?;
+    permissions.has_server_permission(P_WORLDS)?;
     let ctx = ctx(&state, server).await?;
     let result = crate::worlds::set_rules(&ctx, &q.world, &data).await.map_err(|e| bad(format!("{e:#}")))?;
     logger.log("server:mcmanager.game-rules", json!({ "worlds": result.worlds, "rules": data.rules })).await;
@@ -997,7 +1143,7 @@ struct GroupQuery {
 }
 
 async fn world_datapacks(state: GetState, permissions: GetPermissionManager, server: GetServer, Query(q): Query<GroupQuery>) -> ApiResponseResult {
-    permissions.has_server_permission(P_SETTINGS)?;
+    permissions.has_server_permission(P_WORLDS)?;
     let ctx = ctx(&state, server).await?;
     json(crate::worlds::group_datapacks(&ctx, q.group.as_deref()).await.map_err(|e| bad(format!("{e:#}")))?)
 }
@@ -1023,7 +1169,10 @@ async fn world_group_datapack_action(
     logger: GetServerActivityLogger,
     shared::Payload(data): shared::Payload<GroupDatapackPayload>,
 ) -> ApiResponseResult {
-    permissions.has_server_permission(P_SETTINGS)?;
+    permissions.has_server_permission(P_WORLDS)?;
+    if data.action == "remove" {
+        permissions.has_server_permission("files.delete")?;
+    }
     let ctx = ctx(&state, server).await?;
     crate::worlds::group_datapack_action(&ctx, &data.group, &data.id, &data.action).await.map_err(|e| bad(format!("{e:#}")))?;
     logger.log("server:mcmanager.datapack", json!({ "world": data.group, "datapack": data.id, "action": data.action })).await;
@@ -1037,7 +1186,7 @@ async fn world_datapack_action(
     logger: GetServerActivityLogger,
     shared::Payload(data): shared::Payload<DatapackPayload>,
 ) -> ApiResponseResult {
-    permissions.has_server_permission(P_SETTINGS)?;
+    permissions.has_server_permission(P_WORLDS)?;
     let ctx = ctx(&state, server).await?;
     crate::worlds::datapack_action(&ctx, &data.id, data.action.clone()).await.map_err(|e| bad(format!("{e:#}")))?;
     logger.log("server:mcmanager.datapack", json!({ "datapack": data.id, "action": format!("{:?}", data.action).to_lowercase() })).await;
@@ -1051,7 +1200,7 @@ async fn world_create(
     logger: GetServerActivityLogger,
     shared::Payload(data): shared::Payload<crate::world_ops::CreateRequest>,
 ) -> ApiResponseResult {
-    permissions.has_server_permission(P_SETTINGS)?;
+    permissions.has_server_permission(P_WORLDS)?;
     let ctx = ctx(&state, server).await?;
     let r = crate::world_ops::create(&ctx, &data).await.map_err(|e| bad(format!("{e:#}")))?;
     logger.log("server:mcmanager.world-create", json!({ "name": data.name, "environment": data.environment, "generation": data.generation })).await;
@@ -1070,7 +1219,8 @@ async fn world_delete(
     logger: GetServerActivityLogger,
     shared::Payload(data): shared::Payload<WorldPayload>,
 ) -> ApiResponseResult {
-    permissions.has_server_permission(P_SETTINGS)?;
+    permissions.has_server_permission(P_WORLDS)?;
+    permissions.has_server_permission("files.delete")?;
     let ctx = ctx(&state, server).await?;
     crate::world_ops::delete(&ctx, &data.world).await.map_err(|e| bad(format!("{e:#}")))?;
     logger.log("server:mcmanager.world-delete", json!({ "world": data.world })).await;
@@ -1084,7 +1234,8 @@ async fn world_recreate(
     logger: GetServerActivityLogger,
     shared::Payload(data): shared::Payload<crate::world_ops::RecreateRequest>,
 ) -> ApiResponseResult {
-    permissions.has_server_permission(P_SETTINGS)?;
+    permissions.has_server_permission(P_WORLDS)?;
+    permissions.has_server_permission("files.delete")?;
     let ctx = ctx(&state, server).await?;
     let r = crate::world_ops::recreate(&ctx, &data).await.map_err(|e| bad(format!("{e:#}")))?;
     logger.log("server:mcmanager.world-recreate", json!({ "world": data.world, "generation": data.generation, "mode": r.mode })).await;
@@ -1104,7 +1255,7 @@ async fn world_seed(
     logger: GetServerActivityLogger,
     shared::Payload(data): shared::Payload<SeedPayload>,
 ) -> ApiResponseResult {
-    permissions.has_server_permission(P_SETTINGS)?;
+    permissions.has_server_permission(P_WORLDS)?;
     let ctx = ctx(&state, server).await?;
     let seed = crate::world_ops::set_seed(&ctx, &data.world, &data.seed).await.map_err(|e| bad(format!("{e:#}")))?;
     logger.log("server:mcmanager.world-seed", json!({ "world": data.world, "seed": seed.to_string() })).await;
@@ -1112,7 +1263,7 @@ async fn world_seed(
 }
 
 async fn world_stats(state: GetState, permissions: GetPermissionManager, server: GetServer) -> ApiResponseResult {
-    permissions.has_server_permission(P_SETTINGS)?;
+    permissions.has_server_permission(P_WORLDS)?;
     let ctx = ctx(&state, server).await?;
     json(json!({ "groups": crate::world_transfer::stats(&ctx).await.map_err(|e| bad(format!("{e:#}")))? }))
 }
@@ -1131,7 +1282,7 @@ async fn world_download(
     logger: GetServerActivityLogger,
     shared::Payload(data): shared::Payload<DownloadPayload>,
 ) -> ApiResponseResult {
-    permissions.has_server_permission(P_SETTINGS)?;
+    permissions.has_server_permission(P_WORLDS)?;
     permissions.has_server_permission("files.read-content")?;
     let ctx = ctx(&state, server).await?;
     let folders = crate::world_transfer::prepare_download(&ctx, &data.group).await.map_err(|e| bad(format!("{e:#}")))?;
@@ -1142,7 +1293,7 @@ async fn world_download(
 /// Where the browser uploads an archive to import (with the panel's upload, which needs the
 /// file permission).
 async fn world_import_target(permissions: GetPermissionManager) -> ApiResponseResult {
-    permissions.has_server_permission(P_SETTINGS)?;
+    permissions.has_server_permission(P_WORLDS)?;
     permissions.has_server_permission("files.create")?;
     json(json!({ "directory": crate::world_transfer::IMPORTS }))
 }
@@ -1154,8 +1305,11 @@ async fn world_import(
     logger: GetServerActivityLogger,
     shared::Payload(data): shared::Payload<crate::world_transfer::ImportRequest>,
 ) -> ApiResponseResult {
-    permissions.has_server_permission(P_SETTINGS)?;
+    permissions.has_server_permission(P_WORLDS)?;
     permissions.has_server_permission("files.create")?;
+    if data.mode == "replace" {
+        permissions.has_server_permission("files.delete")?;
+    }
     let ctx = ctx(&state, server).await?;
     crate::world_transfer::start_import(&ctx, data.clone()).await.map_err(|e| bad(format!("{e:#}")))?;
     logger.log("server:mcmanager.world-import", json!({ "file": data.file, "mode": data.mode, "name": data.name })).await;
@@ -1163,7 +1317,7 @@ async fn world_import(
 }
 
 async fn world_job(permissions: GetPermissionManager, server: GetServer) -> ApiResponseResult {
-    permissions.has_server_permission(P_SETTINGS)?;
+    permissions.has_server_permission(P_WORLDS)?;
     json(json!({ "job": crate::world_ops::job(server.0.uuid) }))
 }
 
@@ -1545,7 +1699,12 @@ async fn modpack_install(
 ) -> ApiResponseResult {
     permissions.has_server_permission(P_CONTENT)?;
     let ctx = ctx(&state, server).await?;
-    content::modpack::start(&ctx, data.clone()).await.map_err(|e| bad(format!("{e:#}")))?;
+    if let Err(e) = content::modpack::start(&ctx, data.clone()).await {
+        if e.downcast_ref::<content::modpack::IncompatibleVersionError>().is_some() {
+            return ApiResponse::error(format!("{e:#}")).with_status(axum::http::StatusCode::PRECONDITION_FAILED).ok();
+        }
+        return Err(bad(format!("{e:#}")));
+    }
     logger
         .log("server:mcmanager.modpack-install", json!({ "store": data.store, "project": data.project_id, "version": data.version_id, "force": data.force }))
         .await;
@@ -1594,6 +1753,7 @@ async fn host_resource_pack(
     shared::Payload(data): shared::Payload<HostPayload>,
 ) -> ApiResponseResult {
     permissions.has_server_permission(P_SETTINGS)?;
+    permissions.has_server_permission("files.read-content")?;
     let ctx = ctx(&state, server).await?;
     let (url, sha1) = crate::server_pack::host(&ctx, &data.file).await.map_err(|e| bad(format!("{e:#}")))?;
     logger.log("server:mcmanager.resource-pack-host", json!({ "file": data.file, "url": url, "sha1": sha1 })).await;
@@ -1668,7 +1828,22 @@ async fn configs_list_save(
         permissions.has_server_permission(P_MODERATE)?;
         module(&ctx, "moderation")?;
     }
-    let result = crate::server_lists::write(&ctx, &data).await.map_err(|e| bad(format!("{e:#}")))?;
+    let result = match crate::server_lists::write(&ctx, &data).await {
+        Ok(r) => r,
+        Err(e) => {
+            if let Some(partial) = e.downcast_ref::<crate::server_lists::PartialWriteError>()
+                && (partial.added > 0 || partial.removed > 0)
+            {
+                logger
+                    .log(
+                        "server:mcmanager.config-save",
+                        json!({ "file": data.path, "added": partial.added, "removed": partial.removed, "changed": 0, "partial": true }),
+                    )
+                    .await;
+            }
+            return Err(bad(format!("{e:#}")));
+        }
+    };
     logger
         .log("server:mcmanager.config-save", json!({ "file": data.path, "added": result.added, "removed": result.removed, "changed": result.changed }))
         .await;
@@ -1766,19 +1941,19 @@ async fn configs_save_nbt(
 // ---------------------------------------------------------------- server versions
 
 async fn version_types(state: GetState, permissions: GetPermissionManager, server: GetServer) -> ApiResponseResult {
-    permissions.has_server_permission(P_SETTINGS)?;
+    permissions.has_server_permission(P_VERSIONS)?;
     let ctx = ctx(&state, server).await?;
     json(json!({ "types": crate::versions::types(&ctx).await.map_err(|e| bad(format!("{e:#}")))? }))
 }
 
 async fn version_updates(state: GetState, permissions: GetPermissionManager, server: GetServer) -> ApiResponseResult {
-    permissions.has_server_permission(P_SETTINGS)?;
+    permissions.has_server_permission(P_VERSIONS)?;
     let ctx = ctx(&state, server).await?;
     json(json!({ "updates": crate::versions::last_updates(&ctx).await.map_err(|e| bad(format!("{e:#}")))? }))
 }
 
 async fn version_installed(state: GetState, permissions: GetPermissionManager, server: GetServer) -> ApiResponseResult {
-    permissions.has_server_permission(P_SETTINGS)?;
+    permissions.has_server_permission(P_VERSIONS)?;
     let ctx = ctx(&state, server).await?;
     json(json!({ "installed": crate::versions::installed(&ctx).await.map_err(|e| bad(format!("{e:#}")))?, "job": crate::versions::job(ctx.uuid()) }))
 }
@@ -1800,7 +1975,7 @@ async fn version_versions(
     Path((_, kind)): Path<(String, String)>,
     Query(q): Query<VersionListQuery>,
 ) -> ApiResponseResult {
-    permissions.has_server_permission(P_SETTINGS)?;
+    permissions.has_server_permission(P_VERSIONS)?;
     let ctx = ctx(&state, server).await?;
     json(crate::versions::versions(&ctx, &kind, q.page.unwrap_or(1), &q.search, q.releases).await.map_err(|e| bad(format!("{e:#}")))?)
 }
@@ -1812,7 +1987,7 @@ async fn version_builds(
     Path((_, kind, version)): Path<(String, String, String)>,
     Query(q): Query<VersionListQuery>,
 ) -> ApiResponseResult {
-    permissions.has_server_permission(P_SETTINGS)?;
+    permissions.has_server_permission(P_VERSIONS)?;
     let ctx = ctx(&state, server).await?;
     json(crate::versions::builds(&ctx, &kind, &version, &q.search).await.map_err(|e| bad(format!("{e:#}")))?)
 }
@@ -1824,13 +1999,15 @@ async fn version_install(
     logger: GetServerActivityLogger,
     shared::Payload(data): shared::Payload<crate::versions::InstallRequest>,
 ) -> ApiResponseResult {
-    permissions.has_server_permission(P_SETTINGS)?;
+    permissions.has_server_permission(P_VERSIONS)?;
     permissions.has_server_permission("files.update")?;
     if data.wipe {
         permissions.has_server_permission("files.delete")?;
     }
+    let allow_image = permissions.has_server_permission("startup.docker-image").is_ok();
+    let allow_command = permissions.has_server_permission("startup.command").is_ok();
     let ctx = ctx(&state, server).await?;
-    crate::versions::start_install(&ctx, data.clone()).await.map_err(|e| bad(format!("{e:#}")))?;
+    crate::versions::start_install(&ctx, data.clone(), allow_image, allow_command).await.map_err(|e| bad(format!("{e:#}")))?;
     logger.log("server:mcmanager.version-install", json!({ "build": data.build, "wipe": data.wipe, "accept_eula": data.accept_eula })).await;
     json(json!({}))
 }
@@ -1847,6 +2024,9 @@ pub fn router(state: &State) -> OpenApiRouter<State> {
         .route("/players/bulk/whitelist", post(bulk_whitelist))
         .route("/players/{player}", get(get_player).patch(patch_player))
         .route("/players/{player}/inventory", post(inventory))
+        .route("/players/{player}/inventory/snapshots", get(list_snapshots))
+        .route("/players/{player}/inventory/snapshots/{snapshot}", get(get_snapshot))
+        .route("/players/{player}/inventory/snapshots/{snapshot}/restore", post(restore_snapshot))
         .route("/players/{player}/action", post(action))
         .route("/players/{player}/stats", get(stats))
         .route("/players/{player}/advancements", get(advancements))

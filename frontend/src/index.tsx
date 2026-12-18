@@ -15,6 +15,7 @@ import { lazy, type ReactElement, useState } from 'react';
 import { Navigate, useParams } from 'react-router';
 import { Extension, type ExtensionContext } from 'shared';
 import Sidebar from '@/elements/navigation/Sidebar.tsx';
+import ErrorBoundary from './components/ErrorBoundary.tsx';
 import ModuleGate from './components/ModuleGate.tsx';
 import PackGate from './components/PackGate.tsx';
 import SidebarCategory, { AccountCategory, isOurAccountLink, isOurLink } from './components/SidebarCategory.tsx';
@@ -41,15 +42,17 @@ function serverPage(module: ModuleName, load: () => PageModule, packs: boolean) 
       return null;
     });
     return (
-      <ModuleGate module={module}>
-        {packs ? (
-          <PackGate>
+      <ErrorBoundary>
+        <ModuleGate module={module}>
+          {packs ? (
+            <PackGate>
+              <Lazy />
+            </PackGate>
+          ) : (
             <Lazy />
-          </PackGate>
-        ) : (
-          <Lazy />
-        )}
-      </ModuleGate>
+          )}
+        </ModuleGate>
+      </ErrorBoundary>
     );
   };
 }
@@ -62,7 +65,16 @@ const VersionsPage = serverPage('versions', () => import('./pages/VersionsPage.t
 const ConfigsPage = serverPage('configs', () => import('./pages/ConfigsPage.tsx'), false);
 const ContentPage = serverPage('content', () => import('./pages/ContentPage.tsx'), false);
 const LazyPacks = lazy(() => import('./pages/TexturePacksPage.tsx'));
-const TexturePacksPage = () => <LazyPacks />;
+const TexturePacksPage = () => (
+  <ErrorBoundary>
+    <LazyPacks />
+  </ErrorBoundary>
+);
+const SafeConfigurationPage: React.FC = () => (
+  <ErrorBoundary>
+    <ConfigurationPage />
+  </ErrorBoundary>
+);
 /** Old links (overview) land on the players page. */
 const ToPlayers = () => {
   const { id } = useParams<{ id: string }>();
@@ -70,7 +82,7 @@ const ToPlayers = () => {
 };
 
 class DevXcrafttmMcmanagerExtension extends Extension {
-  public cardConfigurationPage: React.FC | null = ConfigurationPage;
+  public cardConfigurationPage: React.FC | null = SafeConfigurationPage;
   public cardComponent: React.FC | null = null;
   public cardIcon: React.ReactNode = <FontAwesomeIcon icon={faCube} />;
 
@@ -109,7 +121,7 @@ class DevXcrafttmMcmanagerExtension extends Extension {
           path: '/minecraft/worlds',
           exact: true,
           element: WorldsPage,
-          permission: PERMS.settings,
+          permission: PERMS.worlds,
         })
         .addServerRoute({
           name: () => tr().t('sidebar.content', {}),
@@ -125,7 +137,7 @@ class DevXcrafttmMcmanagerExtension extends Extension {
           path: '/minecraft/server-version',
           exact: true,
           element: VersionsPage,
-          permission: PERMS.settings,
+          permission: PERMS.versions,
         })
         .addServerRoute({
           name: () => tr().t('sidebar.configs', {}),

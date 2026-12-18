@@ -595,35 +595,59 @@ function ConfigEditor({ path, onTable }: { path: string; onTable?: () => void })
   const [tab, setTab] = useState<string>('settings');
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
+  const [stale, setStale] = useState(false);
+  const loadedSha = useRef<string | null>(null);
+  const loadedText = useRef('');
   const saveRef = useRef<() => Promise<void>>(async () => undefined);
-
-  useEffect(() => {
-    if (!data) return;
-    setValues({});
-    setText(data.text);
-    const typed = data.entries.length > 0 && !data.parse_error;
-    setTab((current) => (current === 'settings' && !typed ? 'text' : current));
-  }, [data]);
 
   const changes = data
     ? data.entries
         .filter((e) => values[keyOf(e.path)] !== undefined && !same(values[keyOf(e.path)], e.value))
         .map((e) => ({ path: e.path, value: values[keyOf(e.path)] }))
     : [];
-  const textDirty = !!data && text !== data.text;
+  const textDirty = loadedSha.current !== null && text !== loadedText.current;
   const dirty = tab === 'text' ? textDirty : changes.length > 0;
+  const dirtyRef = useRef(false);
+  dirtyRef.current = dirty;
+
+  useEffect(() => {
+    if (!data) return;
+    if (loadedSha.current !== null && dirtyRef.current) {
+      if (data.sha256 !== loadedSha.current) setStale(true);
+      return;
+    }
+    loadedSha.current = data.sha256;
+    loadedText.current = data.text;
+    setValues({});
+    setText(data.text);
+    setStale(false);
+    const typed = data.entries.length > 0 && !data.parse_error;
+    setTab((current) => (current === 'settings' && !typed ? 'text' : current));
+  }, [data]);
   const readOnly = !can.configsWrite;
+
+  const reloadFromServer = () => {
+    if (!data) return;
+    loadedSha.current = data.sha256;
+    loadedText.current = data.text;
+    setValues({});
+    setText(data.text);
+    setStale(false);
+  };
 
   const save = async () => {
     if (!data || readOnly) return;
     setSaving(true);
     try {
-      if (tab === 'text') await configsApi.saveText(server, path, text, data.sha256);
-      else await configsApi.saveChanges(server, path, changes, data.sha256);
+      const baseSha = loadedSha.current ?? data.sha256;
+      if (tab === 'text') await configsApi.saveText(server, path, text, baseSha);
+      else await configsApi.saveChanges(server, path, changes, baseSha);
       addToast(t('configs.saved', {}), 'success');
       setSaved(data.running);
+      loadedSha.current = null;
+      setStale(false);
       await client.invalidateQueries({ queryKey: key });
-      if (path === 'server.properties') client.invalidateQueries({ queryKey: qk(server, 'quick-settings') });
+      if (path === 'server.properties' || path === 'pumpkin.toml') client.invalidateQueries({ queryKey: qk(server, 'quick-settings') });
     } catch (e) {
       addToast(httpErrorToHuman(e), 'error');
     } finally {
@@ -670,6 +694,16 @@ function ConfigEditor({ path, onTable }: { path: string; onTable?: () => void })
         </Group>
       </Group>
       <RestartNotice show={saved} />
+      {stale && (
+        <Alert color='yellow'>
+          <Group justify='space-between' gap='sm'>
+            <Text size='sm'>{t('common.changedOnDisk', {})}</Text>
+            <Button size='xs' variant='light' color='yellow' onClick={reloadFromServer}>
+              {t('common.reload', {})}
+            </Button>
+          </Group>
+        </Alert>
+      )}
       {data.parse_error && <Alert color='red'>{t('configs.parseError', { error: data.parse_error })}</Alert>}
       {readOnly && <Alert color='gray'>{t('configs.readOnly', {})}</Alert>}
       <Tabs value={tab} onChange={(v) => v && setTab(v)} keepMounted={false}>
@@ -754,7 +788,7 @@ function ConfigEditor({ path, onTable }: { path: string; onTable?: () => void })
             <Button
               variant='default'
               disabled={!dirty || saving}
-              onClick={() => (tab === 'text' ? setText(data.text) : setValues({}))}
+              onClick={reloadFromServer}
             >
               {t('common.reset', {})}
             </Button>
@@ -780,14 +814,34 @@ function NbtEditor({ path }: { path: string }) {
   const { data, isLoading, error, refetch } = useQuery({ queryKey: key, queryFn: () => configsApi.nbt(server, path) });
   const [root, setRoot] = useState<NbtNode | null>(null);
   const [saving, setSaving] = useState(false);
+  const [stale, setStale] = useState(false);
+  const loadedSha = useRef<string | null>(null);
+  const loadedRoot = useRef<string>('');
+  const dirtyNow = root !== null && loadedSha.current !== null && JSON.stringify(root) !== loadedRoot.current;
+  const dirtyRef = useRef(false);
+  dirtyRef.current = dirtyNow;
   useEffect(() => {
-    if (data) setRoot(data.root);
+    if (!data) return;
+    if (loadedSha.current !== null && dirtyRef.current) {
+      if (data.sha256 !== loadedSha.current) setStale(true);
+      return;
+    }
+    loadedSha.current = data.sha256;
+    loadedRoot.current = JSON.stringify(data.root);
+    setRoot(data.root);
+    setStale(false);
   }, [data]);
   if (isLoading || !root) return error ? <Alert color='red'>{httpErrorToHuman(error)}</Alert> : <Spinner.Centered />;
   if (error || !data) return <Alert color='red'>{httpErrorToHuman(error)}</Alert>;
   const blocked = data.needs_stop && data.running;
   const readOnly = !can.configsWrite || blocked;
-  const dirty = JSON.stringify(root) !== JSON.stringify(data.root);
+  const dirty = dirtyNow;
+  const reloadFromServer = () => {
+    loadedSha.current = data.sha256;
+    loadedRoot.current = JSON.stringify(data.root);
+    setRoot(data.root);
+    setStale(false);
+  };
   return (
     <Stack>
       <Group justify='space-between'>
@@ -806,10 +860,20 @@ function NbtEditor({ path }: { path: string }) {
           {t('common.refresh', {})}
         </Button>
       </Group>
+      {stale && (
+        <Alert color='yellow'>
+          <Group justify='space-between' gap='sm'>
+            <Text size='sm'>{t('common.changedOnDisk', {})}</Text>
+            <Button size='xs' variant='light' color='yellow' onClick={reloadFromServer}>
+              {t('common.reload', {})}
+            </Button>
+          </Group>
+        </Alert>
+      )}
       {blocked && <Alert color='yellow'>{t('configs.nbt.stopFirst', {})}</Alert>}
       {!blocked && data.running && <Alert color='blue'>{t('configs.nbt.runningHint', {})}</Alert>}
       <Card withBorder padding='xs'>
-        <NbtTree key={data.sha256} root={root} onChange={setRoot} readOnly={readOnly} />
+        <NbtTree key={loadedSha.current ?? data.sha256} root={root} onChange={setRoot} readOnly={readOnly} />
       </Card>
       {!readOnly && (
         <div className={`mcm-save-bar ${dirty ? 'mcm-save-bar-visible' : ''}`}>
@@ -821,8 +885,10 @@ function NbtEditor({ path }: { path: string }) {
               onClick={async () => {
                 setSaving(true);
                 try {
-                  await configsApi.saveNbt(server, path, root, data.sha256);
+                  await configsApi.saveNbt(server, path, root, loadedSha.current ?? data.sha256);
                   addToast(t('configs.saved', {}), 'success');
+                  loadedSha.current = null;
+                  setStale(false);
                   await client.invalidateQueries({ queryKey: key });
                 } catch (e) {
                   addToast(httpErrorToHuman(e), 'error');
@@ -833,7 +899,7 @@ function NbtEditor({ path }: { path: string }) {
             >
               {t('common.save', {})}
             </Button>
-            <Button variant='default' disabled={!dirty || saving} onClick={() => setRoot(data.root)}>
+            <Button variant='default' disabled={!dirty || saving} onClick={reloadFromServer}>
               {t('common.reset', {})}
             </Button>
           </Group>

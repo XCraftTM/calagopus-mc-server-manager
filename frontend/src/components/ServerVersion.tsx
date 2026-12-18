@@ -37,6 +37,7 @@ import { useServerCan } from '@/plugins/usePermissions.ts';
 import { useToast } from '@/providers/ToastProvider.tsx';
 import { qk, versionsApi } from '../lib/api.ts';
 import { relativeTime, useServerUuid } from '../lib/hooks.ts';
+import { formatDate } from '../lib/locale.ts';
 import { mcjarsTime, softwareInfo } from '../lib/software.ts';
 import type { McjarsType, McjarsVersion } from '../lib/types.ts';
 import { useExtTranslations } from '../translations.ts';
@@ -130,7 +131,7 @@ function InstallModal({
   const client = useQueryClient();
   const { addToast } = useToast();
   const canDelete = useServerCan('files.delete');
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, error } = useQuery({
     queryKey: qk(server, 'version-builds', type, version),
     queryFn: () => versionsApi.builds(server, type, version),
   });
@@ -168,6 +169,8 @@ function InstallModal({
     >
       {isLoading ? (
         <Spinner.Centered />
+      ) : error ? (
+        <Alert color='red'>{httpErrorToHuman(error)}</Alert>
       ) : (
         <Stack>
           {builds.length > 1 && (
@@ -206,12 +209,15 @@ function InstallModal({
           <Text size='sm' c='dimmed'>
             {t('versions.installHelp', {})}
           </Text>
-          <Switch
-            label={t('versions.acceptEula', {})}
-            description={t('versions.acceptEulaHelp', {})}
-            checked={eula}
-            onChange={(e) => setEula(e.currentTarget.checked)}
-          />
+          {/* Pumpkin is no Mojang software and asks for no EULA */}
+          {type !== 'PUMPKIN' && (
+            <Switch
+              label={t('versions.acceptEula', {})}
+              description={t('versions.acceptEulaHelp', {})}
+              checked={eula}
+              onChange={(e) => setEula(e.currentTarget.checked)}
+            />
+          )}
           {canDelete && (
             <Switch
               label={t('versions.wipe', {})}
@@ -361,7 +367,7 @@ function VersionList({
                     </Text>
                     {released && (
                       <Text size='sm' c='dimmed'>
-                        {t('versions.released', { date: new Date(released).toLocaleDateString() })}
+                        {t('versions.released', { date: formatDate(released) })}
                       </Text>
                     )}
                   </div>

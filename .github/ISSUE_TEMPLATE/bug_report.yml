@@ -1,0 +1,51 @@
+name: Bug report
+description: Something does not work as it should
+labels: [bug]
+body:
+  - type: input
+    id: extension
+    attributes:
+      label: Extension version
+      description: Shown under Admin → Extensions.
+      placeholder: 1.0.0
+    validations:
+      required: true
+  - type: input
+    id: panel
+    attributes:
+      label: Calagopus Panel version
+      placeholder: 1.2.10
+    validations:
+      required: true
+  - type: input
+    id: server
+    attributes:
+      label: Server software and Minecraft version
+      placeholder: Paper 1.21.11, Fabric 26.4.1, Pumpkin 0.3.0, …
+    validations:
+      required: true
+  - type: dropdown
+    id: helper
+    attributes:
+      label: Helper
+      options:
+        - Helper plugin installed
+        - Helper mod installed
+        - No helper
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, what you expected and what happened instead. Screenshots help.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Errors
+      description: >-
+        From the browser console, the panel log or the server log. Remove tokens, IP addresses and
+        other private data first.
+      render: text

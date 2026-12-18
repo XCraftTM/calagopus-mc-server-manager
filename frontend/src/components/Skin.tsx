@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useServerStore } from '@/stores/server.ts';
 import { assetUrl, skinUrl } from '../lib/api.ts';
+import { usePrefersReducedMotion } from '../lib/browser.ts';
 import { hasHat, loadImage, makeCanvas } from '../lib/textures.ts';
 import type { Equipment, ItemView } from '../lib/types.ts';
 import type { TextureSource } from '../render/block.ts';
@@ -119,7 +120,23 @@ export function PlayerModel({
   const glinting = useRef(false);
   const drag = useRef<{ x: number; y: number; yaw: number; pitch: number } | null>(null);
 
+  // the idle swing and the glint only run while the model can be seen, and not at all when the system
+  // asks for less motion (the model stands still, the glint shows its first frame)
+  const reduceMotion = usePrefersReducedMotion();
+  const [onScreen, setOnScreen] = useState(true);
   useEffect(() => {
+    const target = ref.current;
+    if (!target || typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(([entry]) => setOnScreen(entry.isIntersecting));
+    observer.observe(target);
+    return () => observer.disconnect();
+  }, []);
+  useEffect(() => {
+    if (reduceMotion) {
+      setPose(0);
+      return;
+    }
+    if (!onScreen) return;
     let raf = 0;
     const start = performance.now();
     let last = 0;
@@ -134,7 +151,7 @@ export function PlayerModel({
     };
     raf = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(raf);
-  }, []);
+  }, [reduceMotion, onScreen]);
 
   useEffect(() => {
     if (!equipment && !mainHand) {

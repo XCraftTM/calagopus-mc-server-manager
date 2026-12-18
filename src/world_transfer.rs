@@ -101,10 +101,14 @@ pub async fn stats(ctx: &Ctx) -> anyhow::Result<Vec<GroupStats>> {
 pub async fn prepare_download(ctx: &Ctx, group_id: &str) -> anyhow::Result<Vec<String>> {
     let (worlds, _, layout) = worlds::discover_with_layout(ctx).await?;
     let group = worlds.groups.iter().find(|g| g.id == group_id).ok_or_else(|| anyhow::anyhow!("unknown world {group_id}"))?;
+    let folders = group_folders(group, &worlds.level, &layout.kind);
+    if folders.iter().any(|f| ctx.hidden(f, true)) {
+        anyhow::bail!("this world contains folders hidden from your account");
+    }
     if worlds.running {
         save_all(ctx).await;
     }
-    Ok(group_folders(group, &worlds.level, &layout.kind))
+    Ok(folders)
 }
 
 /// Writes every loaded world to disk: through the helper, else `save-all flush` on the console.
@@ -153,7 +157,7 @@ pub fn valid_archive_name(name: &str) -> bool {
 }
 
 fn valid_world_name(name: &str) -> bool {
-    !name.is_empty() && name.len() <= 32 && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    crate::world_ops::valid_world_name(name)
 }
 
 /// What an archive holds.
@@ -337,19 +341,23 @@ pub async fn start_import(ctx: &Ctx, req: ImportRequest) -> anyhow::Result<()> {
         }
     }
     let label = name.clone().unwrap_or_else(|| "main world".into());
-    begin_job(ctx.uuid(), "import", &label)?;
+    let server_uuid = ctx.uuid();
+    let guard = begin_job(server_uuid, "import", &label)?;
     let state = ctx.state.clone();
     let server = ctx.server.clone();
     tokio::spawn(async move {
-        let ctx = match Ctx::new(&state, server).await {
-            Ok(c) => c,
-            Err(e) => return tracing::warn!("world import: {e:#}"),
-        };
-        let work = fs::join(&[IMPORTS, &format!("job-{}", uuid::Uuid::new_v4().simple())]);
-        let result = import(&ctx, &req, name.as_deref(), &work).await;
-        remove(&ctx.fs, &work).await;
-        ctx.info(true).await.ok();
-        finish_job(ctx.uuid(), result);
+        let result = tokio::time::timeout(crate::jobs::JOB_TIMEOUT, async {
+            let ctx = Ctx::new(&state, server).await?;
+            let work = fs::join(&[IMPORTS, &format!("job-{}", uuid::Uuid::new_v4().simple())]);
+            let r = import(&ctx, &req, name.as_deref(), &work).await;
+            remove(&ctx.fs, &work).await;
+            ctx.info(true).await.ok();
+            r
+        })
+        .await
+        .unwrap_or_else(|_| Err(anyhow::anyhow!("world import timed out")));
+        finish_job(server_uuid, result);
+        guard.complete();
     });
     Ok(())
 }
@@ -548,17 +556,25 @@ async fn replace_main(ctx: &Ctx, src: &Source, work: &str, keep_backup: bool) ->
     }
     .await;
     if let Err(e) = result {
-        // put the old world back
+        // put the old world back; only delete the backup once every folder restored cleanly
+        let mut all_restored = true;
         for (orig, bak) in &moved {
             if exists(fs, orig).await {
                 let failed = fs::join(&[work, "failed", &orig.replace('/', "_")]);
                 let _ = mv(fs, orig, &failed).await;
             }
-            let _ = mv(fs, bak, orig).await;
+            if mv(fs, bak, orig).await.is_err() {
+                all_restored = false;
+            }
         }
-        remove(fs, &backup).await;
+        if all_restored {
+            remove(fs, &backup).await;
+        }
         if was_running {
             let _ = world_ops::start_server(ctx).await;
+        }
+        if !all_restored {
+            return Err(anyhow::anyhow!("{e:#} (rollback incomplete; your previous world is still in {backup})"));
         }
         return Err(e);
     }

@@ -24,6 +24,7 @@ import Group from '@/elements/layout/Group.tsx';
 import Stack from '@/elements/layout/Stack.tsx';
 import Tabs from '@/elements/layout/Tabs.tsx';
 import Tooltip from '@/elements/overlays/Tooltip.tsx';
+import ErrorBoundary from '../../components/ErrorBoundary.tsx';
 import RankTag from '../../components/RankTag.tsx';
 import { PlayerHead } from '../../components/Skin.tsx';
 import { qk } from '../../lib/api.ts';
@@ -50,9 +51,18 @@ export default function PlayerDetail({ player }: { player: string }) {
   const client = useQueryClient();
   const can = useCan();
   const [params, setParams] = useSearchParams();
-  const tab: Tab = (TABS as readonly string[]).includes(params.get('tab') ?? '')
-    ? (params.get('tab') as Tab)
-    : 'overview';
+  // a link to a tab this user may not open (or of a module that is off) lands on the overview
+  const allowed: Record<Tab, boolean> = {
+    overview: true,
+    inventory: can.mod.inventory,
+    stats: true,
+    advancements: true,
+    location: can.map,
+    history: true,
+    notes: can.notes,
+  };
+  const asked = params.get('tab') ?? '';
+  const tab: Tab = (TABS as readonly string[]).includes(asked) && allowed[asked as Tab] ? (asked as Tab) : 'overview';
   const { data, isLoading, error, isFetching } = usePlayer(player);
   // ranks come with the player list
   const { data: players } = usePlayers();
@@ -161,7 +171,9 @@ export default function PlayerDetail({ player }: { player: string }) {
                     </Tooltip>
                   )}
                   {typeof session?.ping === 'number' && (
-                    <Text size='xs' c='dimmed'>{`${t('player.ping', {})}: ${session.ping} ms`}</Text>
+                    <Text size='xs' c='dimmed'>
+                      {`${t('player.ping', {})}: ${t('players.pingMs', { ping: String(session.ping) })}`}
+                    </Text>
                   )}
                   {session?.client_brand && (
                     <Text
@@ -172,7 +184,7 @@ export default function PlayerDetail({ player }: { player: string }) {
                   {session?.locale && (
                     <Text size='xs' c='dimmed'>{`${t('player.locale', {})}: ${session.locale}`}</Text>
                   )}
-                  {session?.ip && <Text size='xs' c='dimmed'>{`IP: ${session.ip}`}</Text>}
+                  {session?.ip && <Text size='xs' c='dimmed'>{`${t('player.ip', {})}: ${session.ip}`}</Text>}
                   {session?.server && (
                     <Text size='xs' c='dimmed'>{`${t('player.backend', {})}: ${session.server}`}</Text>
                   )}
@@ -219,29 +231,48 @@ export default function PlayerDetail({ player }: { player: string }) {
                   </Tabs.Tab>
                 )}
               </Tabs.List>
+              {/* a tab that cannot draw its data (an item the page has never seen) fails alone */}
               <Tabs.Panel value='overview' pt='md'>
-                <OverviewTab detail={data} />
+                <ErrorBoundary>
+                  <OverviewTab detail={data} />
+                </ErrorBoundary>
               </Tabs.Panel>
               {can.mod.inventory && (
                 <Tabs.Panel value='inventory' pt='md'>
-                  <InventoryTab detail={data} />
+                  <ErrorBoundary>
+                    <InventoryTab detail={data} />
+                  </ErrorBoundary>
                 </Tabs.Panel>
               )}
               <Tabs.Panel value='stats' pt='md'>
-                <StatsTab uuid={player} />
+                <ErrorBoundary>
+                  <StatsTab uuid={player} />
+                </ErrorBoundary>
               </Tabs.Panel>
               <Tabs.Panel value='advancements' pt='md'>
-                <AdvancementsTab uuid={player} />
+                <ErrorBoundary>
+                  <AdvancementsTab uuid={player} />
+                </ErrorBoundary>
               </Tabs.Panel>
-              <Tabs.Panel value='location' pt='md'>
-                <LocationTab detail={data} />
-              </Tabs.Panel>
+              {can.map && (
+                <Tabs.Panel value='location' pt='md'>
+                  <ErrorBoundary>
+                    <LocationTab detail={data} />
+                  </ErrorBoundary>
+                </Tabs.Panel>
+              )}
               <Tabs.Panel value='history' pt='md'>
-                <HistoryTab uuid={player} />
+                <ErrorBoundary>
+                  <HistoryTab uuid={player} />
+                </ErrorBoundary>
               </Tabs.Panel>
-              <Tabs.Panel value='notes' pt='md'>
-                <NotesTab uuid={player} />
-              </Tabs.Panel>
+              {can.notes && (
+                <Tabs.Panel value='notes' pt='md'>
+                  <ErrorBoundary>
+                    <NotesTab uuid={player} />
+                  </ErrorBoundary>
+                </Tabs.Panel>
+              )}
             </Tabs>
           )}
           {!data.data && (
@@ -251,17 +282,23 @@ export default function PlayerDetail({ player }: { player: string }) {
             </div>
           )}
           {!data.data && (
-            <Tabs value={tab === 'notes' || tab === 'history' ? tab : 'history'} onChange={setTab}>
+            <Tabs value={tab === 'notes' || tab === 'history' ? tab : 'history'} onChange={setTab} keepMounted={false}>
               <Tabs.List>
                 <Tabs.Tab value='history'>{t('player.tabs.history', {})}</Tabs.Tab>
                 {can.notes && <Tabs.Tab value='notes'>{t('player.tabs.notes', {})}</Tabs.Tab>}
               </Tabs.List>
               <Tabs.Panel value='history' pt='md'>
-                <HistoryTab uuid={player} />
+                <ErrorBoundary>
+                  <HistoryTab uuid={player} />
+                </ErrorBoundary>
               </Tabs.Panel>
-              <Tabs.Panel value='notes' pt='md'>
-                <NotesTab uuid={player} />
-              </Tabs.Panel>
+              {can.notes && (
+                <Tabs.Panel value='notes' pt='md'>
+                  <ErrorBoundary>
+                    <NotesTab uuid={player} />
+                  </ErrorBoundary>
+                </Tabs.Panel>
+              )}
             </Tabs>
           )}
         </>

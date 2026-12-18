@@ -150,21 +150,33 @@ function loadFont(server: string, vanilla = false) {
   return p;
 }
 
+const MAX_TINTED = 64;
 const tinted = new Map<string, HTMLCanvasElement>();
 
 function tintedAtlas(img: HTMLImageElement, color: string) {
   const key = `${img.src}|${color}`;
-  let c = tinted.get(key);
-  if (!c) {
-    const { canvas, ctx } = makeCanvas(img.naturalWidth, img.naturalHeight);
-    ctx.drawImage(img, 0, 0);
-    ctx.globalCompositeOperation = 'source-in';
-    ctx.fillStyle = color;
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-    c = canvas;
-    tinted.set(key, c);
+  const hit = tinted.get(key);
+  if (hit) {
+    // LRU touch
+    tinted.delete(key);
+    tinted.set(key, hit);
+    return hit;
   }
-  return c;
+  const { canvas, ctx } = makeCanvas(img.naturalWidth, img.naturalHeight);
+  ctx.drawImage(img, 0, 0);
+  ctx.globalCompositeOperation = 'source-in';
+  ctx.fillStyle = color;
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  if (tinted.size >= MAX_TINTED) {
+    const oldestKey = tinted.keys().next().value;
+    if (oldestKey !== undefined) {
+      const old = tinted.get(oldestKey);
+      tinted.delete(oldestKey);
+      if (old) old.width = old.height = 0;
+    }
+  }
+  tinted.set(key, canvas);
+  return canvas;
 }
 
 function shadowOf(hex: string) {

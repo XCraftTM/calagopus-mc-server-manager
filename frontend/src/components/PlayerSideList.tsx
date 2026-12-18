@@ -3,11 +3,15 @@ import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import { Text } from '@mantine/core';
 import type { ReactNode } from 'react';
 import { useNavigate, useSearchParams } from 'react-router';
+import { useIncremental } from '../lib/browser.ts';
 import { lastSeen, relativeTime, useServerUuid } from '../lib/hooks.ts';
 import type { PlayerSummary } from '../lib/types.ts';
 import { useExtTranslations } from '../translations.ts';
 import RankTag from './RankTag.tsx';
 import { PlayerHead } from './Skin.tsx';
+
+/** Rows rendered at first and added per step while scrolling. */
+const STEP = 80;
 
 /** Compact player list docked on the left on wide screens (switches player, keeps the tab). */
 export default function PlayerSideList({
@@ -30,6 +34,10 @@ export default function PlayerSideList({
   const [params] = useSearchParams();
 
   const tab = params.get('tab');
+  // long lists render as far as they are scrolled; the open player is always among the rows
+  const list = useIncremental(players.length, STEP, {
+    atLeast: current ? players.findIndex((p) => p.uuid === current) + 1 : 0,
+  });
   return (
     <div className='mcm-player-aside-players'>
       {children}
@@ -39,7 +47,7 @@ export default function PlayerSideList({
             {t('players.empty', {})}
           </Text>
         )}
-        {players.map((p) => (
+        {players.slice(0, list.count).map((p) => (
           <div
             key={p.uuid}
             className={`mcm-player-aside-row ${p.uuid === current ? 'mcm-player-aside-active' : ''}`}
@@ -84,7 +92,7 @@ export default function PlayerSideList({
               <button
                 type='button'
                 className='mcm-player-aside-menu'
-                aria-label={t('actions.title', {})}
+                aria-label={t('actions.titleFor', { name: p.name ?? p.uuid.slice(0, 8) })}
                 onClick={(e) => {
                   const r = e.currentTarget.getBoundingClientRect();
                   onMenu(p, r.left, r.bottom);
@@ -95,6 +103,7 @@ export default function PlayerSideList({
             )}
           </div>
         ))}
+        {list.more && <div ref={list.sentinel} className='mcm-list-sentinel' />}
       </div>
     </div>
   );

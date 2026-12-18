@@ -14,6 +14,10 @@ import org.bukkit.command.PluginCommand;
 import org.bukkit.plugin.java.JavaPlugin;
 
 import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.logging.Level;
 
 public final class McManagerBukkit extends JavaPlugin {
@@ -24,6 +28,10 @@ public final class McManagerBukkit extends JavaPlugin {
     ModerationState state;
     final ChatLog chat = new ChatLog();
     WorldManager worlds;
+    BukkitHandler handler;
+    PrivateChat privateChat;
+    /** Teleports the panel asked for, by player, each with the time until which it counts: they also move frozen players. */
+    final Map<UUID, Long> ownTeleports = new ConcurrentHashMap<>();
 
     static String minecraftVersion() {
         try {
@@ -72,8 +80,11 @@ public final class McManagerBukkit extends JavaPlugin {
         for (String c : new String[] {"players", "player", "inventory", "actions", "history", "freeze", "mute", "chat", "private_chat", "load", "surface", "pregenerate", "worlds"}) caps.add(c);
         hello.add("capabilities", caps);
 
-        Path root = Bukkit.getWorldContainer().toPath().toAbsolutePath().normalize();
-        bridge = new BridgeServer(root, getLogger(), hello, new BukkitHandler(this));
+        // the server's root folder: where the panel looks for the socket, and where the proxies and
+        // the mods put theirs (the world container is another folder with `settings.world-container`)
+        Path root = Paths.get("").toAbsolutePath();
+        handler = new BukkitHandler(this);
+        bridge = new BridgeServer(root, getLogger(), hello, handler);
         try {
             bridge.start();
         } catch (Throwable e) {
@@ -88,8 +99,28 @@ public final class McManagerBukkit extends JavaPlugin {
                 getLogger().fine("advancements are not available: " + e);
             }
         }
+        if (paperChat()) {
+            try {
+                Bukkit.getPluginManager().registerEvents(new dev.xcrafttm.mcmanager.bukkit.modern.ChatListener(events::onModernChat), this);
+                events.modernChat = true;
+            } catch (Throwable e) {
+                getLogger().fine("Paper's chat event is not available: " + e);
+            }
+        }
+        privateChat = new PrivateChat(this);
         PluginCommand reply = getCommand("panelreply");
-        if (reply != null) reply.setExecutor(new PrivateChat(this));
+        if (reply != null) reply.setExecutor(privateChat);
+    }
+
+    /** Paper 1.16.5+ with a current Adventure: the chat event that plugins for Paper use. */
+    private static boolean paperChat() {
+        try {
+            Class.forName("io.papermc.paper.event.player.AsyncChatEvent");
+            Class.forName("net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer");
+            return true;
+        } catch (Throwable e) {
+            return false;
+        }
     }
 
     @Override

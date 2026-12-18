@@ -2,17 +2,18 @@
 
 use super::{Compound, Tag};
 
-const MAX_DEPTH: usize = 512;
+const MAX_DEPTH: usize = 128;
+const MAX_NODES: usize = 100_000;
 
 pub fn to_snbt(tag: &Tag) -> String {
     let mut out = String::new();
-    write(&mut out, tag);
+    write(&mut out, tag, 0);
     out
 }
 
 pub fn compound_to_snbt(c: &Compound) -> String {
     let mut out = String::new();
-    write_compound(&mut out, c);
+    write_compound(&mut out, c, 0);
     out
 }
 
@@ -62,7 +63,11 @@ fn write_float(out: &mut String, v: f64, suffix: char) {
     out.push(suffix);
 }
 
-fn write_compound(out: &mut String, c: &Compound) {
+fn write_compound(out: &mut String, c: &Compound, depth: usize) {
+    if depth > MAX_DEPTH {
+        out.push_str("{}");
+        return;
+    }
     out.push('{');
     for (i, (k, v)) in c.iter().enumerate() {
         if i > 0 {
@@ -70,12 +75,15 @@ fn write_compound(out: &mut String, c: &Compound) {
         }
         write_key(out, k);
         out.push(':');
-        write(out, v);
+        write(out, v, depth + 1);
     }
     out.push('}');
 }
 
-fn write(out: &mut String, tag: &Tag) {
+fn write(out: &mut String, tag: &Tag, depth: usize) {
+    if depth > MAX_DEPTH {
+        return;
+    }
     use std::fmt::Write as _;
     match tag {
         Tag::Byte(v) => {
@@ -129,11 +137,11 @@ fn write(out: &mut String, tag: &Tag) {
                 if i > 0 {
                     out.push(',');
                 }
-                write(out, v);
+                write(out, v, depth + 1);
             }
             out.push(']');
         }
-        Tag::Compound(c) => write_compound(out, c),
+        Tag::Compound(c) => write_compound(out, c, depth),
     }
 }
 
@@ -157,11 +165,12 @@ pub fn parse_compound(input: &str) -> anyhow::Result<Compound> {
 pub(crate) struct Parser {
     pub chars: Vec<char>,
     pub pos: usize,
+    nodes: usize,
 }
 
 impl Parser {
     pub fn new(input: &str) -> Self {
-        Self { chars: input.chars().collect(), pos: 0 }
+        Self { chars: input.chars().collect(), pos: 0, nodes: 0 }
     }
 
     pub fn ws(&mut self) {
@@ -272,6 +281,10 @@ impl Parser {
     pub fn value(&mut self, depth: usize) -> anyhow::Result<Tag> {
         if depth > MAX_DEPTH {
             anyhow::bail!("snbt nesting too deep");
+        }
+        self.nodes += 1;
+        if self.nodes > MAX_NODES {
+            anyhow::bail!("snbt has too many elements");
         }
         self.ws();
         match self.peek() {
@@ -461,5 +474,13 @@ mod tests {
         assert!(parse("{ a : 1 , }").is_ok());
         assert!(parse("[1,2,]").is_ok());
         assert!(parse("{a:1} x").is_err());
+    }
+
+    #[test]
+    fn rejects_excessive_depth_and_nodes() {
+        let deep = format!("{}{}", "[".repeat(MAX_DEPTH + 2), "]".repeat(MAX_DEPTH + 2));
+        assert!(parse(&deep).is_err());
+        let wide = format!("[{}]", vec!["1"; 100_005].join(","));
+        assert!(parse(&wide).is_err());
     }
 }

@@ -206,7 +206,7 @@ pub async fn collect_garbage(state: &shared::State, settings: &ExtensionSettings
     .await?;
     let removed: std::collections::HashSet<String> =
         rows.iter().filter_map(|r| r.try_get::<String, _>("sha256").ok()).map(|s| s.trim().to_string()).collect();
-    let manager = AssetManager::global(&settings.cache_dir(), &state.client);
+    let manager = AssetManager::global(&settings.cache_dir(), &state.client, &state.env);
     for sha in removed {
         manager.forget_pack(&format!("tp:{sha}"));
         let _ = tokio::fs::remove_file(pack_path(settings, &sha)).await;
@@ -221,7 +221,7 @@ fn pack_path(settings: &ExtensionSettingsData, sha: &str) -> PathBuf {
 /// The opened zip for a stored pack, restoring the local copy from the database when needed.
 async fn source(state: &shared::State, settings: &ExtensionSettingsData, sha: &str) -> anyhow::Result<Arc<ZipSource>> {
     let key = format!("tp:{sha}");
-    let manager = AssetManager::global(&settings.cache_dir(), &state.client);
+    let manager = AssetManager::global(&settings.cache_dir(), &state.client, &state.env);
     if let Some(s) = manager.cached_pack(&key) {
         return Ok(s);
     }
@@ -367,6 +367,28 @@ pub fn expire_uploads() {
     }
 }
 
+/// Clears `busy` (or removes the finished upload) even if the request future is cancelled.
+struct BusyGuard {
+    id: uuid::Uuid,
+    remove: bool,
+}
+
+impl Drop for BusyGuard {
+    fn drop(&mut self) {
+        let mut uploads = UPLOADS.lock();
+        if self.remove {
+            if let Some(u) = uploads.remove(&self.id) {
+                let _ = std::fs::remove_file(u.path);
+            }
+        } else if let Some(u) = uploads.get_mut(&self.id) {
+            u.busy = false;
+        }
+    }
+}
+
+/// Serializes quota check + upload registration per user so parallel starts cannot exceed the cap.
+static START_LOCK: LazyLock<tokio::sync::Mutex<()>> = LazyLock::new(Default::default);
+
 pub async fn start_upload(
     state: &shared::State,
     settings: &ExtensionSettingsData,
@@ -380,6 +402,7 @@ pub async fn start_upload(
     if size == 0 || size > max {
         anyhow::bail!("texture packs may be at most {} MiB", settings.max_texture_pack_mb);
     }
+    let _start_guard = START_LOCK.lock().await;
     if let Owner::User(_) = owner {
         if !settings.texture_packs {
             anyhow::bail!("uploading texture packs is disabled by the administrator");
@@ -425,17 +448,13 @@ pub async fn append(uploader: uuid::Uuid, id: uuid::Uuid, offset: u64, data: &[u
         u.busy = true;
         u.path.clone()
     };
-    let result = async {
-        let mut f = tokio::fs::OpenOptions::new().append(true).open(&path).await?;
-        f.write_all(data).await?;
-        f.flush().await?;
-        anyhow::Ok(())
-    }
-    .await;
+    let _guard = BusyGuard { id, remove: false };
+    let mut f = tokio::fs::OpenOptions::new().append(true).open(&path).await?;
+    f.write_all(data).await?;
+    f.flush().await?;
+    drop(f);
     let mut uploads = UPLOADS.lock();
     let u = uploads.get_mut(&id).ok_or_else(|| anyhow::anyhow!("upload not found"))?;
-    u.busy = false;
-    result?;
     u.received += data.len() as u64;
     Ok(u.received)
 }
@@ -527,11 +546,8 @@ pub async fn finish(state: &shared::State, settings: &ExtensionSettingsData, upl
         u.busy = true;
         (u.path.clone(), u.owner, u.name.clone())
     };
-    let result = store(state, settings, &path, owner, &name).await;
-    if let Some(u) = UPLOADS.lock().remove(&id) {
-        let _ = std::fs::remove_file(u.path);
-    }
-    result
+    let _guard = BusyGuard { id, remove: true };
+    store(state, settings, &path, owner, &name).await
 }
 
 async fn store(state: &shared::State, settings: &ExtensionSettingsData, path: &std::path::Path, owner: Owner, name: &str) -> anyhow::Result<TexturePack> {
@@ -540,6 +556,23 @@ async fn store(state: &shared::State, settings: &ExtensionSettingsData, path: &s
     let size = tokio::fs::metadata(path).await?.len() as i64;
 
     let mut tx = state.database.write().begin().await?;
+    if let Owner::User(user) = owner {
+        if !settings.texture_packs {
+            anyhow::bail!("uploading texture packs is disabled by the administrator");
+        }
+        // serialize inserts per user inside the database so concurrent finishes cannot bypass quota
+        let (hi, lo) = user.as_u64_pair();
+        let lock_key = (hi ^ lo) as i64;
+        sqlx::query("SELECT pg_advisory_xact_lock($1)").bind(lock_key).execute(&mut *tx).await?;
+        let count: i64 = sqlx::query(sqlx::AssertSqlSafe(format!(r#"SELECT COUNT(*) AS n FROM "{PACKS}" WHERE user_uuid = $1"#)))
+            .bind(user)
+            .fetch_one(&mut *tx)
+            .await?
+            .try_get("n")?;
+        if count >= settings.max_user_texture_packs as i64 {
+            anyhow::bail!("you can have at most {} texture packs", settings.max_user_texture_packs);
+        }
+    }
     let stored: i64 = sqlx::query(sqlx::AssertSqlSafe(format!(r#"SELECT COUNT(*) AS n FROM "{CHUNKS}" WHERE sha256 = $1"#)))
         .bind(&info.sha)
         .fetch_one(&mut *tx)

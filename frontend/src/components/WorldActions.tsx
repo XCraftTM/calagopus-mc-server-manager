@@ -228,6 +228,7 @@ export function RecreateWorldButton({ world, running, live }: { world: WorldEntr
   const server = useServerUuid();
   const client = useQueryClient();
   const { addToast } = useToast();
+  const can = useCan();
   const [opened, setOpened] = useState(false);
   const [generation, setGeneration] = useState<WorldGeneration>(DEFAULT_GEN);
   const [seedMode, setSeedMode] = useState<'keep' | 'random' | 'custom'>('keep');
@@ -257,11 +258,26 @@ export function RecreateWorldButton({ world, running, live }: { world: WorldEntr
     }
   };
 
+  const trigger = (
+    <Button
+      variant='default'
+      leftSection={<FontAwesomeIcon icon={faArrowsRotate} />}
+      disabled={!can.filesDelete}
+      onClick={() => setOpened(true)}
+    >
+      {t('worlds.recreate', {})}
+    </Button>
+  );
+
   return (
     <>
-      <Button variant='default' leftSection={<FontAwesomeIcon icon={faArrowsRotate} />} onClick={() => setOpened(true)}>
-        {t('worlds.recreate', {})}
-      </Button>
+      {can.filesDelete ? (
+        trigger
+      ) : (
+        <Tooltip label={t('worlds.needsDelete', {})}>
+          <span>{trigger}</span>
+        </Tooltip>
+      )}
       <Modal
         className='mcm-root'
         opened={opened}
@@ -338,17 +354,28 @@ export function DeleteWorldButton({ world, onDeleted }: { world: WorldEntry; onD
   const server = useServerUuid();
   const client = useQueryClient();
   const { addToast } = useToast();
+  const can = useCan();
   const [opened, setOpened] = useState(false);
+  const trigger = (
+    <Button
+      variant='default'
+      color='red'
+      leftSection={<FontAwesomeIcon icon={faTrash} />}
+      disabled={!can.filesDelete}
+      onClick={() => setOpened(true)}
+    >
+      {t('worlds.delete', {})}
+    </Button>
+  );
   return (
     <>
-      <Button
-        variant='default'
-        color='red'
-        leftSection={<FontAwesomeIcon icon={faTrash} />}
-        onClick={() => setOpened(true)}
-      >
-        {t('worlds.delete', {})}
-      </Button>
+      {can.filesDelete ? (
+        trigger
+      ) : (
+        <Tooltip label={t('worlds.needsDelete', {})}>
+          <span>{trigger}</span>
+        </Tooltip>
+      )}
       <ConfirmationModal
         opened={opened}
         onClose={() => setOpened(false)}
@@ -380,7 +407,9 @@ export function SeedRow({ world, running }: { world: WorldEntry; running: boolea
   const { addToast } = useToast();
   const [editing, setEditing] = useState(false);
   const [value, setValue] = useState(world.seed ?? '');
-  useEffect(() => setValue(world.seed ?? ''), [world.seed]);
+  useEffect(() => {
+    if (!editing) setValue(world.seed ?? '');
+  }, [world.seed, editing]);
   const save = async () => {
     try {
       await api.setWorldSeed(server, world.id, value);

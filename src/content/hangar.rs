@@ -239,7 +239,7 @@ pub async fn by_hash(client: &reqwest::Client, state: &shared::State, sha256: &s
     let raw: Raw = cached(state, &key, 6 * 3600, false, || async {
         match http::get_json::<serde_json::Value>(client, &url, &[]).await {
             Ok(v) => Ok(Raw(v)),
-            Err(e) if e.to_string().contains("404") => Ok(Raw(serde_json::Value::Null)),
+            Err(e) if http::is_not_found(&e) => Ok(Raw(serde_json::Value::Null)),
             Err(e) => Err(e),
         }
     })
@@ -251,8 +251,17 @@ pub async fn by_hash(client: &reqwest::Client, state: &shared::State, sha256: &s
     let mut version = find(versions(client, state, &hit.slug, "", 4, false).await.unwrap_or_default());
     // once per file: an old file beyond the newest pages would otherwise refetch on every listing
     static RETRIED: std::sync::LazyLock<parking_lot::Mutex<std::collections::HashSet<String>>> = std::sync::LazyLock::new(Default::default);
-    if version.is_none() && RETRIED.lock().insert(sha256.to_string()) {
-        version = find(versions(client, state, &hit.slug, "", 4, true).await.unwrap_or_default());
+    if version.is_none() {
+        let should_retry = {
+            let mut set = RETRIED.lock();
+            if set.len() > 10_000 {
+                set.clear();
+            }
+            set.insert(sha256.to_string())
+        };
+        if should_retry {
+            version = find(versions(client, state, &hit.slug, "", 4, true).await.unwrap_or_default());
+        }
     }
     Ok(Some((hit, version)))
 }

@@ -9,6 +9,7 @@ import Tooltip from '@/elements/overlays/Tooltip.tsx';
 import { useAuth } from '@/providers/AuthProvider.tsx';
 import { useToast } from '@/providers/ToastProvider.tsx';
 import { api } from '../lib/api.ts';
+import { closeTabWithFocus, isSubmitEnter } from '../lib/browser.ts';
 import { parseFormatted, plainFormatted } from '../lib/format.ts';
 import { usePlayers, useServerUuid } from '../lib/hooks.ts';
 import { formatTime } from '../lib/locale.ts';
@@ -65,14 +66,19 @@ function useChatFeed() {
   const [pending, setPending] = useState<ChatMessage[]>([]);
   const pollNow = useRef<() => void>(() => undefined);
 
-  // poll; messages are merged by id (the log source repeats our own messages until they age out)
+  // poll while visible; messages are merged by id (the log source repeats our own messages until they age out)
   useEffect(() => {
     let alive = true;
     let timer = 0;
     since.current = 0;
     setMessages([]);
+    const schedule = () => {
+      if (!alive || document.hidden) return;
+      timer = window.setTimeout(() => void poll(), POLL_MS);
+    };
     const poll = async () => {
       window.clearTimeout(timer);
+      if (document.hidden) return;
       try {
         const h = await api.chat(server, since.current);
         if (!alive) return;
@@ -98,13 +104,22 @@ function useChatFeed() {
       } catch {
         if (alive) setFailed(true);
       }
-      if (alive) timer = window.setTimeout(poll, POLL_MS);
+      schedule();
     };
+    const onVisibility = () => {
+      if (document.hidden) {
+        window.clearTimeout(timer);
+      } else {
+        void poll();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
     pollNow.current = () => void poll();
-    void poll();
+    if (!document.hidden) void poll();
     return () => {
       alive = false;
       window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
     };
   }, [server]);
 
@@ -268,7 +283,7 @@ function ChatPane({ feed, peer, online }: { feed: Feed; peer: ChatPeer | null; o
           maxLength={256}
           onChange={(e) => setText(e.currentTarget.value)}
           onKeyDown={(e) => {
-            if (e.key === 'Enter') void send();
+            if (isSubmitEnter(e)) void send();
           }}
         />
         <ActionIcon
@@ -285,9 +300,10 @@ function ChatPane({ feed, peer, online }: { feed: Feed; peer: ChatPeer | null; o
   );
 }
 
-/** Conversations kept open for this browser session (per server). */
+/** Conversations kept open for this browser session (per server), remembering closed ones so old messages don't reopen them. */
 function usePinned(server: string) {
   const key = `mcm-chat-pinned-${server}`;
+  const dismissedKey = `mcm-chat-dismissed-${server}`;
   const [pinned, setPinned] = useState<ChatPeer[]>(() => {
     try {
       return JSON.parse(sessionStorage.getItem(key) ?? '[]') as ChatPeer[];
@@ -295,20 +311,51 @@ function usePinned(server: string) {
       return [];
     }
   });
-  const store = (next: ChatPeer[]) => {
-    setPinned(next);
+  const dismissed = useRef<Record<string, number>>(
+    (() => {
+      try {
+        return JSON.parse(sessionStorage.getItem(dismissedKey) ?? '{}') as Record<string, number>;
+      } catch {
+        return {};
+      }
+    })(),
+  );
+  const savePinned = (next: ChatPeer[]) => {
     try {
       sessionStorage.setItem(key, JSON.stringify(next));
     } catch {
       // private mode: only for this page
     }
   };
+  const saveDismissed = () => {
+    try {
+      sessionStorage.setItem(dismissedKey, JSON.stringify(dismissed.current));
+    } catch {
+      // private mode
+    }
+  };
   return {
     pinned,
-    pin: (p: ChatPeer) => {
-      if (!pinned.some((x) => x.uuid === p.uuid)) store([...pinned, p]);
+    dismissed,
+    pinAll: (peers: ChatPeer[]) => {
+      if (!peers.length) return;
+      setPinned((prev) => {
+        const added = peers.filter((p) => !prev.some((x) => x.uuid === p.uuid));
+        if (!added.length) return prev;
+        const next = [...prev, ...added];
+        savePinned(next);
+        return next;
+      });
     },
-    unpin: (uuid: string) => store(pinned.filter((x) => x.uuid !== uuid)),
+    unpin: (uuid: string, throughTimestamp: number) => {
+      dismissed.current[uuid] = Math.max(dismissed.current[uuid] ?? 0, throughTimestamp);
+      saveDismissed();
+      setPinned((prev) => {
+        const next = prev.filter((x) => x.uuid !== uuid);
+        savePinned(next);
+        return next;
+      });
+    },
   };
 }
 
@@ -321,18 +368,21 @@ export default function ChatDock({ current }: { current: ChatPeer | null }) {
   const server = useServerUuid();
   const feed = useChatFeed();
   const { data: players } = usePlayers();
-  const { pinned, pin, unpin } = usePinned(server);
+  const { pinned, dismissed, pinAll, unpin } = usePinned(server);
   const [tab, setTab] = useState<string>(current ? current.uuid : 'global');
   const seen = useRef<Record<string, number>>({});
   const prevCurrent = useRef(current?.uuid ?? null);
 
-  // a conversation the panel user wrote in, or a player answered in, stays open
+  // a conversation the panel user wrote in, or a player answered in, stays open (unless closed after that message)
   useEffect(() => {
+    const toPin = new Map<string, ChatPeer>();
     for (const m of feed.all) {
-      if (m.kind === 'private_out' && m.target && m.id >= 0)
-        pin({ uuid: m.target, name: m.target_name ?? m.target.slice(0, 8) });
-      if (m.kind === 'private_in' && m.uuid) pin({ uuid: m.uuid, name: m.name });
+      if (m.kind === 'private_out' && m.target && m.id >= 0 && m.t > (dismissed.current[m.target] ?? 0))
+        toPin.set(m.target, { uuid: m.target, name: m.target_name ?? m.target.slice(0, 8) });
+      if (m.kind === 'private_in' && m.uuid && m.t > (dismissed.current[m.uuid] ?? 0))
+        toPin.set(m.uuid, { uuid: m.uuid, name: m.name });
     }
+    if (toPin.size) pinAll([...toPin.values()]);
   }, [feed.all]);
 
   const tabs: ChatPeer[] = useMemo(() => {
@@ -355,6 +405,15 @@ export default function ChatDock({ current }: { current: ChatPeer | null }) {
   // unread markers: private messages from a player since their tab was last open
   const last = (uuid: string) =>
     feed.all.reduce((acc, m) => (m.kind === 'private_in' && m.uuid === uuid ? Math.max(acc, m.t) : acc), 0);
+  const lastAny = (uuid: string) =>
+    feed.all.reduce(
+      (acc, m) =>
+        (m.kind === 'private_in' && m.uuid === uuid) || (m.kind === 'private_out' && m.target === uuid)
+          ? Math.max(acc, m.t)
+          : acc,
+      0,
+    );
+  const closePeer = (uuid: string) => unpin(uuid, Math.max(Date.now(), lastAny(uuid)));
   if (peer) seen.current[peer.uuid] = Math.max(seen.current[peer.uuid] ?? 0, last(peer.uuid));
 
   return (
@@ -381,6 +440,17 @@ export default function ChatDock({ current }: { current: ChatPeer | null }) {
               aria-selected={tab === p.uuid}
               className={`mcm-chat-tab ${tab === p.uuid ? 'mcm-chat-tab-active' : ''}`}
               onClick={() => setTab(p.uuid)}
+              // a pinned conversation closes with Delete or a middle click; the × is only for the mouse,
+              // since a button inside the tab would be a control inside a control
+              aria-keyshortcuts={isPinned ? 'Delete' : undefined}
+              onKeyDown={(e) => {
+                if (!isPinned || e.key !== 'Delete') return;
+                e.preventDefault();
+                closeTabWithFocus(e.currentTarget, () => closePeer(p.uuid));
+              }}
+              onAuxClick={(e) => {
+                if (isPinned && e.button === 1) closePeer(p.uuid);
+              }}
             >
               {isPinned ? <PlayerHead uuid={p.uuid} name={p.name} size={14} /> : <FontAwesomeIcon icon={faEnvelope} />}
               <span className='mcm-chat-tab-name'>{p.name}</span>
@@ -388,16 +458,11 @@ export default function ChatDock({ current }: { current: ChatPeer | null }) {
               {isPinned && (
                 <Tooltip label={t('chat.closeConversation', {})}>
                   <span
-                    role='button'
-                    tabIndex={0}
+                    aria-hidden='true'
                     className='mcm-tab-close'
-                    aria-label={t('chat.closeConversation', {})}
                     onClick={(e) => {
                       e.stopPropagation();
-                      unpin(p.uuid);
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') unpin(p.uuid);
+                      closePeer(p.uuid);
                     }}
                   >
                     <FontAwesomeIcon icon={faXmark} size='xs' />

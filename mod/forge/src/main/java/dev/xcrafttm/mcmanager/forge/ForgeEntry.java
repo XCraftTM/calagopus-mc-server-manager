@@ -13,9 +13,11 @@ import net.minecraftforge.fml.event.server.FMLServerStartedEvent;
 import net.minecraftforge.fml.event.server.FMLServerStoppingEvent;
 //#endif
 //#if MC >= 1.21.6
+import net.minecraftforge.eventbus.api.listener.Priority;
 import net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext;
 //#else
 import net.minecraftforge.common.MinecraftForge;
+import net.minecraftforge.eventbus.api.EventPriority;
 import net.minecraftforge.fml.ModLoadingContext;
 //#endif
 
@@ -35,7 +37,8 @@ public final class ForgeEntry {
         this.container = context.getContainer();
         ServerStartedEvent.BUS.addListener(this::started);
         ServerStoppingEvent.BUS.addListener(this::stopping);
-        ServerChatEvent.BUS.addListener(this::chat);
+        // after every other mod; a cancelled message doesn't get this far
+        ServerChatEvent.BUS.addListener(Priority.LOWEST, this::chat);
         RegisterCommandsEvent.BUS.addListener(e -> ModHandler.registerCommands(e.getDispatcher(), () -> handler));
     }
     //#else
@@ -43,7 +46,8 @@ public final class ForgeEntry {
         this.container = ModLoadingContext.get().getActiveContainer();
         MinecraftForge.EVENT_BUS.addListener(this::started);
         MinecraftForge.EVENT_BUS.addListener(this::stopping);
-        MinecraftForge.EVENT_BUS.addListener(this::chat);
+        // after every other mod, and not at all when one of them cancelled the message
+        MinecraftForge.EVENT_BUS.addListener(EventPriority.LOWEST, false, ServerChatEvent.class, this::chat);
         MinecraftForge.EVENT_BUS.addListener((RegisterCommandsEvent e) -> ModHandler.registerCommands(e.getDispatcher(), () -> handler));
     }
     //#endif

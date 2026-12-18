@@ -4,6 +4,8 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import dev.xcrafttm.mcmanager.bukkit.modern.Modern;
+import dev.xcrafttm.mcmanager.common.BridgeError;
+import dev.xcrafttm.mcmanager.common.Json;
 import net.md_5.bungee.api.chat.BaseComponent;
 import net.md_5.bungee.api.chat.TextComponent;
 import net.md_5.bungee.chat.ComponentSerializer;
@@ -170,7 +172,7 @@ final class Control {
                     break;
                 }
                 default:
-                    throw new IllegalArgumentException("unknown world action " + action);
+                    throw BridgeError.unsupported("unknown world action " + action);
             }
             return new JsonObject();
         });
@@ -308,11 +310,86 @@ final class Control {
 
     /** JSON text (as the panel sends it) as chat components. */
     static BaseComponent[] components(JsonElement json) {
+        return components(json, null);
+    }
+
+    /**
+     * JSON text as chat components; where the server can't read it, {@code plain} (or the text
+     * inside the JSON) instead of the JSON itself.
+     */
+    static BaseComponent[] components(JsonElement json, String plain) {
         try {
-            return ComponentSerializer.parse(json.toString());
+            // hex colours came with 1.16: older servers refuse the whole text over one
+            return ComponentSerializer.parse((Version.atLeast(1, 16) ? json : legacyColours(Json.copy(json))).toString());
         } catch (Throwable e) {
-            String text = json.isJsonPrimitive() ? json.getAsString() : json.isJsonObject() && json.getAsJsonObject().has("text") ? json.getAsJsonObject().get("text").getAsString() : json.toString();
-            return new BaseComponent[] {new TextComponent(text)};
+            try {
+                return ComponentSerializer.parse(legacyColours(Json.copy(json)).toString());
+            } catch (Throwable again) {
+                return new BaseComponent[] {new TextComponent(plain != null ? plain : plainText(json))};
+            }
+        }
+    }
+
+    private static final String[] LEGACY_NAMES = {"black", "dark_blue", "dark_green", "dark_aqua", "dark_red", "dark_purple", "gold", "gray",
+            "dark_gray", "blue", "green", "aqua", "red", "light_purple", "yellow", "white"};
+    private static final int[] LEGACY_RGB = {0x000000, 0x0000AA, 0x00AA00, 0x00AAAA, 0xAA0000, 0xAA00AA, 0xFFAA00, 0xAAAAAA,
+            0x555555, 0x5555FF, 0x55FF55, 0x55FFFF, 0xFF5555, 0xFF55FF, 0xFFFF55, 0xFFFFFF};
+
+    /** The named colour closest to "#rrggbb". */
+    static String nearestLegacyColour(String hex) {
+        int rgb;
+        try {
+            rgb = Integer.parseInt(hex.substring(1), 16);
+        } catch (RuntimeException e) {
+            return "white";
+        }
+        int r = rgb >> 16 & 0xff, g = rgb >> 8 & 0xff, b = rgb & 0xff, best = 15;
+        long bestDistance = Long.MAX_VALUE;
+        for (int i = 0; i < LEGACY_RGB.length; i++) {
+            int dr = r - (LEGACY_RGB[i] >> 16 & 0xff), dg = g - (LEGACY_RGB[i] >> 8 & 0xff), db = b - (LEGACY_RGB[i] & 0xff);
+            long distance = (long) dr * dr + (long) dg * dg + (long) db * db;
+            if (distance < bestDistance) {
+                bestDistance = distance;
+                best = i;
+            }
+        }
+        return LEGACY_NAMES[best];
+    }
+
+    /** Replaces every hex colour in a JSON text (in place) by the nearest of the sixteen named ones. */
+    static JsonElement legacyColours(JsonElement json) {
+        if (json.isJsonArray()) {
+            for (JsonElement e : json.getAsJsonArray()) legacyColours(e);
+        } else if (json.isJsonObject()) {
+            JsonObject o = json.getAsJsonObject();
+            if (o.has("color") && o.get("color").isJsonPrimitive() && o.get("color").getAsString().startsWith("#")) {
+                o.addProperty("color", nearestLegacyColour(o.get("color").getAsString()));
+            }
+            for (String key : new String[] {"extra", "with"}) {
+                if (o.has(key)) legacyColours(o.get(key));
+            }
+        }
+        return json;
+    }
+
+    /** The words of a JSON text without any formatting. */
+    static String plainText(JsonElement json) {
+        StringBuilder sb = new StringBuilder();
+        plainText(json, sb);
+        return sb.toString();
+    }
+
+    private static void plainText(JsonElement json, StringBuilder out) {
+        if (json == null || json.isJsonNull()) return;
+        if (json.isJsonPrimitive()) {
+            out.append(json.getAsString());
+        } else if (json.isJsonArray()) {
+            for (JsonElement e : json.getAsJsonArray()) plainText(e, out);
+        } else {
+            JsonObject o = json.getAsJsonObject();
+            if (o.has("text") && o.get("text").isJsonPrimitive()) out.append(o.get("text").getAsString());
+            else if (o.has("translate") && o.get("translate").isJsonPrimitive()) out.append(o.get("translate").getAsString());
+            if (o.has("extra")) plainText(o.get("extra"), out);
         }
     }
 
@@ -331,7 +408,7 @@ final class Control {
             m.setAccessible(true);
             m.invoke(spigot, actionBar, (Object) components(json));
         } catch (ClassNotFoundException | NoSuchMethodException e) {
-            throw new IllegalStateException("action bar messages need Minecraft 1.9 or newer");
+            throw BridgeError.unsupported("action bar messages need Minecraft 1.9 or newer");
         } catch (ReflectiveOperationException e) {
             Throwable cause = e.getCause() != null ? e.getCause() : e;
             throw new IllegalStateException("action bar: " + cause.getMessage(), cause);
@@ -346,6 +423,6 @@ final class Control {
         if (call(p, "sendTitle", new Class<?>[] {String.class, String.class, int.class, int.class, int.class}, t, s, fadeIn, stay, fadeOut)) return;
         // 1.8–1.10 (default timings)
         if (call(p, "sendTitle", new Class<?>[] {String.class, String.class}, t, s)) return;
-        throw new IllegalStateException("this server has no title API");
+        throw BridgeError.unsupported("this server has no title API");
     }
 }

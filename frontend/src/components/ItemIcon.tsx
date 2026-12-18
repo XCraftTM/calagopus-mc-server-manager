@@ -14,7 +14,7 @@ interface Props {
 /** An item rendered like in the game's inventory, including the enchantment glint. */
 export default function ItemIcon({ item, size = 32, className }: Props) {
   const server = useServerStore((s) => s.server.uuid);
-  const holder = useItemHolder(item.slot);
+  const holder = useItemHolder(item.slot, item.id, Boolean(item.extra?.['minecraft:item_model']));
   const holderKey = holder ? JSON.stringify(holder) : '';
   const [src, setSrc] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);

@@ -11,6 +11,8 @@ export function panelLocale(): string {
 
 export const formatDateTime = (value: number | string | Date) => new Date(value).toLocaleString(panelLocale());
 
+export const formatDate = (value: number | string | Date) => new Date(value).toLocaleDateString(panelLocale());
+
 export const formatTime = (value: number | string | Date) =>
   new Date(value).toLocaleTimeString(panelLocale(), { hour: '2-digit', minute: '2-digit' });
 

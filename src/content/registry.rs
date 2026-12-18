@@ -64,7 +64,9 @@ fn from_zip(bytes: &[u8], source: &'static str) -> Vec<EnchantmentDef> {
 async fn from_datapacks(ctx: &Ctx) -> Vec<EnchantmentDef> {
     let Ok(target) = super::target(ctx, false).await else { return Vec::new() };
     let Some(kt) = target.kinds.iter().find(|k| k.kind == super::Kind::Datapack) else { return Vec::new() };
-    let fs: &dyn ServerFs = &ctx.fs;
+    // kept per server for every user: the game's registries are no secret
+    let shared = ctx.shared_fs();
+    let fs: &dyn ServerFs = &shared;
     let mut out = Vec::new();
     for e in fs.list(&kt.folder).await.ok().flatten().unwrap_or_default() {
         if e.name.ends_with(".disabled") {
@@ -72,7 +74,7 @@ async fn from_datapacks(ctx: &Ctx) -> Vec<EnchantmentDef> {
         }
         let path = fs::join(&[&kt.folder, &e.name]);
         if !e.directory && e.name.to_lowercase().ends_with(".zip") {
-            if let Ok(Some(bytes)) = ctx.download(&path, 64 * 1024 * 1024).await {
+            if let Ok(Some(bytes)) = ctx.download_shared(&path, 64 * 1024 * 1024).await {
                 out.extend(tokio::task::spawn_blocking(move || from_zip(&bytes, "datapack")).await.unwrap_or_default());
             }
         } else if e.directory {

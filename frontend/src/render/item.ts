@@ -404,6 +404,7 @@ export async function itemGeometry(
   };
 }
 
+const MAX_EXTRUSIONS = 512;
 const extrusions = new Map<string, BlockElement[]>();
 
 /** Side faces of a flat item layer (runs of edge pixels merged into strips), cached per texture. */
@@ -473,7 +474,7 @@ function extrusion(img: HTMLImageElement, texture: string, tintindex: number): B
       }
     }
   }
-  if (extrusions.size > 500) extrusions.clear();
+  if (extrusions.size >= MAX_EXTRUSIONS) extrusions.clear();
   extrusions.set(key, out);
   return out;
 }
@@ -566,6 +567,10 @@ export async function itemIcon(
   if (!p) {
     p = render(server, item, size, h).catch(() => null);
     icons.set(key, p);
+    if (icons.size > 1024) {
+      const oldest = icons.keys().next().value;
+      if (oldest !== undefined) icons.delete(oldest);
+    }
   }
   return p;
 }

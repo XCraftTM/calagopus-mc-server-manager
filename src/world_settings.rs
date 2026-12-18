@@ -136,9 +136,18 @@ pub struct WorldResult {
 
 async fn read_nbt(fs: &dyn ServerFs, path: &str) -> Option<(Compound, nbt::Compression)> {
     let bytes = fs.read(path, MAX_NBT).await.ok()??;
-    let compression = nbt::detect_compression(&bytes);
-    let (_, root) = nbt::read_root(&bytes).ok()?;
-    Some((root, compression))
+    tokio::task::spawn_blocking(move || {
+        let compression = nbt::detect_compression(&bytes);
+        let (_, root) = nbt::read_root_with_limit(&bytes, 16 * 1024 * 1024, 64 * 1024 * 1024).ok()?;
+        Some((root, compression))
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+async fn encode_nbt(root: Compound, compression: nbt::Compression) -> anyhow::Result<Vec<u8>> {
+    tokio::task::spawn_blocking(move || nbt::write_root("", &root, compression)).await?
 }
 
 /// Where the overworld's saved data (`world_border.dat`, ...) may live, most specific first.
@@ -247,7 +256,7 @@ fn weather_name(raining: bool, thundering: bool) -> &'static str {
 }
 
 pub async fn running(ctx: &Ctx) -> bool {
-    matches!(ctx.client.get_servers_server(ctx.uuid()).await, Ok(s) if matches!(s.state, wings_api::ServerState::Running | wings_api::ServerState::Starting))
+    crate::quick_settings::running(ctx).await
 }
 
 pub async fn read(ctx: &Ctx) -> anyhow::Result<WorldState> {
@@ -354,7 +363,7 @@ pub async fn apply(ctx: &Ctx, action: &WorldAction) -> anyhow::Result<WorldResul
                 data.insert("SpawnY".into(), Tag::Int(*y));
                 data.insert("SpawnZ".into(), Tag::Int(*z));
             }
-            fs.write(&level_path, nbt::write_root("", &root, compression)?).await?;
+            fs.write(&level_path, encode_nbt(root, compression).await?).await?;
         }
         WorldAction::Border { center_x, center_z, size, damage_per_block, safe_zone, warning_blocks, warning_time, .. } => {
             let (mut root, compression) = read_nbt(fs, &level_path).await.ok_or_else(|| anyhow::anyhow!("level.dat not found"))?;
@@ -377,7 +386,7 @@ pub async fn apply(ctx: &Ctx, action: &WorldAction) -> anyhow::Result<WorldResul
                 if size.is_some() {
                     data.insert("BorderSizeLerpTime".into(), Tag::Long(0));
                 }
-                fs.write(&level_path, nbt::write_root("", &root, compression)?).await?;
+                fs.write(&level_path, encode_nbt(root, compression).await?).await?;
             } else {
                 let candidates = data_files(&layout, "world_border.dat");
                 let mut found = None;
@@ -417,7 +426,7 @@ pub async fn apply(ctx: &Ctx, action: &WorldAction) -> anyhow::Result<WorldResul
                 data.insert("safe_zone".into(), Tag::Double(safe_zone.unwrap_or(current.safe_zone)));
                 data.insert("warning_blocks".into(), Tag::Int(warning_blocks.unwrap_or(current.warning_blocks)));
                 data.insert("warning_time".into(), Tag::Int(warning_time.unwrap_or(current.warning_time)));
-                fs.write(&path, nbt::write_root("", &border_root, compression)?).await?;
+                fs.write(&path, encode_nbt(border_root, compression).await?).await?;
             }
         }
     }

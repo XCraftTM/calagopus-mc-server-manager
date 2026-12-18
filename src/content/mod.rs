@@ -166,18 +166,29 @@ pub struct VersionInfo {
 static IN_FLIGHT: std::sync::LazyLock<parking_lot::Mutex<HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>>> =
     std::sync::LazyLock::new(Default::default);
 
+/// Removes a `single_flight` entry even if the task is cancelled mid-await.
+struct InFlightGuard {
+    key: String,
+}
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        let mut map = IN_FLIGHT.lock();
+        if map.get(&self.key).is_some_and(|l| std::sync::Arc::strong_count(l) <= 1) {
+            map.remove(&self.key);
+        }
+    }
+}
+
 /// Runs `f` as the only fetch of `key` in this panel; the others wait for it to finish.
 async fn single_flight<T>(key: &str, f: impl Future<Output = T>) -> T {
     let lock = IN_FLIGHT.lock().entry(key.to_string()).or_default().clone();
+    let _cleanup = InFlightGuard { key: key.to_string() };
     let result = {
         let _guard = lock.lock().await;
         f.await
     };
-    let mut map = IN_FLIGHT.lock();
-    // the last one out removes the entry (the map holds one reference, this call another)
-    if map.get(key).is_some_and(|l| std::sync::Arc::strong_count(l) <= 2) {
-        map.remove(key);
-    }
+    drop(lock);
     result
 }
 
@@ -431,11 +442,18 @@ pub fn kind_key(kind: Kind) -> &'static str {
     }
 }
 
-/// A folder inside the server: relative, no `..`, ordinary characters.
+/// Folders that hold server/world internals and cannot be targeted as a content folder.
+const RESERVED_CONTENT_FOLDERS: &[&str] = &[
+    "config", "logs", "libraries", "versions", "cache", "crash-reports", "backups", "bundler", "region", "entities", "poi", "playerdata", "players",
+];
+
+/// A folder inside the server: relative, no `..`, ordinary characters, not a reserved system folder.
 pub fn safe_folder(folder: &str) -> bool {
     let f = folder.trim_matches('/');
+    let first = f.split('/').next().unwrap_or_default().to_ascii_lowercase();
     !f.is_empty()
         && f.len() <= 200
+        && !RESERVED_CONTENT_FOLDERS.contains(&first.as_str())
         && f.split('/').all(|s| fs::safe_segment(s) && !s.starts_with('.'))
         && f.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '-' | '_' | '.' | ' '))
 }
@@ -551,8 +569,17 @@ pub async fn installed(ctx: &Ctx, kind: Kind, check_updates: bool, refresh: bool
     let cf_key = curseforge_key(ctx).await;
     let signature = folder_signature(&kt.folder, &entries, cf_key.is_some());
 
-    let slot = IDENTIFIED.lock().entry((ctx.uuid(), kind)).or_default().clone();
-    let mut items = {
+    let mut items = if ctx.restricted() {
+        // subuser has ignored files: never read from or poison the shared per-server cache
+        identify(ctx, kind, &kt, &entries, cf_key.as_deref()).await?
+    } else {
+        let slot = {
+            let mut map = IDENTIFIED.lock();
+            if map.len() > 256 {
+                map.retain(|_, v| std::sync::Arc::strong_count(v) > 1);
+            }
+            map.entry((ctx.uuid(), kind)).or_default().clone()
+        };
         // one identification at a time per server and kind: requests arriving meanwhile wait and reuse it
         let mut memo = slot.lock().await;
         match memo.as_ref() {
@@ -863,7 +890,8 @@ async fn find_update(
 pub fn pick_install(candidates: &[VersionInfo], kt: &KindTarget) -> Option<VersionInfo> {
     let best_channel = candidates.iter().map(|c| channel_rank(&c.channel)).min()?;
     let pool: Vec<&VersionInfo> = candidates.iter().filter(|c| channel_rank(&c.channel) == best_channel).collect();
-    let newest = pool.iter().max_by(|a, b| a.date.cmp(&b.date))?;
+    // the same order an update is picked by: a fix for an older line uploaded last is not the newest
+    let newest = pool.iter().copied().max_by(|a, b| newer(a, b))?;
     let rank = |v: &VersionInfo| v.loaders.iter().filter_map(|l| kt.loaders.iter().position(|k| k == l)).min().unwrap_or(usize::MAX);
     pool.iter()
         .filter(|c| c.number == newest.number)
@@ -1688,8 +1716,24 @@ pub async fn plan(ctx: &Ctx, req: &InstallRequest) -> anyhow::Result<Plan> {
     Ok(plan)
 }
 
-fn verify(bytes: &[u8], d: &Download) -> anyhow::Result<()> {
+fn store_hosts(store: Store) -> (&'static [&'static str], bool) {
+    match store {
+        Store::Modrinth => (&["cdn.modrinth.com", ".modrinth.com"], true),
+        Store::Hangar => (&["hangarcdn.papermc.io", "hangar.papermc.io", ".papermc.io"], true),
+        Store::Curseforge => (&["edge.forgecdn.net", "mediafilez.forgecdn.net", ".forgecdn.net"], true),
+        // Spiget may redirect through spigotmc/spiget CDN; outbound_client still enforces APP_BLOCKED_CIDRS
+        Store::Spigot => (&["api.spiget.org", "cdn.spiget.org", "www.spigotmc.org", "spigotmc.org"], false),
+    }
+}
+
+fn verify(bytes: &[u8], d: &Download, kind: Kind) -> anyhow::Result<()> {
     use sha2::Digest;
+    if matches!(kind, Kind::Plugin | Kind::Mod | Kind::Datapack) {
+        if bytes.len() < 4 || !matches!(&bytes[..4], b"PK\x03\x04" | b"PK\x05\x06") {
+            anyhow::bail!("the downloaded file is not a valid jar/zip archive");
+        }
+        zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|_| anyhow::anyhow!("the downloaded file is not a valid jar/zip archive"))?;
+    }
     if let Some(h) = &d.sha512
         && !hex::encode(sha2::Sha512::digest(bytes)).eq_ignore_ascii_case(h)
     {
@@ -1729,8 +1773,9 @@ pub async fn install(ctx: &Ctx, req: &InstallRequest) -> anyhow::Result<Plan> {
     for item in &plan.items {
         let resolved = resolve(ctx, &kt, mc, cf_key.as_deref(), item.store, &item.project_id, Some(&item.version_id)).await?;
         let download = resolved.version.download.clone().ok_or_else(|| anyhow::anyhow!("{}: no download", item.title))?;
-        let bytes = http::download(client(ctx), &download.url, MAX_DOWNLOAD).await?;
-        verify(&bytes, &download).map_err(|e| anyhow::anyhow!("{}: {e}", item.title))?;
+        let (hosts, strict) = store_hosts(item.store);
+        let bytes = http::download_outbound(&ctx.state.env, &download.url, MAX_DOWNLOAD, hosts, strict).await?;
+        verify(&bytes, &download, req.kind).map_err(|e| anyhow::anyhow!("{}: {e}", item.title))?;
         use sha2::Digest;
         let sha256 = hex::encode(sha2::Sha256::digest(&bytes));
         // an update keeps a disabled file disabled
@@ -1741,6 +1786,7 @@ pub async fn install(ctx: &Ctx, req: &InstallRequest) -> anyhow::Result<Plan> {
             && old != &name
             && existing.contains(old)
             && fs::safe_segment(old)
+            && content_file(req.kind, old, false)
         {
             fs.delete(&kt.folder, std::slice::from_ref(old)).await?;
         }
@@ -1782,6 +1828,9 @@ async fn existing(ctx: &Ctx, kind: Kind, file: &str) -> anyhow::Result<(KindTarg
 /// Enables or disables a file by adding or removing `.disabled`. Returns the new name.
 pub async fn set_enabled(ctx: &Ctx, kind: Kind, file: &str, enabled: bool) -> anyhow::Result<String> {
     let (kt, entry) = existing(ctx, kind, file).await?;
+    if entry.directory && kind == Kind::Datapack && !enabled {
+        anyhow::bail!("folder datapacks remain active in Minecraft even if renamed; disable them on the Worlds page or remove them");
+    }
     let is_enabled = !entry.name.ends_with(DISABLED);
     if is_enabled == enabled {
         return Ok(entry.name);

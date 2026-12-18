@@ -143,31 +143,43 @@ pub async fn saved_positions(ctx: &Ctx, limit: usize) -> anyhow::Result<Vec<Save
     files.truncate(limit);
 
     let layout = &layout;
+    let restricted = ctx.restricted();
     let results: Vec<Option<SavedPosition>> = futures_util::stream::iter(files)
         .map(|(uuid, modified)| async move {
-            if let Some(hit) = POSITIONS.lock().get(&(uuid, modified)) {
-                return Some(hit.clone());
-            }
-            let bytes = ctx.fs.read(&players::player_file(layout, uuid), 16 * 1024 * 1024).await.ok()??;
-            let (_, root) = nbt::read_root(&bytes).ok()?;
-            let pos: Vec<f64> = root.get_list("Pos")?.iter().filter_map(nbt::Tag::as_f64).collect();
-            if pos.len() != 3 {
+            let file_path = players::player_file(layout, uuid);
+            if ctx.hidden(&file_path, false) {
                 return None;
             }
-            let dim = root.get_str("Dimension").unwrap_or("minecraft:overworld");
-            let world_uuid = root.get_i64("WorldUUIDMost").zip(root.get_i64("WorldUUIDLeast"));
-            let entry = SavedPosition {
-                uuid,
-                name: root.get_compound("bukkit").and_then(|b| b.get_str("lastKnownName")).map(str::to_string),
-                dimension: layout.player_dimension(dim, world_uuid),
-                pos: [pos[0], pos[1], pos[2]],
-                last_seen: modified,
-            };
-            let mut cache = POSITIONS.lock();
-            if cache.len() > 20_000 {
-                cache.clear();
+            if !restricted && let Some(hit) = POSITIONS.lock().get(&(uuid, modified)) {
+                return Some(hit.clone());
             }
-            cache.insert((uuid, modified), entry.clone());
+            let bytes = ctx.fs.read(&file_path, 8 * 1024 * 1024).await.ok()??;
+            let layout_owned = layout.clone();
+            let entry = tokio::task::spawn_blocking(move || {
+                let (_, root) = nbt::read_root_with_limit(&bytes, 8 * 1024 * 1024, 32 * 1024 * 1024).ok()?;
+                let pos: Vec<f64> = root.get_list("Pos")?.iter().filter_map(nbt::Tag::as_f64).collect();
+                if pos.len() != 3 {
+                    return None;
+                }
+                let dim = root.get_str("Dimension").unwrap_or("minecraft:overworld");
+                let world_uuid = root.get_i64("WorldUUIDMost").zip(root.get_i64("WorldUUIDLeast"));
+                Some(SavedPosition {
+                    uuid,
+                    name: root.get_compound("bukkit").and_then(|b| b.get_str("lastKnownName")).map(str::to_string),
+                    dimension: layout_owned.player_dimension(dim, world_uuid),
+                    pos: [pos[0], pos[1], pos[2]],
+                    last_seen: modified,
+                })
+            })
+            .await
+            .ok()??;
+            if !restricted {
+                let mut cache = POSITIONS.lock();
+                if cache.len() > 20_000 {
+                    cache.clear();
+                }
+                cache.insert((uuid, modified), entry.clone());
+            }
             Some(entry)
         })
         .buffer_unordered(8)
@@ -195,14 +207,16 @@ pub async fn map_index(ctx: &Ctx) -> anyhow::Result<Vec<DimensionMap>> {
     let mut out = Vec::new();
     for d in &layout.dimensions {
         let entries = ctx.fs.list(&fs::join(&[&d.path, "region"])).await?.unwrap_or_default();
-        let regions = entries
-            .iter()
-            .filter(|e| !e.directory && e.size >= 8192)
-            .filter_map(|e| {
-                let (x, z) = region::parse_region_name(&e.name)?;
-                Some(RegionInfo { x, z, modified: e.modified, size: e.size })
-            })
-            .collect();
+        // a world converted between Anvil and Pumpkin's format may have a region twice: the newer counts
+        let mut by_pos: std::collections::HashMap<(i32, i32), RegionInfo> = std::collections::HashMap::new();
+        for e in entries.iter().filter(|e| !e.directory && e.size >= 8192) {
+            let Some((x, z)) = region::parse_region_name(&e.name) else { continue };
+            if by_pos.get(&(x, z)).is_none_or(|r| r.modified < e.modified) {
+                by_pos.insert((x, z), RegionInfo { x, z, modified: e.modified, size: e.size });
+            }
+        }
+        let mut regions: Vec<RegionInfo> = by_pos.into_values().collect();
+        regions.sort_by_key(|r| (r.x, r.z));
         out.push(DimensionMap { id: d.id.clone(), regions });
     }
     Ok(out)
@@ -238,6 +252,9 @@ type Listing = (std::time::Instant, Arc<Vec<fs::Entry>>);
 static LISTINGS: LazyLock<Mutex<HashMap<(uuid::Uuid, String), Listing>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
 async fn region_listing(ctx: &Ctx, dir: &str) -> anyhow::Result<Arc<Vec<fs::Entry>>> {
+    if ctx.restricted() {
+        return Ok(Arc::new(ctx.fs.list(dir).await?.unwrap_or_default()));
+    }
     let key = (ctx.uuid(), dir.to_string());
     if let Some((at, entries)) = LISTINGS.lock().get(&key)
         && at.elapsed() < std::time::Duration::from_secs(10)
@@ -273,7 +290,8 @@ pub async fn map_tile(ctx: &Ctx, dimension: &str, x: i32, z: i32, modified: Opti
     }
     let dim_key = dimension.replace([':', '/'], "_");
     let cache = ctx.settings.cache_dir().join("maps").join(ctx.uuid().to_string()).join(&dim_key);
-    if let Some(m) = modified
+    if !ctx.restricted()
+        && let Some(m) = modified
         && let Ok(bytes) = tokio::fs::read(tile_file(&cache, x, z, m, scale)).await
     {
         return Ok(Some(bytes));
@@ -282,9 +300,13 @@ pub async fn map_tile(ctx: &Ctx, dimension: &str, x: i32, z: i32, modified: Opti
     let layout = ctx.layout().await?;
     let dim = layout.dimension(dimension).ok_or_else(|| anyhow::anyhow!("unknown dimension"))?;
     let dir = fs::join(&[&dim.path, "region"]);
-    let name = format!("r.{x}.{z}.mca");
+    let names = region::region_names(x, z);
+    if names.iter().any(|name| ctx.hidden(&fs::join(&[&dir, name]), false)) {
+        return Ok(None);
+    }
     let entries = region_listing(ctx, &dir).await?;
-    let Some(entry) = entries.iter().find(|e| e.name == name) else { return Ok(None) };
+    let Some(entry) = entries.iter().filter(|e| names.contains(&e.name)).max_by_key(|e| e.modified) else { return Ok(None) };
+    let name = entry.name.clone();
     let file = tile_file(&cache, x, z, entry.modified, scale);
     if let Ok(bytes) = tokio::fs::read(&file).await {
         return Ok(Some(bytes));
@@ -345,15 +367,32 @@ pub async fn map_tile(ctx: &Ctx, dimension: &str, x: i32, z: i32, modified: Opti
 
 /// Where a player can stand at block x/z: the plugin asks the live world, otherwise the region file.
 pub async fn standing_y(ctx: &Ctx, dimension: &str, x: i32, z: i32) -> anyhow::Result<Option<i32>> {
-    if let Ok(v) = ctx.bridge("world.surface", serde_json::json!({ "dimension": dimension, "x": x, "z": z })).await {
-        return Ok(v["y"].as_i64().map(|y| y as i32));
+    if ctx.restricted() {
+        let layout = ctx.layout().await?;
+        let dim = layout.dimension(dimension).ok_or_else(|| anyhow::anyhow!("unknown dimension"))?;
+        if region::region_names(x >> 9, z >> 9).iter().any(|name| ctx.hidden(&fs::join(&[&dim.path, "region", name]), false)) {
+            return Ok(None);
+        }
+    }
+    // the helper answers without a height where the chunk isn't loaded (it won't load one for this)
+    if let Ok(v) = ctx.bridge("world.surface", serde_json::json!({ "dimension": dimension, "x": x, "z": z })).await
+        && let Some(y) = v["y"].as_i64()
+    {
+        return Ok(Some(y as i32));
     }
     let layout = ctx.layout().await?;
     let dim = layout.dimension(dimension).ok_or_else(|| anyhow::anyhow!("unknown dimension"))?;
-    let path = fs::join(&[&dim.path, "region", &format!("r.{}.{}.mca", x >> 9, z >> 9)]);
     let max = ctx.settings.max_region_mb as u64 * 1024 * 1024;
-    let Some(data) = ctx.fs.read(&path, max).await? else { return Ok(None) };
+    let mut data = None;
+    for name in region::region_names(x >> 9, z >> 9) {
+        data = ctx.fs.read(&fs::join(&[&dim.path, "region", &name]), max).await?;
+        if data.is_some() {
+            break;
+        }
+    }
+    let Some(data) = data else { return Ok(None) };
     let mode = region::mode_for(dimension);
+    let _permit = RENDERS.acquire().await?;
     Ok(tokio::task::spawn_blocking(move || region::standing_y(&data, x, z, mode)).await?)
 }
 

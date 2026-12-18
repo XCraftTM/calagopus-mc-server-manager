@@ -17,14 +17,15 @@ import {
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import { Text, Textarea } from '@mantine/core';
 import { useQueryClient } from '@tanstack/react-query';
-import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate, useParams, useSearchParams } from 'react-router';
+import { memo, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
 import { httpErrorToHuman } from '@/api/axios.ts';
 import ActionIcon from '@/elements/buttons/ActionIcon.tsx';
 import Button from '@/elements/buttons/Button.tsx';
 import ServerContentContainer from '@/elements/containers/ServerContentContainer.tsx';
 import Badge from '@/elements/data-display/Badge.tsx';
 import Card from '@/elements/data-display/Card.tsx';
+import Alert from '@/elements/feedback/Alert.tsx';
 import EmptyState from '@/elements/feedback/EmptyState.tsx';
 import Spinner from '@/elements/feedback/Spinner.tsx';
 import Select from '@/elements/input/Select.tsx';
@@ -39,11 +40,13 @@ import { usePageBreakpoint } from '@/plugins/viewport/usePageBreakpoint.ts';
 import { useToast } from '@/providers/ToastProvider.tsx';
 import { BulkButton } from '../components/BulkActions.tsx';
 import ChatDock, { type ChatPeer } from '../components/ChatView.tsx';
+import ErrorBoundary from '../components/ErrorBoundary.tsx';
 import PlayerSideList from '../components/PlayerSideList.tsx';
 import PluginBanner from '../components/PluginBanner.tsx';
 import RankTag from '../components/RankTag.tsx';
 import { PlayerHead } from '../components/Skin.tsx';
 import { api, qk } from '../lib/api.ts';
+import { isSubmitEnter, useIncremental } from '../lib/browser.ts';
 import { useLangFns } from '../lib/gameData.ts';
 import { lastSeen, relativeTime, useCan, useOverview, usePlayers, useServerUuid } from '../lib/hooks.ts';
 import { useLiveStream } from '../lib/stream.ts';
@@ -62,24 +65,31 @@ const GAMEMODE_COLOR: Record<string, string> = {
   spectator: 'gray',
 };
 
-function PlayerCard({ p, onMenu }: { p: PlayerSummary; onMenu?: (x: number, y: number) => void }) {
+/**
+ * One player of the grid. The card itself is only a click target for the mouse; the name is the link
+ * (keyboard, screen readers), so the menu button next to it is not a control inside a control.
+ * Re-rendered only when this player's data changed (the list refreshes every second or two).
+ */
+const PlayerCard = memo(
+  function PlayerCard({ p, onMenu }: { p: PlayerSummary; onMenu?: (p: PlayerSummary, x: number, y: number) => void }) {
   const { t } = useExtTranslations();
   const server = useServerUuid();
   const navigate = useNavigate();
   const names = useLangFns();
+  const to = `/server/${server}/minecraft/players/${p.uuid}`;
   return (
     <Card
       withBorder
       className='mcm-player-card cursor-pointer'
-      onClick={() => navigate(`/server/${server}/minecraft/players/${p.uuid}`)}
-      role='link'
-      tabIndex={0}
-      onKeyDown={(e) => e.key === 'Enter' && navigate(`/server/${server}/minecraft/players/${p.uuid}`)}
+      onClick={(e) => {
+        // the name link and the menu button handle their own clicks
+        if (!(e.target as HTMLElement).closest('a, button')) navigate(to);
+      }}
       onContextMenu={
         onMenu
           ? (e) => {
               e.preventDefault();
-              onMenu(e.clientX, e.clientY);
+              onMenu(p, e.clientX, e.clientY);
             }
           : undefined
       }
@@ -88,11 +98,11 @@ function PlayerCard({ p, onMenu }: { p: PlayerSummary; onMenu?: (x: number, y: n
         <div className='mcm-player-card-menu'>
           <ActionIcon
             variant='subtle'
-            aria-label={t('actions.title', {})}
+            aria-label={t('actions.titleFor', { name: p.name ?? p.uuid.slice(0, 8) })}
             onClick={(e) => {
               e.stopPropagation();
               const r = e.currentTarget.getBoundingClientRect();
-              onMenu(r.left, r.bottom);
+              onMenu(p, r.left, r.bottom);
             }}
           >
             <FontAwesomeIcon icon={faEllipsisVertical} />
@@ -107,7 +117,7 @@ function PlayerCard({ p, onMenu }: { p: PlayerSummary; onMenu?: (x: number, y: n
         <Stack gap={4} className='min-w-0 flex-1'>
           <Group gap={6} wrap='nowrap'>
             <RankTag rank={p.rank} />
-            <Text fw={600} truncate>
+            <Text fw={600} truncate component={Link} to={to} className='mcm-player-card-link'>
               {p.name ?? p.uuid.slice(0, 8)}
             </Text>
             {p.op_level !== null && (
@@ -166,11 +176,11 @@ function PlayerCard({ p, onMenu }: { p: PlayerSummary; onMenu?: (x: number, y: n
                   {p.food}/20
                 </Text>
               )}
-              {p.xp_level !== null && <Text size='xs'>Lv {p.xp_level}</Text>}
+              {p.xp_level !== null && <Text size='xs'>{t('players.level', { level: String(p.xp_level) })}</Text>}
               {p.ping !== null && (
                 <Text size='xs'>
                   <FontAwesomeIcon icon={faSignal} className='mr-1' />
-                  {p.ping} ms
+                  {t('players.pingMs', { ping: String(p.ping) })}
                 </Text>
               )}
             </Group>
@@ -179,7 +189,9 @@ function PlayerCard({ p, onMenu }: { p: PlayerSummary; onMenu?: (x: number, y: n
       </Group>
     </Card>
   );
-}
+  },
+  (a, b) => !a.onMenu === !b.onMenu && (a.p === b.p || JSON.stringify(a.p) === JSON.stringify(b.p)),
+);
 
 const FILTERS: Filter[] = ['all', 'online', 'ops', 'whitelisted', 'banned'];
 const SORTS: Sort[] = ['activity', 'last_played', 'last_updated', 'online', 'op', 'name'];
@@ -226,7 +238,7 @@ function useListPrefs() {
 }
 
 function usePlayerListing(search: string, filter: Filter, sort: Sort) {
-  const { data, isLoading } = usePlayers();
+  const { data, isLoading, error } = usePlayers();
   const players = useMemo(() => {
     const q = search.trim().toLowerCase();
     const list = (data?.players ?? []).filter((p) => {
@@ -270,7 +282,7 @@ function usePlayerListing(search: string, filter: Filter, sort: Sort) {
       banned: all.filter((p) => p.banned).length,
     };
   }, [data]);
-  return { players, counts, isLoading };
+  return { players, counts, isLoading, error };
 }
 
 /** Filter (all, online, operators, …) and sort controls; `compact` for the docked list. */
@@ -482,7 +494,7 @@ function WhitelistButton({ icon = false }: { icon?: boolean }) {
               onChange={(e) => setNames(e.currentTarget.value)}
               onKeyDown={(e) => {
                 // Enter adds the single name; Shift+Enter starts the next line
-                if (e.key === 'Enter' && !e.shiftKey && list.length <= 1) {
+                if (isSubmitEnter(e) && !e.shiftKey && list.length <= 1) {
                   e.preventDefault();
                   if (valid) void submit();
                 }
@@ -532,23 +544,36 @@ function ListExtras({ icon = false }: { icon?: boolean }) {
   );
 }
 
+/** Cards rendered at first and added per step while scrolling (a big server has thousands of players). */
+const GRID_STEP = 60;
+
 function PlayerGrid({ search, prefs }: { search: string; prefs: ReturnType<typeof useListPrefs> }) {
   const { t } = useExtTranslations();
-  const { players, counts, isLoading } = usePlayerListing(search, prefs.filter, prefs.sort);
+  const { players, counts, isLoading, error } = usePlayerListing(search, prefs.filter, prefs.sort);
   const menu = usePlayerMenu();
+  // one callback for every card, always opening with the newest data
+  const open = useRef(menu.open);
+  open.current = menu.open;
+  const onMenu = useCallback((p: PlayerSummary, x: number, y: number) => open.current(p, x, y), []);
+  const list = useIncremental(players.length, GRID_STEP, { resetKey: `${search}|${prefs.filter}|${prefs.sort}` });
   return (
     <Stack>
       <ListControls prefs={prefs} counts={counts} extra={<ListExtras />} />
       {isLoading ? (
         <Spinner.Centered />
+      ) : error && players.length === 0 ? (
+        <Alert color='red'>{httpErrorToHuman(error)}</Alert>
       ) : players.length === 0 ? (
         <EmptyState icon={faUsers} title={t('players.emptyTitle', {})} description={t('players.empty', {})} />
       ) : (
-        <div className='grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3'>
-          {players.map((p) => (
-            <PlayerCard key={p.uuid} p={p} onMenu={(x, y) => menu.open(p, x, y)} />
-          ))}
-        </div>
+        <>
+          <div className='grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3'>
+            {players.slice(0, list.count).map((p) => (
+              <PlayerCard key={p.uuid} p={p} onMenu={onMenu} />
+            ))}
+          </div>
+          {list.more && <div ref={list.sentinel} className='mcm-list-sentinel' />}
+        </>
       )}
       {menu.modal}
     </Stack>
@@ -612,9 +637,21 @@ function PlayerWorkspace({
         <PlayerSideList current={player ?? null} players={players} onMenu={menu.open}>
           <ListControls prefs={prefs} counts={counts} compact extra={<ListExtras icon />} />
         </PlayerSideList>
-        {chat && <ChatDock current={peer} />}
+        {chat && (
+          <ErrorBoundary>
+            <ChatDock current={peer} />
+          </ErrorBoundary>
+        )}
       </aside>
-      {player ? <PlayerDetail player={player} /> : <NoPlayerSelected />}
+      {player ? (
+        // keyed: nothing typed or opened for one player (vitals, a note, the item builder, a teleport
+        // target) survives the switch to another
+        <ErrorBoundary key={player}>
+          <PlayerDetail key={player} player={player} />
+        </ErrorBoundary>
+      ) : (
+        <NoPlayerSelected />
+      )}
       {menu.modal}
     </div>
   );
@@ -667,11 +704,12 @@ export default function PlayersPage() {
   const { data } = usePlayers();
   // the list, the open player and the world (clocks, compasses) arrive over one live stream
   const [params] = useSearchParams();
+  // only what this user may see: the server leaves the rest out anyway
   useLiveStream(useServerUuid(), [
-    'players',
-    ...(player ? [`player:${player}`] : []),
+    ...(can.read ? ['players'] : []),
+    ...(can.read && player ? [`player:${player}`] : []),
     // the Location tab's map: positions several times a second
-    ...(player && params.get('tab') === 'location' ? ['positions'] : []),
+    ...(can.map && player && params.get('tab') === 'location' ? ['positions'] : []),
     ...(can.settings ? ['world'] : []),
   ]);
   const [search, setSearch] = useState('');
@@ -712,7 +750,9 @@ export default function PlayersPage() {
         ) : wide ? (
           <PlayerWorkspace player={player} search={search} prefs={prefs} chat={chat} />
         ) : player ? (
-          <PlayerDetail player={player} />
+          <ErrorBoundary key={player}>
+            <PlayerDetail key={player} player={player} />
+          </ErrorBoundary>
         ) : (
           <PlayerGrid search={search} prefs={prefs} />
         )}

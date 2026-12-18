@@ -40,7 +40,7 @@ const schema = {
       ['src', /^https:\/\/(www\.)?(youtube(-nocookie)?\.com\/embed\/|player\.vimeo\.com\/video\/)/],
       'width',
       'height',
-      'allowfullscreen',
+      'allowFullScreen',
       'title',
     ],
     video: ['src', 'controls', 'width', 'height', 'poster'],
@@ -64,6 +64,7 @@ function htmlBlock(html: string) {
 
 /** The project's long description, sanitized; links open in a new tab. */
 export function ProjectDescription({ page }: { page: Page }) {
+  const { t } = useExtTranslations();
   if (!page.body) return null;
   return (
     <div className='mcm-project-body'>
@@ -73,6 +74,11 @@ export function ProjectDescription({ page }: { page: Page }) {
         components={{
           a: ({ node: _node, ...props }) => <a {...props} target='_blank' rel='noreferrer noopener' />,
           img: ({ node: _node, ...props }) => <img {...props} loading='lazy' alt={props.alt ?? ''} />,
+          // embeds and videos further down the description load when they come near, not all at once
+          iframe: ({ node: _node, ...props }) => (
+            <iframe {...props} loading='lazy' title={props.title || t('content.embeddedVideo', {})} />
+          ),
+          video: ({ node: _node, ...props }) => <video {...props} preload='metadata' />,
         }}
       >
         {page.body_format === 'html' ? htmlBlock(page.body) : page.body}

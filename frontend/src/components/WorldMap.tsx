@@ -6,6 +6,7 @@ import ActionIcon from '@/elements/buttons/ActionIcon.tsx';
 import Tooltip from '@/elements/overlays/Tooltip.tsx';
 import { useServerStore } from '@/stores/server.ts';
 import { tileUrl } from '../lib/api.ts';
+import { usePrefersReducedMotion } from '../lib/browser.ts';
 import type { RegionInfo } from '../lib/types.ts';
 import { useExtTranslations } from '../translations.ts';
 
@@ -25,6 +26,8 @@ interface Props {
   regions: RegionInfo[];
   markers: MapMarker[];
   center?: [number, number];
+  /** bumping this forces re-centering even if the user manually panned away */
+  focusKey?: number;
   initialZoom?: number;
   height?: number | string;
   onPick?: (x: number, z: number) => void;
@@ -38,7 +41,8 @@ const CONCURRENCY = 6;
 /** Decoded tiles kept in memory (bytes of RGBA). */
 const MAX_BYTES = 256 * 1024 * 1024;
 
-type Tile = { bitmap: ImageBitmap | null; failed: boolean; used: number; bytes: number };
+const TILE_RETRY_MS = 15_000;
+type Tile = { bitmap: ImageBitmap | null; failed: boolean; retryAt?: number; used: number; bytes: number };
 
 /** Smallest server-side tile size that still covers the screen pixels a region takes up. */
 function scaleFor(zoom: number) {
@@ -106,9 +110,12 @@ function useTiles(server: string, dimension: string, visible: RegionInfo[], cent
         inflight.current.delete(k);
       }
     }
+    const now = performance.now();
     for (const [k, r] of want) {
       if (inflight.current.size >= CONCURRENCY) break;
-      if (tiles.current.has(k) || inflight.current.has(k)) continue;
+      if (inflight.current.has(k)) continue;
+      const existing = tiles.current.get(k);
+      if (existing && (!existing.failed || (existing.retryAt ?? Infinity) > now)) continue;
       const controller = new AbortController();
       inflight.current.set(k, controller);
       const s = scale;
@@ -130,8 +137,14 @@ function useTiles(server: string, dimension: string, visible: RegionInfo[], cent
           },
           () => {
             if (controller.signal.aborted) return;
-            // missing or unreadable regions stay empty instead of being asked for again
-            tiles.current.set(k, { bitmap: null, failed: true, used: performance.now(), bytes: 0 });
+            // allow transient tile failures to retry after a short cooldown
+            tiles.current.set(k, {
+              bitmap: null,
+              failed: true,
+              retryAt: performance.now() + TILE_RETRY_MS,
+              used: performance.now(),
+              bytes: 0,
+            });
           },
         )
         .finally(() => {
@@ -193,6 +206,7 @@ export default function WorldMap({
   regions,
   markers,
   center,
+  focusKey,
   initialZoom = 1,
   height = 520,
   onPick,
@@ -223,27 +237,37 @@ export default function WorldMap({
   }, []);
 
   // following a moving centre (the Location tab): short moves glide like the heads do, so the
-  // followed head stays put on screen; a new dimension or a long jump moves the view at once
-  const followed = useRef<{ dimension: string } | null>(null);
+  // followed head stays put on screen; once the user pans or zooms away we stop snapping back until
+  // they recenter, switch dimensions, or pick an explicit focus target
+  const followed = useRef<{ dimension: string; focusKey: number | undefined } | null>(null);
+  const userPanned = useRef(false);
+  const reduceMotion = usePrefersReducedMotion();
   useEffect(() => {
     if (!center) return;
     const from = viewRef.current;
     const sameDimension = followed.current?.dimension === dimension;
-    followed.current = { dimension };
-    if (!sameDimension || Math.hypot(center[0] - from.x, center[1] - from.z) > 64) {
+    const focusChanged = followed.current?.focusKey !== focusKey;
+    followed.current = { dimension, focusKey };
+    if (!sameDimension || focusChanged) {
+      userPanned.current = false;
+    } else if (userPanned.current) {
+      return;
+    }
+    if (!sameDimension || focusChanged || reduceMotion || Math.hypot(center[0] - from.x, center[1] - from.z) > 64) {
       setView((v) => ({ ...v, x: center[0], z: center[1] }));
       return;
     }
     const start = performance.now();
     let raf = 0;
     const step = () => {
+      if (userPanned.current) return;
       const t = Math.min(1, (performance.now() - start) / GLIDE_MS);
       setView((v) => ({ ...v, x: from.x + (center[0] - from.x) * t, z: from.z + (center[1] - from.z) * t }));
       if (t < 1) raf = requestAnimationFrame(step);
     };
     raf = requestAnimationFrame(step);
     return () => cancelAnimationFrame(raf);
-  }, [center?.[0], center?.[1], dimension]);
+  }, [center?.[0], center?.[1], dimension, focusKey, reduceMotion]);
 
   const toWorld = useCallback(
     (px: number, py: number): [number, number] => [
@@ -359,6 +383,7 @@ export default function WorldMap({
           const mx = (a.x + b.x) / 2,
             my = (a.y + b.y) / 2;
           const zoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, (p.zoom * Math.hypot(a.x - b.x, a.y - b.y)) / p.dist));
+          userPanned.current = true;
           // keep the world point that started under the fingers under their midpoint
           setView({ zoom, x: p.wx - (mx - rect.width / 2) / zoom, z: p.wz - (my - rect.height / 2) / zoom });
           return;
@@ -368,7 +393,10 @@ export default function WorldMap({
         if (!d) return;
         const dx = e.clientX - d.sx,
           dy = e.clientY - d.sy;
-        if (Math.abs(dx) + Math.abs(dy) > 3) d.moved = true;
+        if (Math.abs(dx) + Math.abs(dy) > 3) {
+          d.moved = true;
+          userPanned.current = true;
+        }
         setView((v) => ({ ...v, x: d.x - dx / v.zoom, z: d.z - dy / v.zoom }));
       }}
       onPointerUp={(e) => {
@@ -431,7 +459,10 @@ export default function WorldMap({
         {center && (
           <ActionIcon
             variant='default'
-            onClick={() => setView((v) => ({ ...v, x: center[0], z: center[1] }))}
+            onClick={() => {
+              userPanned.current = false;
+              setView((v) => ({ ...v, x: center[0], z: center[1] }));
+            }}
             aria-label={t('map.recenter', {})}
           >
             <FontAwesomeIcon icon={faCrosshairs} />
@@ -467,6 +498,8 @@ function MarkerLayer({
   size: { w: number; h: number };
 }) {
   const glides = useRef(new Map<string, { from: Pose; to: Pose; start: number }>());
+  // with less motion asked for, heads jump to each new position
+  const reduceMotion = usePrefersReducedMotion();
   const [, setFrame] = useState(0);
   const now = performance.now();
   const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
@@ -490,10 +523,10 @@ function MarkerLayer({
       const g = glides.current.get(m.id);
       if (g && g.to.x === to.x && g.to.z === to.z && g.to.yaw === to.yaw) continue;
       const from = current(m.id, at);
-      const far = !from || Math.hypot(from.x - to.x, from.z - to.z) > 64;
+      const far = !from || reduceMotion || Math.hypot(from.x - to.x, from.z - to.z) > 64;
       glides.current.set(m.id, { from: far ? to : from, to, start: at });
     }
-    for (const id of [...glides.current.keys()]) if (!ids.has(id)) glides.current.delete(id);
+    for (const id of glides.current.keys()) if (!ids.has(id)) glides.current.delete(id);
     // redraw every frame until every head has arrived
     let raf = 0;
     const tick = () => {

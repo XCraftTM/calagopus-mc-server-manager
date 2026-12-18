@@ -6,8 +6,18 @@ use tokio::io::AsyncReadExt;
 use wings_api::client::{ApiHttpError, WingsClient};
 
 pub struct WingsFs {
+    /// For a subuser with ignored files this client was built with [`WingsClient::ignoring`], so
+    /// requests with a body carry the list.
     pub client: std::sync::Arc<WingsClient>,
     pub server: uuid::Uuid,
+    /// The same list for the read requests, which take it in their query. Empty: nothing is hidden.
+    pub ignored: Vec<compact_str::CompactString>,
+}
+
+impl WingsFs {
+    fn ignored(&self) -> Option<Vec<compact_str::CompactString>> {
+        (!self.ignored.is_empty()).then(|| self.ignored.clone())
+    }
 }
 
 fn is_missing(e: &ApiHttpError) -> bool {
@@ -24,6 +34,7 @@ impl ServerFs for WingsFs {
                 &wings_api::servers_server_files_contents::get::Query {
                     file: Some(path.into()),
                     max_size: Some(max_size),
+                    ignored: self.ignored(),
                     ..Default::default()
                 },
             )
@@ -67,6 +78,7 @@ impl ServerFs for WingsFs {
                         directory: Some(if dir.is_empty() { "/".into() } else { dir.into() }),
                         per_page: Some(500),
                         page: Some(page),
+                        ignored: self.ignored(),
                         ..Default::default()
                     },
                 )
@@ -100,6 +112,7 @@ impl ServerFs for WingsFs {
                 &wings_api::servers_server_files_fingerprints::get::Query {
                     algorithm: Some(wings_api::Algorithm::Sha256),
                     files: Some(vec![path.into()]),
+                    ignored: self.ignored(),
                     ..Default::default()
                 },
             )
@@ -181,6 +194,7 @@ impl ServerFs for WingsFs {
                     &wings_api::servers_server_files_fingerprints::get::Query {
                         algorithm: Some(algorithm),
                         files: Some(chunk.iter().map(|p| p.as_str().into()).collect()),
+                        ignored: self.ignored(),
                         ..Default::default()
                     },
                 )
@@ -196,58 +210,4 @@ impl ServerFs for WingsFs {
         }
         Ok(out)
     }
-}
-
-/// Downloads a server file through Wings' signed download, like the panel's file manager does.
-/// Unlike the contents API this also returns archives (zip resource packs).
-pub async fn download_file(state: &shared::State, server: &shared::models::server::Server, path: &str, max_size: u64) -> anyhow::Result<Vec<u8>> {
-    #[derive(serde::Serialize)]
-    struct FileDownloadJwt<'a> {
-        #[serde(flatten)]
-        base: shared::jwt::BasePayload,
-        file_path: &'a str,
-        ignored_files: &'a [compact_str::CompactString],
-        server_uuid: uuid::Uuid,
-        unique_id: uuid::Uuid,
-    }
-    let node = server.node.fetch_cached(&state.database).await?;
-    let now = chrono::Utc::now().timestamp();
-    let token = node
-        .create_jwt(
-            &state.database,
-            &state.jwt,
-            &FileDownloadJwt {
-                base: shared::jwt::BasePayload {
-                    scope: "file-download".into(),
-                    issuer: "panel".into(),
-                    subject: None,
-                    audience: Vec::new(),
-                    expiration_time: Some(now + 300),
-                    not_before: None,
-                    issued_at: Some(now),
-                    jwt_id: server.uuid.to_string().into(),
-                },
-                file_path: path,
-                ignored_files: &[],
-                server_uuid: server.uuid,
-                unique_id: uuid::Uuid::new_v4(),
-            },
-        )
-        .await?;
-    let mut url = node.url.clone();
-    url.set_path(&format!("{}/download/file", url.path().trim_end_matches('/')));
-    url.set_query(Some(&format!("token={}", urlencoding::encode(&token))));
-    let response = state.client.get(url).send().await?;
-    if response.status() == StatusCode::NOT_FOUND {
-        anyhow::bail!("{path} not found");
-    }
-    let mut response = response.error_for_status()?;
-    let mut buf = Vec::new();
-    while let Some(chunk) = response.chunk().await? {
-        buf.extend_from_slice(&chunk);
-        if buf.len() as u64 > max_size {
-            anyhow::bail!("{path} is larger than {} MiB", max_size / 1024 / 1024);
-        }
-    }
-    Ok(buf)
 }

@@ -15,7 +15,11 @@ public final class ChatLog {
     private static final int MAX = 500;
 
     private final ArrayDeque<JsonObject> messages = new ArrayDeque<>();
-    private long nextId = 1;
+    /**
+     * Ids only grow, also across restarts: the panel asks for "everything after id n", and ids that
+     * started at 1 again would hide every message until the old count was passed.
+     */
+    private long nextId = System.currentTimeMillis();
 
     public synchronized void add(String kind, UUID uuid, String name, String message) {
         add(kind, uuid, name, message, null);

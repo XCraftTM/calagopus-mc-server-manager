@@ -38,7 +38,10 @@
   mix-blend-mode: plus-lighter;
   opacity: 0.55;
   filter: saturate(1.4) hue-rotate(-10deg);
-  animation: mcm-glint 7s linear infinite;
+  /* the glint moves only when the system doesn't ask for less motion; else it stays as a sheen */
+  @media (prefers-reduced-motion: no-preference) {
+    animation: mcm-glint 7s linear infinite;
+  }
 }
 @keyframes mcm-glint {
   from {
@@ -772,6 +775,11 @@
   grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
   gap: 8px;
 }
+/* a button with a tooltip (disabled, with the reason): the panel's tooltip wraps it in fit-content spans */
+.mcm-action-grid .mcm-action-tip {
+  display: grid;
+  width: auto;
+}
 
 /* players page: list and chat docked on the left on wide screens */
 .mcm-player-layout {
@@ -1013,8 +1021,11 @@
   width: 320px;
   max-width: calc(100% - 24px);
   transform: translateX(calc(100% + 24px));
-  transition: transform 0.28s cubic-bezier(0.2, 0.8, 0.2, 1);
   pointer-events: none;
+  /* slides in; with less motion asked for it just appears */
+  @media (prefers-reduced-motion: no-preference) {
+    transition: transform 0.28s cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
 }
 .mcm-map-panel-open {
   transform: none;
@@ -1135,13 +1146,15 @@
   background: #00ff21;
   box-shadow: 0 0 0 0 #000;
 }
-/* keep the zoom buttons clear of the open player panel */
+/* keep the zoom buttons clear of the open player panel (moved, not re-laid out: 344px from the right edge) */
 .mcm-map-controls {
-  transition: right 0.28s cubic-bezier(0.2, 0.8, 0.2, 1);
+  @media (prefers-reduced-motion: no-preference) {
+    transition: translate 0.28s cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
 }
 @media (min-width: 701px) {
   .mcm-map-wrap:has(.mcm-map-panel-open) .mcm-map-controls {
-    right: 344px;
+    translate: -336px 0;
   }
 }
 
@@ -1304,6 +1317,26 @@
 }
 .mcm-content-disabled {
   opacity: 0.7;
+}
+/* installed plugins, mods and datapacks: cards in a grid (like the store results), each card as tall as its row with
+   the actions at the bottom, so enable, store page and remove line up across a row */
+.mcm-installed {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 420px), 1fr));
+  gap: 8px;
+}
+.mcm-installed-card {
+  flex-direction: column;
+}
+.mcm-installed-row {
+  flex: 1;
+}
+.mcm-installed-body {
+  align-self: stretch;
+}
+.mcm-installed-actions {
+  margin-top: auto;
+  padding-top: 4px;
 }
 .mcm-plan-item {
   padding: 6px 8px;
@@ -1479,6 +1512,84 @@
   }
   .mcm-template-slots {
     flex-direction: row;
+  }
+}
+
+/* inventory snapshots: the list left, the selected snapshot right (stacked when narrow) */
+.mcm-snapshots {
+  display: grid;
+  grid-template-columns: minmax(180px, 240px) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+.mcm-snapshot-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: min(60vh, 560px);
+  overflow-y: auto;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.mcm-snapshot-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  padding: 6px 10px;
+  border: 1px solid transparent;
+  border-radius: var(--mantine-radius-sm);
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease;
+}
+.mcm-snapshot-item:hover {
+  background: var(--mantine-color-default-hover);
+}
+.mcm-snapshot-item[aria-current="true"] {
+  border-color: var(--mantine-primary-color-filled);
+  background: var(--mantine-primary-color-light);
+}
+.mcm-snapshot-item:focus-visible {
+  outline: 2px solid var(--mantine-primary-color-filled);
+  outline-offset: 1px;
+}
+.mcm-snapshot-when {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: var(--mantine-font-size-sm);
+  font-weight: 600;
+}
+.mcm-snapshot-meta {
+  font-size: var(--mantine-font-size-xs);
+  color: var(--mantine-color-dimmed);
+  overflow-wrap: anywhere;
+}
+.mcm-snapshot-detail {
+  min-width: 0;
+}
+.mcm-snapshot-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 12px;
+}
+@media (max-width: 700px) {
+  .mcm-snapshots {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .mcm-snapshot-list {
+    max-height: 200px;
   }
 }
 

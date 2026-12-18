@@ -8,7 +8,7 @@ import { useExtTranslations } from '../translations.ts';
 import { api, qk } from './api.ts';
 import { panelLocale } from './locale.ts';
 import { isLive } from './stream.ts';
-import { type InventoryOp, MODULES, type ModuleName, type PlayerAction, type PlayerPatch } from './types.ts';
+import { MODULES, type ModuleName, type PlayerAction, type PlayerPatch } from './types.ts';
 
 export const PERMS = {
   read: 'mc-manager.players-read',
@@ -22,7 +22,22 @@ export const PERMS = {
   settings: 'mc-manager.settings',
   content: 'mc-manager.content',
   configs: 'mc-manager.configs',
+  worlds: 'mc-manager.worlds',
+  versions: 'mc-manager.versions',
 } as const;
+
+/** Any of these lets a user read the server overview (the backend's rule). */
+const OVERVIEW_PERMS = [
+  PERMS.read,
+  PERMS.map,
+  PERMS.plugin,
+  PERMS.settings,
+  PERMS.worlds,
+  PERMS.versions,
+  PERMS.chat,
+  PERMS.content,
+  PERMS.configs,
+];
 
 export function useServerUuid() {
   return useServerStore((s) => s.server.uuid);
@@ -30,19 +45,24 @@ export function useServerUuid() {
 
 export function useOverview() {
   const server = useServerUuid();
+  // nothing is asked (and polled) that the server would refuse anyway
+  const allowed = useServerCan(OVERVIEW_PERMS, true);
   return useQuery({
     queryKey: qk(server, 'overview'),
     queryFn: () => api.overview(server),
     staleTime: 30_000,
     refetchOnWindowFocus: false,
+    enabled: allowed,
   });
 }
 
 export function usePlayers() {
   const server = useServerUuid();
+  const allowed = useServerCan(PERMS.read);
   return useQuery({
     queryKey: qk(server, 'players'),
     queryFn: () => api.players(server),
+    enabled: allowed,
     // the live stream delivers while it runs (see lib/stream.ts)
     refetchInterval: (q) => (isLive(server, 'players') ? false : q.state.data?.plugin ? 2000 : 10000),
     refetchIntervalInBackground: false,
@@ -51,9 +71,11 @@ export function usePlayers() {
 
 export function usePlayer(uuid: string) {
   const server = useServerUuid();
+  const allowed = useServerCan(PERMS.read);
   return useQuery({
     queryKey: qk(server, 'player', uuid),
     queryFn: () => api.player(server, uuid),
+    enabled: allowed,
     // live data (helper plugin) every second; saved files only change on autosave
     refetchInterval: (q) => (isLive(server, `player:${uuid}`) ? false : q.state.data?.source === 'live' ? 1000 : 5000),
     refetchIntervalInBackground: false,
@@ -83,6 +105,7 @@ export function useCan() {
   const mod = useModules();
   const readFiles = useServerCan('files.read-content');
   const updateFiles = useServerCan('files.update');
+  const deleteFiles = useServerCan('files.delete');
   return {
     read: useServerCan(PERMS.read) && mod.players,
     edit: useServerCan(PERMS.edit) && mod.players,
@@ -94,9 +117,15 @@ export function useCan() {
     plugin: useServerCan(PERMS.plugin),
     chat: useServerCan(PERMS.chat) && mod.chat,
     settings: useServerCan(PERMS.settings),
+    /** create, delete, recreate and import worlds, change a seed */
+    worlds: useServerCan(PERMS.worlds),
+    /** install another server version */
+    versions: useServerCan(PERMS.versions),
     content: useServerCan(PERMS.content) && mod.content,
     configs: useServerCan(PERMS.configs) && readFiles && mod.configs,
     configsWrite: updateFiles,
+    filesRead: readFiles,
+    filesDelete: deleteFiles,
     mod,
   };
 }
@@ -137,11 +166,6 @@ export function usePlayerMutations(uuid: string, name: string | null | undefined
     update: (patch: PlayerPatch) =>
       api
         .updatePlayer(server, uuid, name, patch)
-        .then((r) => done(r.channel))
-        .catch(fail),
-    inventory: (ops: InventoryOp[]) =>
-      api
-        .inventory(server, uuid, name, ops)
         .then((r) => done(r.channel))
         .catch(fail),
     action: (action: PlayerAction) =>

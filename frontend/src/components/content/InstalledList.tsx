@@ -135,15 +135,21 @@ export default function InstalledList({ onChanged }: { onChanged: () => void }) 
           {data?.length ? t('content.noResults', {}) : t('content.list.empty', { folder: `${kt.folder}/` })}
         </Text>
       ) : (
-        <Stack gap='xs'>
+        // a grid of cards like the store results: on wide screens several per row, actions at the bottom of each
+        <div className='mcm-installed'>
           {items.map((i) => {
             const name = displayName(i);
             const version = i.version?.number || i.meta.version;
             return (
-              <Card key={i.file} withBorder padding='sm' className={i.enabled ? '' : 'mcm-content-disabled'}>
-                <Group wrap='nowrap' align='flex-start' gap='sm'>
+              <Card
+                key={i.file}
+                withBorder
+                padding='sm'
+                className={i.enabled ? 'mcm-installed-card' : 'mcm-installed-card mcm-content-disabled'}
+              >
+                <Group wrap='nowrap' align='flex-start' gap='sm' className='mcm-installed-row'>
                   <ContentIcon url={i.project?.icon_url} size={44} />
-                  <Stack gap={4} className='min-w-0 flex-1'>
+                  <Stack gap={4} className='mcm-installed-body min-w-0 flex-1'>
                     <Group gap={6} wrap='wrap'>
                       <Text fw={600}>{name}</Text>
                       {version && (
@@ -177,7 +183,7 @@ export default function InstalledList({ onChanged }: { onChanged: () => void }) 
                       )}
                     </Group>
                     {(i.project?.description || i.meta.description) && (
-                      <Text size='sm' c='dimmed' lineClamp={1}>
+                      <Text size='sm' c='dimmed' lineClamp={2}>
                         {i.project?.description || i.meta.description}
                       </Text>
                     )}
@@ -196,7 +202,7 @@ export default function InstalledList({ onChanged }: { onChanged: () => void }) 
                       </Text>
                     )}
                     {/* updates on the left; enable, store page and remove in the same place on every row */}
-                    <Group justify='space-between' gap='xs' mt={4}>
+                    <Group justify='space-between' gap='xs' className='mcm-installed-actions'>
                       <Group gap='xs'>
                         {i.update && (
                           <Button
@@ -290,7 +296,7 @@ export default function InstalledList({ onChanged }: { onChanged: () => void }) 
               </Card>
             );
           })}
-        </Stack>
+        </div>
       )}
 
       <ConfirmationModal

@@ -47,7 +47,8 @@ public final class History {
                 if (Files.size(file) > MAX_BYTES) {
                     List<String> lines = Files.readAllLines(file, StandardCharsets.UTF_8);
                     List<String> keep = lines.subList(lines.size() / 2, lines.size());
-                    Files.write(file, keep, StandardCharsets.UTF_8);
+                    // the panel reads this file while the server runs: replace it in one step
+                    AtomicFile.write(file, (String.join("\n", keep) + "\n").getBytes(StandardCharsets.UTF_8));
                 }
             } catch (IOException e) {
                 logger.log(Level.FINE, "could not write history", e);

@@ -194,17 +194,16 @@ pub(crate) fn set_detail(server: uuid::Uuid, detail: Value) {
     }
 }
 
-/// Registers a job, unless one is still running.
-pub(crate) fn begin_job(server: uuid::Uuid, kind: &str, world: &str) -> anyhow::Result<()> {
-    let mut jobs = JOBS.lock();
-    if jobs.get(&server).is_some_and(|j| j.finished.is_none()) {
-        anyhow::bail!("another world job is running");
-    }
-    jobs.insert(
+/// Registers a job and acquires the cross-job server lock (returned as a [`crate::jobs::JobGuard`]).
+pub(crate) fn begin_job(server: uuid::Uuid, kind: &str, world: &str) -> anyhow::Result<crate::jobs::JobGuard> {
+    let guard = crate::jobs::acquire(server, "world")?.on_abort(move |msg| {
+        finish_job(server, Err(anyhow::anyhow!("{msg}")));
+    });
+    JOBS.lock().insert(
         server,
         Job { kind: kind.into(), step: "queued".into(), world: world.into(), started: chrono::Utc::now().timestamp_millis(), ..Default::default() },
     );
-    Ok(())
+    Ok(guard)
 }
 
 pub(crate) fn finish_job(server: uuid::Uuid, result: anyhow::Result<()>) {
@@ -251,7 +250,7 @@ pub(crate) async fn start_server(ctx: &Ctx) -> anyhow::Result<()> {
 }
 
 fn busy(server: uuid::Uuid) -> bool {
-    JOBS.lock().get(&server).is_some_and(|j| j.finished.is_none())
+    crate::jobs::is_busy(server) || JOBS.lock().get(&server).is_some_and(|j| j.finished.is_none())
 }
 
 async fn power(ctx: &Ctx, action: wings_api::ServerPowerAction) -> anyhow::Result<()> {
@@ -326,8 +325,7 @@ async fn run(ctx: Ctx, plan: Plan, message: String) {
         }
         set_step(server, "settings");
         if !plan.properties.is_empty() {
-            let text = fs::read_string(fs, "server.properties", 256 * 1024).await?.unwrap_or_default();
-            fs.write("server.properties", crate::quick_settings::set_properties(&text, &plan.properties).into_bytes()).await?;
+            crate::pumpkin::Settings::load(fs).await?.save(fs, &plan.properties).await?;
         }
         if let Some((name, spec)) = &plan.managed {
             set_managed(fs, name, Some(spec.clone())).await?;
@@ -343,38 +341,40 @@ async fn run(ctx: Ctx, plan: Plan, message: String) {
     finish_job(server, result);
 }
 
-fn start_job(ctx: &Ctx, plan: Plan, message: String) {
-    JOBS.lock().insert(
-        ctx.uuid(),
-        Job {
-            kind: "recreate".into(),
-            step: "queued".into(),
-            world: plan.world.clone(),
-            started: chrono::Utc::now().timestamp_millis(),
-            ..Default::default()
-        },
-    );
+fn start_job(ctx: &Ctx, plan: Plan, message: String) -> anyhow::Result<()> {
+    let server_uuid = ctx.uuid();
+    let guard = begin_job(server_uuid, "recreate", &plan.world)?;
     let state = ctx.state.clone();
     let server = ctx.server.clone();
     tokio::spawn(async move {
-        match Ctx::new(&state, server).await {
-            Ok(ctx) => run(ctx, plan, message).await,
-            Err(e) => tracing::warn!("world job: {e:#}"),
+        let outcome = tokio::time::timeout(crate::jobs::JOB_TIMEOUT, async {
+            let ctx = Ctx::new(&state, server).await?;
+            run(ctx, plan, message).await;
+            anyhow::Ok(())
+        })
+        .await;
+        match outcome {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => finish_job(server_uuid, Err(e)),
+            Err(_) => finish_job(server_uuid, Err(anyhow::anyhow!("world job timed out"))),
         }
+        guard.complete();
     });
+    Ok(())
 }
 
 // ---------------------------------------------------------------- managed worlds
 
+async fn managed_strict(fs: &dyn ServerFs) -> anyhow::Result<serde_json::Map<String, Value>> {
+    Ok(fs::read_json_strict::<serde_json::Map<String, Value>>(fs, MANAGED).await?.unwrap_or_default())
+}
+
 async fn managed(fs: &dyn ServerFs) -> serde_json::Map<String, Value> {
-    match fs::read_string(fs, MANAGED, 1024 * 1024).await {
-        Ok(Some(t)) => serde_json::from_str(&t).unwrap_or_default(),
-        _ => Default::default(),
-    }
+    managed_strict(fs).await.unwrap_or_default()
 }
 
 async fn set_managed(fs: &dyn ServerFs, name: &str, spec: Option<Value>) -> anyhow::Result<()> {
-    let mut all = managed(fs).await;
+    let mut all = managed_strict(fs).await?;
     match spec {
         Some(s) => {
             all.insert(name.to_string(), s);
@@ -422,16 +422,37 @@ async fn server_dv(ctx: &Ctx) -> i32 {
     ctx.info(false).await.ok().and_then(|i| i.data_version).unwrap_or(i32::MAX)
 }
 
+/// Server directories that must never be used as a world name (creating or deleting them could
+/// wipe plugins, configs or server libraries).
+const RESERVED_WORLD_NAMES: &[&str] = &[
+    "plugins", "mods", "config", "logs", "libraries", "versions", "cache", "crash-reports", "backups",
+    "datapacks", "bundler", "defaultconfigs", "kubejs", "scripts", "web", "debug", "timings", "spark",
+    "server", "remappedsrc", "assets", "mods-backup",
+];
+
+pub(crate) fn valid_world_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 32
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        && !RESERVED_WORLD_NAMES.contains(&name.to_ascii_lowercase().as_str())
+}
+
 pub async fn create(ctx: &Ctx, req: &CreateRequest) -> anyhow::Result<Value> {
     req.generation.validate()?;
     let name = req.name.trim().to_lowercase();
-    if name.is_empty() || name.len() > 32 || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
-        anyhow::bail!("world names: a-z, 0-9, _ and -, up to 32 characters");
+    if !valid_world_name(&name) {
+        anyhow::bail!("world names: a-z, 0-9, _ and -, up to 32 characters (reserved server folders are not allowed)");
     }
     if !["normal", "nether", "the_end"].contains(&req.environment.as_str()) {
         anyhow::bail!("unknown environment");
     }
     let (worlds, bukkit) = worlds::discover(ctx).await?;
+    // refuse to create a world inside an existing folder that isn't a world (e.g. a leftover folder)
+    if let Some(entries) = ctx.fs.list(&name).await?
+        && !entries.iter().any(|e| !e.directory && e.name == "level.dat")
+    {
+        anyhow::bail!("a folder named {name} already exists and is not a Minecraft world");
+    }
     // no seed (or "random"): the server picks one
     let seed = req.seed.as_deref().filter(|s| !s.trim().eq_ignore_ascii_case("random")).and_then(parse_seed);
     if !worlds.groups.iter().any(|g| g.main) {
@@ -472,8 +493,7 @@ async fn create_main(ctx: &Ctx, name: &str, req: &CreateRequest, seed: Option<i6
     properties.insert("generator-settings".to_string(), req.generation.flat_settings(dv).unwrap_or_else(|| empty.into()));
     properties.insert("generate-structures".to_string(), req.generation.structures.to_string());
     let fs: &dyn ServerFs = &ctx.fs;
-    let text = fs::read_string(fs, "server.properties", 256 * 1024).await?.unwrap_or_default();
-    fs.write("server.properties", crate::quick_settings::set_properties(&text, &properties).into_bytes()).await?;
+    crate::pumpkin::Settings::load(fs).await?.save(fs, &properties).await?;
     power(ctx, wings_api::ServerPowerAction::Start).await?;
     ctx.info(true).await.ok();
     Ok(json!({ "mode": "main", "started": true }))
@@ -502,6 +522,14 @@ pub async fn delete(ctx: &Ctx, world_id: &str) -> anyhow::Result<()> {
         let folder = own_folder(&layout, w);
         let (dir, name) = folder.rsplit_once('/').map(|(d, n)| (d.to_string(), n.to_string())).unwrap_or((String::new(), folder.clone()));
         safe_target(&layout, &folder)?;
+        // verify the target actually holds world data before deleting it
+        let entries = fs.list(&folder).await?.unwrap_or_default();
+        let looks_like_world = entries.iter().any(|e| {
+            matches!(e.name.as_str(), "level.dat" | "uid.dat" | "region" | "DIM-1" | "DIM1" | "dimensions")
+        });
+        if !looks_like_world {
+            anyhow::bail!("refusing to delete {folder}: does not look like a Minecraft world");
+        }
         fs.delete(&dir, std::slice::from_ref(&name)).await?;
         set_managed(fs, &name, None).await?;
     }
@@ -522,7 +550,8 @@ fn own_folder(layout: &crate::mc::world::WorldLayout, w: &WorldEntry) -> String 
 
 fn safe_target(layout: &crate::mc::world::WorldLayout, folder: &str) -> anyhow::Result<()> {
     let f = folder.trim_matches('/');
-    if f.is_empty() || f == layout.level_name || f.contains("..") || !f.contains('/') && f == layout.level_name {
+    let top = f.split('/').next().unwrap_or_default().to_ascii_lowercase();
+    if f.is_empty() || f == layout.level_name || f.contains("..") || RESERVED_WORLD_NAMES.contains(&top.as_str()) {
         anyhow::bail!("refusing to delete {folder}");
     }
     Ok(())
@@ -615,7 +644,7 @@ pub async fn recreate(ctx: &Ctx, req: &RecreateRequest) -> anyhow::Result<Recrea
         }
         plan.delete.push((dir, vec![name]));
     }
-    start_job(ctx, plan, "The world is being recreated. Please come back in a minute.".into());
+    start_job(ctx, plan, "The world is being recreated. Please come back in a minute.".into())?;
     Ok(RecreateResult { mode: "restart" })
 }
 
@@ -695,5 +724,14 @@ mod tests {
         assert_eq!(s["layers"][0]["block"], "minecraft:air");
         assert!(g.validate().is_ok());
         assert!(super::Generation { kind: "flat".into(), preset: Some("nope".into()), structures: true }.validate().is_err());
+    }
+
+    #[test]
+    fn rejects_reserved_world_names() {
+        for bad in ["plugins", "mods", "config", "libraries", "versions", "logs", "backups", "Plugins"] {
+            assert!(!super::valid_world_name(bad), "{bad}");
+        }
+        assert!(super::valid_world_name("lobby_2"));
+        assert!(super::valid_world_name("skyblock-1"));
     }
 }

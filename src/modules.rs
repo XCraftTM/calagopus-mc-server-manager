@@ -30,6 +30,11 @@ pub const MODULES: &[&str] = &[
 pub fn enabled(settings: &ExtensionSettingsData, module: &str) -> bool {
     match module {
         "map" => settings.maps,
+        // sub-features of Players stay off when Players itself is off
+        "inventory" | "notes" | "bulk" => {
+            !settings.disabled_modules.iter().any(|m| m == "players")
+                && !settings.disabled_modules.iter().any(|m| m == module)
+        }
         _ => !settings.disabled_modules.iter().any(|m| m == module),
     }
 }
@@ -85,6 +90,16 @@ pub fn module_for_path(rel: &str) -> Option<&'static str> {
                 _ => "players",
             }
         }
+        "item-templates" | "items" => "inventory",
+        "registry" => "players",
+        "assets" => {
+            let second = rel.split('/').nth(1).unwrap_or("");
+            match second {
+                "models" | "items" => "players",
+                // shared by Players and Map (checked separately in guard)
+                _ => return None,
+            }
+        }
         "chat" => "chat",
         "map" => "map",
         "worlds" => "worlds",
@@ -117,7 +132,14 @@ pub async fn guard(AxumState(state): AxumState<State>, req: Request, next: Next)
     let Some(server) = req.extensions().get::<Server>() else {
         return next.run(req).await;
     };
-    let settings = crate::settings::get(&state).await;
+    let settings = match crate::settings::get_checked(&state).await {
+        Ok(s) => s,
+        Err(_) => {
+            return ApiResponse::error("extension settings are temporarily unavailable")
+                .with_status(axum::http::StatusCode::SERVICE_UNAVAILABLE)
+                .into_response();
+        }
+    };
     if !served(&settings, server) {
         return ApiResponse::error("the Minecraft manager is not enabled for this server")
             .with_status(axum::http::StatusCode::NOT_FOUND)
@@ -127,6 +149,14 @@ pub async fn guard(AxumState(state): AxumState<State>, req: Request, next: Next)
         && !enabled(&settings, module)
     {
         return ApiResponse::error(format!("the {module} module is switched off"))
+            .with_status(axum::http::StatusCode::FORBIDDEN)
+            .into_response();
+    }
+    if rel.trim_start_matches('/').starts_with("assets/")
+        && !enabled(&settings, "players")
+        && !enabled(&settings, "map")
+    {
+        return ApiResponse::error("assets are unavailable while players and map modules are switched off")
             .with_status(axum::http::StatusCode::FORBIDDEN)
             .into_response();
     }

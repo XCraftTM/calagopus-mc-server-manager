@@ -144,7 +144,7 @@ function PlayerPanel({
 }
 
 /** Fresh worlds: the plugin generates the spawn area (view distance) so the map has something to show. */
-function usePregeneration(enabled: boolean) {
+function usePregeneration(enabled: boolean, canStart: boolean) {
   const server = useServerUuid();
   const client = useQueryClient();
   const started = useRef(false);
@@ -155,7 +155,7 @@ function usePregeneration(enabled: boolean) {
     refetchInterval: (q) => (q.state.data?.running ? 1500 : false),
   });
   useEffect(() => {
-    if (!data || started.current) return;
+    if (!data || !canStart || started.current) return;
     if (data.eligible && !data.running && data.total === 0) {
       started.current = true;
       api
@@ -163,7 +163,7 @@ function usePregeneration(enabled: boolean) {
         .then((s) => client.setQueryData(qk(server, 'pregen'), s))
         .catch(() => undefined);
     }
-  }, [data, server, client]);
+  }, [data, canStart, server, client]);
   const wasRunning = useRef(false);
   useEffect(() => {
     if (data?.running) wasRunning.current = true;
@@ -191,13 +191,18 @@ export default function MapView() {
   const [dimension, setDimension] = useState<string | null>(null);
   const [showOffline, setShowOffline] = useUserSetting('dev.xcrafttm.mcmanager::map_show_offline', BOOL, false);
   const [focus, setFocus] = useState<[number, number] | undefined>(undefined);
+  const [focusKey, setFocusKey] = useState(0);
   const [selected, setSelected] = useState<string | null>(null);
   // the player list, the selected player and, several times a second, where everybody is
-  useLiveStream(server, ['players', 'positions', ...(selected ? [`player:${selected}`] : [])]);
+  useLiveStream(server, [
+    ...(can.read ? ['players'] : []),
+    ...(can.map || can.read ? ['positions'] : []),
+    ...(can.read && selected ? [`player:${selected}`] : []),
+  ]);
   const positions = useLivePositions(server);
   const [teleporting, setTeleporting] = useState(false);
   const [target, setTarget] = useState<TeleportTarget>({ dimension: 'minecraft:overworld', x: 0, y: '', z: 0 });
-  const pregen = usePregeneration(!!index?.enabled);
+  const pregen = usePregeneration(!!index?.enabled, can.settings);
 
   useEffect(() => {
     if (!dimension && index?.dimensions.length) setDimension(index.dimensions[0].id);
@@ -322,6 +327,7 @@ export default function MapView() {
             regions={dim.regions}
             markers={markers}
             center={center}
+            focusKey={focusKey}
             height='70vh'
             onPick={
               teleporting && can.edit
@@ -356,6 +362,7 @@ export default function MapView() {
             className={`mcm-chip ${m.id === selected ? 'mcm-chip-active' : ''}`}
             onClick={() => {
               setFocus([m.x, m.z]);
+              setFocusKey((k) => k + 1);
               m.onClick?.();
             }}
           >

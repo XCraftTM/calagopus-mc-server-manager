@@ -3,11 +3,11 @@ package dev.xcrafttm.mcmanager.bungee;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
+import dev.xcrafttm.mcmanager.common.BridgeError;
 import dev.xcrafttm.mcmanager.common.BridgeServer;
 import dev.xcrafttm.mcmanager.common.ChatLog;
 import dev.xcrafttm.mcmanager.common.History;
 import net.md_5.bungee.api.ChatColor;
-import net.md_5.bungee.api.CommandSender;
 import net.md_5.bungee.api.chat.BaseComponent;
 import net.md_5.bungee.api.chat.ClickEvent;
 import net.md_5.bungee.api.chat.HoverEvent;
@@ -18,7 +18,6 @@ import net.md_5.bungee.api.event.ChatEvent;
 import net.md_5.bungee.api.event.PlayerDisconnectEvent;
 import net.md_5.bungee.api.event.PostLoginEvent;
 import net.md_5.bungee.api.event.ServerConnectedEvent;
-import net.md_5.bungee.api.plugin.Command;
 import net.md_5.bungee.api.plugin.Listener;
 import net.md_5.bungee.api.plugin.Plugin;
 import net.md_5.bungee.chat.ComponentSerializer;
@@ -41,6 +40,9 @@ public final class McManagerBungee extends Plugin implements Listener {
     private final long startedAt = System.currentTimeMillis();
     private final Map<UUID, Long> joinedAt = new ConcurrentHashMap<>();
     private final Map<UUID, Long> lastReply = new ConcurrentHashMap<>();
+    /** Players this proxy's panel wrote to, each with the time until which their /panelreply belongs here. */
+    private final Map<UUID, Long> conversations = new ConcurrentHashMap<>();
+    private static final long CONVERSATION_MS = 30 * 60_000L;
     private final ChatLog chat = new ChatLog();
     private BridgeServer bridge;
     private History history;
@@ -60,12 +62,8 @@ public final class McManagerBungee extends Plugin implements Listener {
         for (String c : new String[] {"players", "actions", "history", "servers", "chat", "private_chat"}) caps.add(c);
         hello.add("capabilities", caps);
         getProxy().getPluginManager().registerListener(this, this);
-        getProxy().getPluginManager().registerCommand(this, new Command("panelreply", null, "preply") {
-            @Override
-            public void execute(CommandSender sender, String[] args) {
-                panelReply(sender, args);
-            }
-        });
+        // /panelreply is not a registered command: the backend server's helper has one of the same
+        // name, and a proxy command would take every reply away from it (see onChat)
         // BungeeCord runs from the server root
         Path root = Paths.get("").toAbsolutePath();
         bridge = new BridgeServer(root, getLogger(), hello, this::handle);
@@ -106,6 +104,8 @@ public final class McManagerBungee extends Plugin implements Listener {
         Long since = joinedAt.remove(e.getPlayer().getUniqueId());
         if (since != null) d.addProperty("session_ms", System.currentTimeMillis() - since);
         history.record(e.getPlayer().getUniqueId(), "quit", d);
+        conversations.remove(e.getPlayer().getUniqueId());
+        lastReply.remove(e.getPlayer().getUniqueId());
     }
 
     @EventHandler
@@ -115,12 +115,30 @@ public final class McManagerBungee extends Plugin implements Listener {
         history.record(e.getPlayer().getUniqueId(), "server", d);
     }
 
-    /** What players say on any backend server passes through the proxy. */
+    /**
+     * What players say on any backend server passes through the proxy. So does /panelreply (and
+     * /preply): it belongs to the proxy only while its own panel has an open private conversation
+     * with the player; every other one goes on to the backend server, whose helper has the same
+     * command for its panel.
+     */
     @EventHandler(priority = EventPriority.HIGHEST)
     public void onChat(ChatEvent e) {
-        if (e.isCancelled() || e.isCommand() || !(e.getSender() instanceof ProxiedPlayer)) return;
+        if (e.isCancelled() || !(e.getSender() instanceof ProxiedPlayer)) return;
         ProxiedPlayer p = (ProxiedPlayer) e.getSender();
-        chat.add("player", p.getUniqueId(), p.getName(), e.getMessage());
+        if (!e.isCommand()) {
+            chat.add("player", p.getUniqueId(), p.getName(), e.getMessage());
+            return;
+        }
+        String[] parts = e.getMessage().substring(1).trim().split("\\s+", 2);
+        String label = parts[0].toLowerCase(java.util.Locale.ROOT);
+        if (!label.equals("panelreply") && !label.equals("preply")) return;
+        Long until = conversations.get(p.getUniqueId());
+        if (until == null || until < System.currentTimeMillis()) {
+            conversations.remove(p.getUniqueId());
+            return;
+        }
+        e.setCancelled(true);
+        panelReply(p, parts.length > 1 ? parts[1] : "");
     }
 
     // ---------------------------------------------------------------- requests
@@ -193,7 +211,7 @@ public final class McManagerBungee extends Plugin implements Listener {
             case "player.action":
                 return action(req);
             default:
-                throw new IllegalArgumentException("not supported on a BungeeCord proxy: " + type);
+                throw BridgeError.unsupported("not supported on a BungeeCord proxy: " + type);
         }
     }
 
@@ -253,19 +271,15 @@ public final class McManagerBungee extends Plugin implements Listener {
         reply.setHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT, new BaseComponent[] {new TextComponent("Reply to " + name)}));
         p.sendMessage(line(text("[Panel] ", ChatColor.AQUA), text(name + " → you: ", ChatColor.GRAY), body(req, message), reply));
         getLogger().info("[Panel] " + name + " -> " + p.getName() + ": " + message);
+        conversations.put(p.getUniqueId(), System.currentTimeMillis() + CONVERSATION_MS);
         JsonElement component = req.has("component") && req.get("component").isJsonObject() ? req.get("component") : null;
         chat.add("private_out", null, name, message, component, p.getUniqueId(), p.getName());
         return new JsonObject();
     }
 
     /** /panelreply <message>: a player answering the panel. */
-    private void panelReply(CommandSender sender, String[] args) {
-        if (!(sender instanceof ProxiedPlayer)) {
-            sender.sendMessage(new TextComponent("Only players can reply to the panel."));
-            return;
-        }
-        ProxiedPlayer p = (ProxiedPlayer) sender;
-        if (args.length == 0) {
+    private void panelReply(ProxiedPlayer p, String text) {
+        if (text.trim().isEmpty()) {
             p.sendMessage(text("Usage: /panelreply <message>", ChatColor.GRAY));
             return;
         }
@@ -275,7 +289,7 @@ public final class McManagerBungee extends Plugin implements Listener {
             p.sendMessage(text("Slow down a little.", ChatColor.RED));
             return;
         }
-        String message = String.join(" ", args).replaceAll("§.", "").replaceAll("\\p{Cntrl}", "").trim();
+        String message = text.replaceAll("§.", "").replaceAll("\\p{Cntrl}", "").trim();
         if (message.isEmpty()) return;
         if (message.length() > 256) message = message.substring(0, 256);
         chat.add("private_in", p.getUniqueId(), p.getName(), message, null, null, null);
@@ -315,7 +329,7 @@ public final class McManagerBungee extends Plugin implements Listener {
                 break;
             }
             default:
-                throw new IllegalArgumentException("not supported on a BungeeCord proxy: " + action);
+                throw BridgeError.unsupported("not supported on a BungeeCord proxy: " + action);
         }
         return new JsonObject();
     }

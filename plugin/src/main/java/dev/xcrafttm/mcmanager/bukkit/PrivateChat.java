@@ -6,7 +6,6 @@ import net.md_5.bungee.api.chat.BaseComponent;
 import net.md_5.bungee.api.chat.ClickEvent;
 import net.md_5.bungee.api.chat.HoverEvent;
 import net.md_5.bungee.api.chat.TextComponent;
-import net.md_5.bungee.chat.ComponentSerializer;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandExecutor;
 import org.bukkit.command.CommandSender;
@@ -25,20 +24,22 @@ final class PrivateChat implements CommandExecutor {
     private static final long COOLDOWN_MS = 1500;
     private final McManagerBukkit plugin;
     private final Map<UUID, Long> last = new ConcurrentHashMap<>();
+    /** Players somebody from the panel wrote to since the server started: only they have anyone to answer. */
+    private final java.util.Set<UUID> contacted = ConcurrentHashMap.newKeySet();
 
     PrivateChat(McManagerBukkit plugin) {
         this.plugin = plugin;
     }
 
+    /** A panel user wrote to this player: /panelreply now has somebody to reach. */
+    void contacted(UUID player) {
+        contacted.add(player);
+    }
+
     /** "[Panel] Name → you: message [Reply]" */
     static BaseComponent[] toPlayer(String from, String message, JsonElement component) {
         // only chat API that exists since 1.8: plain components joined with addExtra
-        BaseComponent[] body;
-        try {
-            body = component != null ? ComponentSerializer.parse(component.toString()) : new BaseComponent[] {new TextComponent(message)};
-        } catch (Throwable e) {
-            body = new BaseComponent[] {new TextComponent(message)};
-        }
+        BaseComponent[] body = component != null ? Control.components(component, message) : new BaseComponent[] {new TextComponent(message)};
         TextComponent text = new TextComponent(body);
         text.setColor(ChatColor.WHITE);
         TextComponent reply = new TextComponent(" [Reply]");
@@ -75,6 +76,11 @@ final class PrivateChat implements CommandExecutor {
         }
         if (plugin.state.isMuted(p.getUniqueId())) {
             p.sendMessage(ChatColor.RED + "You are muted.");
+            return true;
+        }
+        // not a second chat channel into the panel: an answer needs a message to answer
+        if (!contacted.contains(p.getUniqueId())) {
+            p.sendMessage(ChatColor.GRAY + "Nobody from the panel has written to you.");
             return true;
         }
         long now = System.currentTimeMillis();

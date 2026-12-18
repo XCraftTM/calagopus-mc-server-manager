@@ -233,6 +233,9 @@ pub fn upgrade_item(item: &Compound) -> Compound {
         if t.damageable.contains(&old) && damage != 0 {
             tag.insert("Damage".into(), Tag::Int(damage));
         }
+    } else if damage != 0 {
+        // unknown pre-1.13 damage/meta value: keep it so downgrade_item puts it back
+        tag.insert("Damage".into(), Tag::Int(damage));
     }
     // numeric enchantments
     for (from, to) in [("ench", "Enchantments"), ("StoredEnchantments", "StoredEnchantments")] {

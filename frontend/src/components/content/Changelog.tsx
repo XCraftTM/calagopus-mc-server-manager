@@ -13,6 +13,7 @@ import Stack from '@/elements/layout/Stack.tsx';
 import { Modal } from '@/elements/modals/Modal.tsx';
 import { contentApi, qk } from '../../lib/api.ts';
 import { useServerUuid } from '../../lib/hooks.ts';
+import { formatDate } from '../../lib/locale.ts';
 import type { ContentKind, ContentStore } from '../../lib/types.ts';
 import { useExtTranslations } from '../../translations.ts';
 
@@ -49,7 +50,7 @@ function ChangelogBody({ target }: { target: ChangelogTarget }) {
         <Card key={v.id} withBorder>
           <Text fw={600}>{v.name}</Text>
           <Text size='xs' c='dimmed' mb='xs'>
-            {v.date ? new Date(v.date).toLocaleDateString() : ''}
+            {v.date ? formatDate(v.date) : ''}
           </Text>
           {v.changelog ? (
             <div className='mcm-changelog'>

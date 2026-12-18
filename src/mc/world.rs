@@ -85,11 +85,22 @@ fn unescape_property(v: &str) -> String {
     out
 }
 
-pub async fn read_properties(fs: &dyn ServerFs) -> IndexMap<String, String> {
-    match fs::read_string(fs, "server.properties", 1024 * 1024).await {
-        Ok(Some(text)) => parse_properties(&text),
-        _ => IndexMap::new(),
+/// Decodes a Java `.properties` file: UTF-8 when valid, otherwise ISO-8859-1 (Java's own
+/// `Properties.load` encoding), never replacing characters with U+FFFD.
+pub fn decode_properties(bytes: &[u8]) -> String {
+    match std::str::from_utf8(bytes) {
+        Ok(s) => s.to_string(),
+        Err(_) => bytes.iter().map(|&b| b as char).collect(),
     }
+}
+
+pub async fn read_properties_strict(fs: &dyn ServerFs) -> anyhow::Result<IndexMap<String, String>> {
+    // Pumpkin's `pumpkin.toml` reads as the same keys
+    Ok(crate::pumpkin::Settings::load(fs).await?.map())
+}
+
+pub async fn read_properties(fs: &dyn ServerFs) -> IndexMap<String, String> {
+    read_properties_strict(fs).await.unwrap_or_default()
 }
 
 async fn read_uid(fs: &dyn ServerFs, folder: &str) -> Option<(i64, i64)> {
@@ -123,7 +134,9 @@ pub async fn detect(fs: &dyn ServerFs) -> anyhow::Result<WorldLayout> {
 
     let level_entries = fs.list(&level).await?.unwrap_or_default();
     let has = |name: &str| level_entries.iter().any(|e| e.directory && e.name == name);
-    let modern = has("players") && !has("playerdata");
+    // a world nobody joined yet has no `players/`: then the dimensions folder tells
+    let modern = !has("playerdata")
+        && (has("players") || (!has("region") && fs::exists_dir(fs, &fs::join(&[&level, "dimensions/minecraft/overworld"])).await));
 
     let (player_data, stats, advancements) = if modern {
         (
@@ -324,6 +337,17 @@ mod tests {
         assert_eq!(l.canonical_dimension("bukkit:challengeworld"), "minecraft:challengeworld");
         assert_eq!(l.canonical_dimension("minecraft:overworld"), "minecraft:overworld");
         assert_eq!(l.canonical_dimension("other:unknown"), "other:unknown");
+    }
+
+    #[tokio::test]
+    async fn fresh_modern_layout() {
+        // before the first player joins (and on a new Pumpkin world) there is no `players/` yet
+        let (_t, f) = mk(&["world/data/minecraft", "world/dimensions/minecraft/overworld/data", "world/dimensions/minecraft/the_nether/data"], &["world/level.dat"]).await;
+        let l = detect(&f).await.unwrap();
+        assert_eq!(l.kind, LayoutKind::Modern);
+        assert_eq!(l.player_data, "world/players/data");
+        assert_eq!(l.dimension("minecraft:overworld").unwrap().path, "world/dimensions/minecraft/overworld");
+        assert_eq!(l.dimensions.len(), 2);
     }
 
     #[tokio::test]

@@ -210,6 +210,35 @@ public final class Modern {
         return out;
     }
 
+    /** Spigot 1.18.1+: a profile from the uuid (and the name, where known), without any lookup. */
+    @SuppressWarnings("deprecation")
+    private static Object profile(java.util.UUID uuid, String name) {
+        try {
+            // Paper's own profile: what its ban list takes
+            return Bukkit.createProfile(uuid, name);
+        } catch (LinkageError e) {
+            return Bukkit.createPlayerProfile(uuid, name);
+        }
+    }
+
+    /**
+     * 1.20.1+: bans the profile with this uuid (the name ban list of these versions looks the
+     * profile up by name, and silently does nothing when it finds none). False when the server
+     * made no ban.
+     */
+    @SuppressWarnings({"unchecked", "rawtypes", "deprecation"})
+    public static boolean banProfile(java.util.UUID uuid, String name, String reason, java.util.Date expires, String source) {
+        org.bukkit.BanList list = Bukkit.getBanList(org.bukkit.BanList.Type.PROFILE);
+        return list.addBan(profile(uuid, name), reason, expires, source) != null;
+    }
+
+    /** 1.20.1+ */
+    @SuppressWarnings({"unchecked", "rawtypes", "deprecation"})
+    public static void pardonProfile(java.util.UUID uuid, String name) {
+        org.bukkit.BanList list = Bukkit.getBanList(org.bukkit.BanList.Type.PROFILE);
+        list.pardon(profile(uuid, name));
+    }
+
     /** 1.13+ */
     @SuppressWarnings("deprecation")
     public static Integer dataVersion() {

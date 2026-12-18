@@ -11,14 +11,17 @@ import { useLangFns } from '../lib/gameData.ts';
 import { useServerUuid } from '../lib/hooks.ts';
 import type { Location } from '../lib/types.ts';
 import { useExtTranslations } from '../translations.ts';
-import NumberInput from './NumberField.tsx';
+import NumberInput, { type NumberValue, toNumber } from './NumberField.tsx';
 
-/** A teleport target; an empty Y means "on top of the highest block there". */
+/**
+ * A teleport target as its fields hold it (a number, or the text being typed); an empty Y means
+ * "on top of the highest block there". Read the coordinates with `toNumber`.
+ */
 export interface TeleportTarget {
   dimension: string;
-  x: number;
-  y: number | '';
-  z: number;
+  x: NumberValue;
+  y: NumberValue;
+  z: NumberValue;
 }
 
 export default function TeleportForm({
@@ -38,12 +41,19 @@ export default function TeleportForm({
   const { addToast } = useToast();
   const [busy, setBusy] = useState(false);
 
+  const x = toNumber(target.x);
+  const z = toNumber(target.z);
+  const typedY = toNumber(target.y);
+  // an empty X or Z is not "0": nobody is sent to the world's origin by an emptied field
+  const valid = x !== null && z !== null && (target.y === '' || typedY !== null);
+
   const submit = async () => {
+    if (busy || x === null || z === null || !valid) return;
     setBusy(true);
     try {
-      let y = target.y;
-      if (y === '') {
-        const found = await api.surface(server, target.dimension, Math.floor(target.x), Math.floor(target.z));
+      let y = typedY;
+      if (y === null) {
+        const found = await api.surface(server, target.dimension, Math.floor(x), Math.floor(z));
         if (found === null) {
           addToast(t('location.noSurface', {}), 'error');
           return;
@@ -51,7 +61,7 @@ export default function TeleportForm({
         y = found;
         setTarget({ ...target, y });
       }
-      await onTeleport({ dimension: target.dimension, x: target.x, y, z: target.z });
+      await onTeleport({ dimension: target.dimension, x, y, z });
     } catch (e) {
       addToast(httpErrorToHuman(e), 'error');
     } finally {
@@ -69,29 +79,32 @@ export default function TeleportForm({
       />
       <Group grow gap='xs'>
         <NumberInput
-          label='X'
+          label={t('location.x', {})}
           value={target.x}
           decimalScale={2}
-          onChange={(v) => setTarget({ ...target, x: Number(v), y: '' })}
+          error={x === null}
+          onChange={(v) => setTarget({ ...target, x: v, y: '' })}
         />
         <NumberInput
-          label='Y'
+          label={t('location.y', {})}
           placeholder={t('location.autoY', {})}
           value={target.y}
           decimalScale={2}
-          onChange={(v) => setTarget({ ...target, y: v === '' ? '' : Number(v) })}
+          error={target.y !== '' && typedY === null}
+          onChange={(v) => setTarget({ ...target, y: v })}
         />
         <NumberInput
-          label='Z'
+          label={t('location.z', {})}
           value={target.z}
           decimalScale={2}
-          onChange={(v) => setTarget({ ...target, z: Number(v), y: '' })}
+          error={z === null}
+          onChange={(v) => setTarget({ ...target, z: v, y: '' })}
         />
       </Group>
       <Text size='xs' c='dimmed'>
         {t('location.pickHelp', {})}
       </Text>
-      <Button loading={busy} onClick={() => void submit()}>
+      <Button loading={busy} disabled={!valid} onClick={() => void submit()}>
         {t('location.teleport', {})}
       </Button>
     </Stack>

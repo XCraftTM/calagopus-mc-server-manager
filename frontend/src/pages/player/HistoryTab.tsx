@@ -39,6 +39,12 @@ const ICONS: Record<string, typeof faSkull> = {
   server: faArrowRightArrowLeft,
 };
 
+/** Local calendar date (`YYYY-MM-DD`) so day slicing and bucketing agree across timezones. */
+function localDay(d: Date) {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
 /** Online minutes per day for the last 30 days, from join/quit pairs. */
 function activity(events: HistoryEvent[]) {
   const days = new Map<string, number>();
@@ -50,15 +56,16 @@ function activity(events: HistoryEvent[]) {
       const d = new Date(start);
       const dayEnd = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1).getTime();
       const slice = Math.min(end, dayEnd) - start;
-      const key = d.toISOString().slice(0, 10);
+      const key = localDay(d);
       days.set(key, (days.get(key) ?? 0) + slice);
       start += slice;
     }
   }
+  const now = new Date();
   const out: { day: string; minutes: number }[] = [];
   for (let i = 29; i >= 0; i--) {
-    const d = new Date(Date.now() - i * 86400000).toISOString().slice(0, 10);
-    out.push({ day: d, minutes: Math.round((days.get(d) ?? 0) / 60000) });
+    const key = localDay(new Date(now.getFullYear(), now.getMonth(), now.getDate() - i));
+    out.push({ day: key, minutes: Math.round((days.get(key) ?? 0) / 60000) });
   }
   return out;
 }

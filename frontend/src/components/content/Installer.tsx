@@ -8,6 +8,7 @@ import Badge from '@/elements/data-display/Badge.tsx';
 import Alert from '@/elements/feedback/Alert.tsx';
 import Group from '@/elements/layout/Group.tsx';
 import Stack from '@/elements/layout/Stack.tsx';
+import ConfirmationModal from '@/elements/modals/ConfirmationModal.tsx';
 import { Modal } from '@/elements/modals/Modal.tsx';
 import Code from '@/elements/typography/Code.tsx';
 import { useToast } from '@/providers/ToastProvider.tsx';
@@ -257,6 +258,7 @@ export function InstalledButton({ installed, title }: { installed: InstalledRef;
   const { t } = useExtTranslations();
   const installer = useInstaller();
   const [armed, setArmed] = useState(false);
+  const [asking, setAsking] = useState(false);
   /** how the current click started, and whether "Remove" was showing then */
   const pressed = useRef<{ type: string; armed: boolean } | null>(null);
   const label = installed.version
@@ -271,6 +273,7 @@ export function InstalledButton({ installed, title }: { installed: InstalledRef;
     );
   }
   return (
+    <>
     <MantineButton
       size='xs'
       variant='light'
@@ -294,11 +297,26 @@ export function InstalledButton({ installed, title }: { installed: InstalledRef;
           setArmed(true);
           return;
         }
-        void installer.remove(installed.file, title);
+        // a chip that turns into "Remove" under the pointer is clicked by mistake: ask first
+        setAsking(true);
       }}
       aria-label={armed ? t('content.list.remove', {}) : label}
     >
       {armed ? t('content.list.remove', {}) : label}
     </MantineButton>
+    <ConfirmationModal
+      className='mcm-root'
+      opened={asking}
+      onClose={() => setAsking(false)}
+      title={t('content.list.removeTitle', { name: title })}
+      confirm={t('content.list.remove', {})}
+      onConfirmed={async () => {
+        await installer.remove(installed.file, title);
+        setAsking(false);
+      }}
+    >
+      {t('content.list.removeText', { file: installed.file })}
+    </ConfirmationModal>
+    </>
   );
 }

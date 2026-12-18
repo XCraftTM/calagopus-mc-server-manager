@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { type KeyboardEvent, useEffect, useRef, useState } from 'react';
 import { useServerStore } from '@/stores/server.ts';
 import { assetUrl } from '../lib/api.ts';
 import { armorPoints } from '../lib/armor.ts';
@@ -7,6 +7,14 @@ import { useExtTranslations } from '../translations.ts';
 import McText from './McText.tsx';
 
 const S = 'assets/minecraft/textures/gui/sprites/hud/';
+
+/**
+ * The keys that move a range input. Only their release applies the value: Tab (walking past the
+ * slider), Shift and the like leave the player alone.
+ */
+const SLIDER_KEYS = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown']);
+
+const movedSlider = (e: KeyboardEvent) => SLIDER_KEYS.has(e.key);
 
 function Sprite({ path, size = 18, className }: { path: string; size?: number; className?: string }) {
   const server = useServerStore((s) => s.server.uuid);
@@ -80,7 +88,7 @@ function IconRow({
           value={value}
           onChange={(e) => onPreview?.(Number(e.target.value))}
           onPointerUp={(e) => onCommit?.(Number((e.target as HTMLInputElement).value))}
-          onKeyUp={(e) => onCommit?.(Number((e.target as HTMLInputElement).value))}
+          onKeyUp={(e) => movedSlider(e) && onCommit?.(Number((e.target as HTMLInputElement).value))}
         />
       )}
     </div>
@@ -104,6 +112,17 @@ export default function StatBars({
   useEffect(() => setHealth(view.health), [view.health]);
   useEffect(() => setFood(view.food), [view.food]);
   useEffect(() => setXp(view.xp_progress), [view.xp_progress]);
+
+  // what was sent last, until the player's data shows it: a value is applied once, and only a new one
+  const sent = useRef<{ health?: number; food?: number; xp_progress?: number }>({});
+  useEffect(() => {
+    sent.current = {};
+  }, [view.health, view.food, view.xp_progress]);
+  const commit = (key: 'health' | 'food' | 'xp_progress', value: number) => {
+    if (!Number.isFinite(value) || value === (sent.current[key] ?? view[key])) return;
+    sent.current[key] = value;
+    onChange({ [key]: value });
+  };
 
   // live data has the real value; saved files only have the base, so add up the worn armor
   const attribute = view.attributes.find((a) => a.id === 'minecraft:armor')?.value ?? 0;
@@ -151,7 +170,7 @@ export default function StatBars({
           empty={`${S}heart/container.png`}
           editable={editable}
           onPreview={setHealth}
-          onCommit={(v) => v !== view.health && onChange({ health: v })}
+          onCommit={(v) => commit('health', v)}
         />
         <IconRow
           label={t('overview.food', {})}
@@ -163,7 +182,7 @@ export default function StatBars({
           reverse
           editable={editable}
           onPreview={setFood}
-          onCommit={(v) => v !== view.food && onChange({ food: v })}
+          onCommit={(v) => commit('food', v)}
         />
       </div>
       <div className='mcm-xp' title={`${t('overview.experience', {})}: ${Math.round(xp * 100)}%`}>
@@ -185,8 +204,8 @@ export default function StatBars({
               step={0.001}
               value={xp}
               onChange={(e) => setXp(Number(e.target.value))}
-              onPointerUp={(e) => onChange({ xp_progress: Number((e.target as HTMLInputElement).value) })}
-              onKeyUp={(e) => onChange({ xp_progress: Number((e.target as HTMLInputElement).value) })}
+              onPointerUp={(e) => commit('xp_progress', Number((e.target as HTMLInputElement).value))}
+              onKeyUp={(e) => movedSlider(e) && commit('xp_progress', Number((e.target as HTMLInputElement).value))}
             />
           )}
         </div>

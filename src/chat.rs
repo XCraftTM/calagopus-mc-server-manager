@@ -68,9 +68,12 @@ async fn from_log(ctx: &Ctx, since: i64) -> anyhow::Result<ChatHistory> {
     let today = chrono::Local::now().date_naive();
     let mut messages: Vec<ChatMessage> = Vec::new();
     let lines: Vec<&str> = text.lines().collect();
+    let last_line = lines.len() as i64;
+    // when latest.log rotates, line count drops below the caller's cursor: restart from line 1
+    let effective_since = if since > last_line { 0 } else { since };
     for (i, line) in lines.iter().enumerate() {
         let id = i as i64 + 1;
-        if id <= since {
+        if id <= effective_since {
             continue;
         }
         if let Some(m) = parse_chat_line(line) {
@@ -83,11 +86,10 @@ async fn from_log(ctx: &Ctx, since: i64) -> anyhow::Result<ChatHistory> {
         }
     }
     // our own messages since the log was last read, in time order
-    let last_line = lines.len() as i64;
     let sent: Vec<ChatMessage> = SENT.lock().get(&ctx.uuid()).map(|q| q.iter().cloned().collect()).unwrap_or_default();
     let first_t = messages.first().map(|m| m.t).unwrap_or(0);
     for m in sent {
-        if since == 0 && m.t >= first_t || since > 0 && m.id > since {
+        if effective_since == 0 && m.t >= first_t || effective_since > 0 && m.id > effective_since {
             messages.push(m);
         }
     }
@@ -95,7 +97,7 @@ async fn from_log(ctx: &Ctx, since: i64) -> anyhow::Result<ChatHistory> {
     if messages.len() > 300 {
         messages.drain(..messages.len() - 300);
     }
-    Ok(ChatHistory { source: "log".into(), messages, last: last_line.max(since) })
+    Ok(ChatHistory { source: "log".into(), messages, last: last_line })
 }
 
 /// `(time, name, message)` of a chat line.
@@ -178,8 +180,12 @@ pub async fn send(ctx: &Ctx, name: &str, message: &str, component: Option<&serde
     if let Some(c) = &component {
         req["component"] = c.clone();
     }
-    if ctx.bridge("chat.send", req).await.is_ok() {
-        return Ok(());
+    match ctx.bridge("chat.send", req).await {
+        Ok(_) => return Ok(()),
+        // no helper, or one that certainly did nothing: through the console
+        Err(e) if e.may_fall_back() => {}
+        // also a request whose outcome is unknown: sending it again could show the message twice
+        Err(e) => anyhow::bail!("{e}"),
     }
     let mut body = component.clone().unwrap_or_else(|| json!({ "text": message }));
     if body.get("color").is_none() {
@@ -200,6 +206,9 @@ pub async fn send(ctx: &Ctx, name: &str, message: &str, component: Option<&serde
 /// Keeps a message sent without the plugin, so the log source can show it.
 fn remember(ctx: &Ctx, mut m: ChatMessage) {
     let mut sent = SENT.lock();
+    if sent.len() > 512 && !sent.contains_key(&ctx.uuid()) {
+        sent.clear();
+    }
     let q = sent.entry(ctx.uuid()).or_default();
     // ids above any log line number, so polls with `since` pick them up once
     m.t = now_ms();
@@ -224,9 +233,9 @@ pub async fn send_private(ctx: &Ctx, name: &str, player: uuid::Uuid, player_name
     }
     match ctx.bridge("chat.private", req).await {
         Ok(_) => return Ok(()),
-        // an older helper without private messages: through the console like without one
-        Err(crate::bridge::BridgeError::Remote(m)) if !m.contains("unknown request type") && !m.contains("not supported") => anyhow::bail!(m),
-        Err(_) => {}
+        // no helper or an older one without private messages: through the console
+        Err(e) if e.may_fall_back() => {}
+        Err(e) => anyhow::bail!("{e}"),
     }
     let mut body = component.clone().unwrap_or_else(|| json!({ "text": message }));
     if body.get("color").is_none() {

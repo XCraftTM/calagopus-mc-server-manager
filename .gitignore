@@ -9,3 +9,4 @@ mod/*/build/
 mod/*/.gradle/
 plugin/bin/
 mod/*/bin/
+.vscode/

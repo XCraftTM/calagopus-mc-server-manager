@@ -7,9 +7,12 @@ import com.google.gson.JsonObject;
 import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.brigadier.tree.LiteralCommandNode;
+import dev.xcrafttm.mcmanager.common.BridgeError;
 import dev.xcrafttm.mcmanager.common.BridgeServer;
+import dev.xcrafttm.mcmanager.common.Budget;
 import dev.xcrafttm.mcmanager.common.ChatLog;
 import dev.xcrafttm.mcmanager.common.Json;
+import dev.xcrafttm.mcmanager.common.MainThreadCall;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
 import net.minecraft.core.BlockPos;
@@ -52,7 +55,8 @@ public final class ModHandler {
     private final long startedAt = System.currentTimeMillis();
     public final ChatLog chat = new ChatLog();
     private BridgeServer bridge;
-    private long lastSave;
+    /** When each player was last saved for a read (see {@link #save}). */
+    private final Map<UUID, Long> lastSave = new ConcurrentHashMap<>();
 
     public ModHandler(MinecraftServer server, String platform, Logger logger) {
         this.server = server;
@@ -76,7 +80,7 @@ public final class ModHandler {
         hello.addProperty("minecraft_version", server.getServerVersion());
         hello.addProperty("data_version", Game.dataVersion());
         JsonArray caps = new JsonArray();
-        for (String c : new String[] {"players", "actions", "chat", "private_chat", "save", "load", "update", "surface", "registry", "settings"}) caps.add(c);
+        for (String c : new String[] {"players", "inventory", "actions", "chat", "private_chat", "save", "load", "update", "surface", "registry", "settings"}) caps.add(c);
         hello.add("capabilities", caps);
         // the server folder (where the panel connects)
         Path root = Paths.get("").toAbsolutePath();
@@ -103,24 +107,21 @@ public final class ModHandler {
      * Runs on the server thread and waits for the result. Through {@link java.util.concurrent.Executor#execute}
      * (the server is one), which every version has under the same name; requests come from the
      * bridge's own threads, never the server thread.
+     *
+     * The wait is as long as the request allows (the panel's {@code timeout_ms}, 8 s without one,
+     * see {@link Budget}). Work the server didn't start by then is abandoned and never runs (the
+     * panel is told {@code not_run}); work that has started finishes ({@code still_running}).
      */
     private <T> T sync(Supplier<T> task) throws Exception {
-        java.util.concurrent.CompletableFuture<T> f = new java.util.concurrent.CompletableFuture<>();
-        ((java.util.concurrent.Executor) server).execute(() -> {
-            try {
-                f.complete(task.get());
-            } catch (Throwable e) {
-                f.completeExceptionally(e);
-            }
-        });
-        try {
-            return f.get(10, TimeUnit.SECONDS);
-        } catch (java.util.concurrent.ExecutionException e) {
-            if (e.getCause() instanceof Exception) throw (Exception) e.getCause();
-            throw e;
-        } catch (java.util.concurrent.TimeoutException e) {
-            throw new IllegalStateException("the server did not run the request in time (lagging?)");
-        }
+        MainThreadCall<T> call = new MainThreadCall<>(task::get);
+        ((java.util.concurrent.Executor) server).execute(call);
+        return call.await();
+    }
+
+    private <T> T syncChecked(java.util.concurrent.Callable<T> task) throws Exception {
+        MainThreadCall<T> call = new MainThreadCall<>(task);
+        ((java.util.concurrent.Executor) server).execute(call);
+        return call.await();
     }
 
     private JsonElement handle(String type, JsonObject req) throws Exception {
@@ -130,7 +131,9 @@ public final class ModHandler {
             case "info":
                 return sync(this::info);
             case "players":
-                return sync(this::players);
+                return sync(() -> players(req.has("minimal") && req.get("minimal").getAsBoolean()));
+            case "player.inventory":
+                return syncChecked(() -> inventory(req));
             case "player.save":
                 return sync(() -> save(req));
             case "player.load":
@@ -170,7 +173,7 @@ public final class ModHandler {
                 return datapack(req);
             // live inventories and the full player view come from the player file (saved first)
             default:
-                throw new IllegalArgumentException("not supported by the helper mod: " + type);
+                throw BridgeError.unsupported("not supported by the helper mod: " + type);
         }
     }
 
@@ -255,13 +258,103 @@ public final class ModHandler {
         return o;
     }
 
-    private JsonObject players() {
+    private JsonObject positionSummary(ServerPlayer p) {
+        JsonObject o = new JsonObject();
+        o.addProperty("uuid", p.getUUID().toString());
+        o.addProperty("dimension", Game.dimension(Game.level(p)));
+        JsonArray pos = new JsonArray();
+        pos.add(p.getX());
+        pos.add(p.getY());
+        pos.add(p.getZ());
+        o.add("pos", pos);
+        o.addProperty("yaw", Game.yaw(p));
+        return o;
+    }
+
+    private JsonObject players(boolean minimal) {
         JsonObject o = new JsonObject();
         JsonArray list = new JsonArray();
+        if (minimal) {
+            for (ServerPlayer p : server.getPlayerList().getPlayers()) list.add(positionSummary(p));
+            o.add("players", list);
+            return o;
+        }
         for (ServerPlayer p : server.getPlayerList().getPlayers()) list.add(summary(p));
         o.add("players", list);
         o.add("server", serverInfo());
         return o;
+    }
+
+    /** Applies inventory operations directly on the live player on the server thread (no file round trip). */
+    private JsonObject inventory(JsonObject req) throws Exception {
+        ServerPlayer p = player(req);
+        JsonArray ops = req.getAsJsonArray("ops");
+        if (ops == null) return new JsonObject();
+        // parse and validate every operation before mutating any slot
+        java.util.List<Runnable> actions = new java.util.ArrayList<>(ops.size());
+        for (JsonElement el : ops) {
+            JsonObject op = el.getAsJsonObject();
+            String kind = op.get("op").getAsString();
+            switch (kind) {
+                case "set": {
+                    String slot = op.get("slot").getAsString();
+                    Game.validateSlot(slot);
+                    net.minecraft.world.item.ItemStack stack = net.minecraft.world.item.ItemStack.EMPTY;
+                    if (op.has("item") && !op.get("item").isJsonNull()) {
+                        JsonObject itemObj = op.getAsJsonObject("item");
+                        if (!itemObj.has("nbt") || itemObj.get("nbt").isJsonNull()) {
+                            throw new IllegalArgumentException("missing item NBT");
+                        }
+                        byte[] bytes = java.util.Base64.getDecoder().decode(itemObj.get("nbt").getAsString());
+                        stack = Game.itemFromNbt(server, bytes);
+                    }
+                    final net.minecraft.world.item.ItemStack toSet = stack;
+                    actions.add(() -> Game.setSlot(p, slot, toSet.copy()));
+                    break;
+                }
+                case "move": {
+                    String from = op.get("from").getAsString();
+                    String to = op.get("to").getAsString();
+                    Game.validateSlot(from);
+                    Game.validateSlot(to);
+                    actions.add(() -> {
+                        net.minecraft.world.item.ItemStack a = Game.getSlot(p, from).copy();
+                        net.minecraft.world.item.ItemStack b = Game.getSlot(p, to).copy();
+                        Game.setSlot(p, to, a);
+                        Game.setSlot(p, from, b);
+                    });
+                    break;
+                }
+                case "clear": {
+                    String target = op.get("target").getAsString();
+                    if (!target.equals("inventory") && !target.equals("ender") && !target.equals("armor") && !target.equals("all")) {
+                        throw new IllegalArgumentException("unknown clear target: " + target);
+                    }
+                    actions.add(() -> {
+                        if (target.equals("inventory") || target.equals("all")) {
+                            for (int i = 0; i < 36; i++) Game.setSlot(p, "inv:" + i, net.minecraft.world.item.ItemStack.EMPTY);
+                        }
+                        if (target.equals("armor") || target.equals("all")) {
+                            for (String s : new String[] {"armor:feet", "armor:legs", "armor:chest", "armor:head", "offhand"}) {
+                                Game.setSlot(p, s, net.minecraft.world.item.ItemStack.EMPTY);
+                            }
+                        }
+                        if (target.equals("ender") || target.equals("all")) {
+                            for (int i = 0; i < 27; i++) Game.setSlot(p, "ender:" + i, net.minecraft.world.item.ItemStack.EMPTY);
+                        }
+                    });
+                    break;
+                }
+                default:
+                    throw BridgeError.unsupported("unknown inventory op: " + kind);
+            }
+        }
+        for (Runnable action : actions) action.run();
+        Game.broadcastInventory(p);
+        // keep the player's file fresh so the next read shows the change right away
+        lastSave.put(p.getUUID(), System.currentTimeMillis());
+        Game.savePlayer(server, p);
+        return new JsonObject();
     }
 
     private ServerPlayer player(JsonObject req) {
@@ -273,12 +366,19 @@ public final class ModHandler {
     // ---------------------------------------------------------------- save / load / update
 
     private JsonElement save(JsonObject req) {
-        ServerPlayer p = server.getPlayerList().getPlayer(UUID.fromString(req.get("uuid").getAsString()));
-        if (p == null) return new JsonObject();
+        UUID uuid = UUID.fromString(req.get("uuid").getAsString());
+        ServerPlayer p = server.getPlayerList().getPlayer(uuid);
+        if (p == null) {
+            lastSave.remove(uuid);
+            return new JsonObject();
+        }
         boolean force = req.has("force") && req.get("force").getAsBoolean();
-        // reads save at most every 2 s; edits (force) always save
-        if (!force && System.currentTimeMillis() - lastSave < 2000) return new JsonObject();
-        lastSave = System.currentTimeMillis();
+        // reads save a player at most every 2 s; edits (force) always save
+        long now = System.currentTimeMillis();
+        Long last = lastSave.get(uuid);
+        if (!force && last != null && now - last < 2000) return new JsonObject();
+        if (lastSave.size() > 512) lastSave.clear();
+        lastSave.put(uuid, now);
         Game.savePlayer(server, p);
         return new JsonObject();
     }
@@ -304,7 +404,12 @@ public final class ModHandler {
         JsonObject patch = req.getAsJsonObject("patch");
         if (patch == null) return new JsonObject();
         if (has(patch, "gamemode")) p.setGameMode(GameType.byName(patch.get("gamemode").getAsString()));
-        if (has(patch, "health")) p.setHealth((float) Math.max(0, Math.min(p.getMaxHealth(), patch.get("health").getAsDouble())));
+        if (has(patch, "health")) {
+            double health = patch.get("health").getAsDouble();
+            // 0 is a death like any other (drops, death screen, respawn), not a health value
+            if (health <= 0) Game.kill(p);
+            else p.setHealth((float) Math.min(p.getMaxHealth(), health));
+        }
         if (has(patch, "food")) p.getFoodData().setFoodLevel(patch.get("food").getAsInt());
         if (has(patch, "saturation")) Game.setSaturation(p, patch.get("saturation").getAsFloat());
         if (has(patch, "xp_level")) p.setExperienceLevels(patch.get("xp_level").getAsInt());
@@ -363,7 +468,7 @@ public final class ModHandler {
         }
         if (has(patch, "selected_slot")) {
             // the inventory's selected slot follows the client; leave it to the file round trip
-            throw new IllegalArgumentException("not supported by the helper mod: selected_slot");
+            throw BridgeError.unsupported("not supported by the helper mod: selected_slot");
         }
         return new JsonObject();
     }
@@ -464,7 +569,7 @@ public final class ModHandler {
                 break;
             }
             default:
-                throw new IllegalArgumentException("not supported by the helper mod: " + kind);
+                throw BridgeError.unsupported("not supported by the helper mod: " + kind);
         }
         return new JsonObject();
     }
@@ -568,7 +673,7 @@ public final class ModHandler {
                 break;
             }
             default:
-                throw new IllegalArgumentException("unknown world action");
+                throw BridgeError.unsupported("unknown world action");
         }
         return new JsonObject();
     }
@@ -619,7 +724,12 @@ public final class ModHandler {
             }
             return server.reloadResources(selected);
         });
-        reload.get(60, TimeUnit.SECONDS);
+        // the reload goes on by itself; the panel sends the time it gives a datapack change
+        try {
+            reload.get(Budget.remainingMs(), TimeUnit.MILLISECONDS);
+        } catch (java.util.concurrent.TimeoutException e) {
+            throw BridgeError.stillRunning();
+        }
         return new JsonObject();
     }
 
@@ -673,14 +783,22 @@ public final class ModHandler {
         line.add(Game.replyButton(name));
         Game.send(p, Game.component(server, line));
         logger.info("[Panel] " + name + " -> " + Game.name(p) + ": " + message);
+        contacted.add(uuid);
         chat.add("private_out", null, name, message, given, uuid, Game.name(p));
         return new JsonObject();
     }
 
     private final Map<UUID, Long> lastReply = new ConcurrentHashMap<>();
+    /** Players somebody from the panel wrote to since the server started: only they have anyone to answer. */
+    private final java.util.Set<UUID> contacted = ConcurrentHashMap.newKeySet();
 
     /** /panelreply <message>: a player answering the panel. */
     private void reply(ServerPlayer p, String raw) {
+        // not a second chat channel into the panel: an answer needs a message to answer
+        if (!contacted.contains(p.getUUID())) {
+            Game.send(p, Game.component(server, text("Nobody from the panel has written to you.", "gray")));
+            return;
+        }
         long now = System.currentTimeMillis();
         Long before = lastReply.put(p.getUUID(), now);
         if (before != null && now - before < 1500) {
@@ -707,7 +825,12 @@ public final class ModHandler {
      */
     public static void registerCommands(CommandDispatcher<CommandSourceStack> dispatcher, Supplier<ModHandler> handler) {
         LiteralCommandNode<CommandSourceStack> node = dispatcher.register(Commands.literal("panelreply")
+                // 26.4 only takes the game's own argument types; plain Brigadier ones stop the server.
+                //#if MC >= 26.4
+                .then(Commands.argument("message", net.minecraft.commands.arguments.StringArgument.greedyString()).executes(c -> {
+                //#else
                 .then(Commands.argument("message", StringArgumentType.greedyString()).executes(c -> {
+                //#endif
                     ModHandler h = handler.get();
                     ServerPlayer p = Game.sourcePlayer(c.getSource());
                     if (h == null || p == null) return 0;
@@ -724,8 +847,21 @@ public final class ModHandler {
         if (l == null) throw new IllegalArgumentException("unknown dimension");
         int x = req.get("x").getAsInt(), z = req.get("z").getAsInt();
         JsonObject r = new JsonObject();
+        // a chunk that isn't loaded is not loaded for this: `y: null`, and the panel reads the region file
         if (l.getChunkSource().getChunkNow(x >> 4, z >> 4) == null && !l.hasChunk(x >> 4, z >> 4)) {
             r.add("y", JsonNull.INSTANCE);
+            return r;
+        }
+        if (l.dimensionType().hasCeiling()) {
+            // the Nether: below the bedrock roof, the highest spot with two free blocks above solid ground
+            int y = 64;
+            for (int i = 120; i > Game.minY(l); i--) {
+                if (Game.isAir(l, new BlockPos(x, i, z)) && Game.isAir(l, new BlockPos(x, i + 1, z)) && Game.isSolid(l, new BlockPos(x, i - 1, z))) {
+                    y = i;
+                    break;
+                }
+            }
+            r.addProperty("y", y);
             return r;
         }
         r.addProperty("y", l.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, x, z));

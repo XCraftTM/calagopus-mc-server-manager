@@ -79,7 +79,8 @@ function nameSegments(item: ItemView, lang: Lang | null): Segment[] {
     const tpl = lang?.['block.minecraft.player_head.named'] ?? "%s's Head";
     return line(tpl.replace('%s', item.profile_name), { color });
   }
-  const [ns, p] = item.id.split(':', 2);
+  // ids of old versions and of broken data come without a namespace
+  const [ns, p] = item.id.includes(':') ? item.id.split(':', 2) : ['minecraft', item.id];
   const key = [`item.${ns}.${p}`, `block.${ns}.${p}`].find((k) => lang?.[k]);
   return line(key ? lang![key] : p.replace(/_/g, ' '), { color });
 }

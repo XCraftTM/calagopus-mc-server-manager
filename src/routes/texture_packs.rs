@@ -237,7 +237,7 @@ async fn user_preview(state: GetState, permissions: GetPermissionManager, user: 
     if !settings.game_assets {
         return ApiResponse::error("game assets are disabled by the administrator").ok();
     }
-    let manager = crate::mc::assets::AssetManager::global(&settings.cache_dir(), &state.client);
+    let manager = crate::mc::assets::AssetManager::global(&settings.cache_dir(), &state.client, &state.env);
     let version = manager.preview_version().await.map_err(bad)?;
     let layers = tp::layers(&state, &settings, user.uuid).await.map_err(bad)?;
     let sources = tp::sources(&state, &settings, &layers).await;

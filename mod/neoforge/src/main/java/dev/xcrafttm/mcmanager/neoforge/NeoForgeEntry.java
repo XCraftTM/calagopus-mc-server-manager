@@ -1,6 +1,7 @@
 package dev.xcrafttm.mcmanager.neoforge;
 
 import dev.xcrafttm.mcmanager.mod.ModHandler;
+import net.neoforged.bus.api.EventPriority;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.fml.ModContainer;
 import net.neoforged.fml.common.Mod;
@@ -38,7 +39,8 @@ public final class NeoForgeEntry {
     //#endif
         NeoForge.EVENT_BUS.addListener(this::started);
         NeoForge.EVENT_BUS.addListener(this::stopping);
-        NeoForge.EVENT_BUS.addListener(this::chat);
+        // after every other mod, and not at all when one of them cancelled the message
+        NeoForge.EVENT_BUS.addListener(EventPriority.LOWEST, false, ServerChatEvent.class, this::chat);
         NeoForge.EVENT_BUS.addListener((RegisterCommandsEvent e) -> ModHandler.registerCommands(e.getDispatcher(), () -> handler));
     }
 

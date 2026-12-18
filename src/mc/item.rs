@@ -17,6 +17,69 @@ use serde_json::Value;
 
 pub const DV_COMPONENTS: i32 = 3837; // 1.20.5
 pub const DV_NBT_TEXT: i32 = 4325; // 1.21.5
+/// Lore lines are JSON text since 1.14; 1.13 kept them as plain text with § codes.
+pub const DV_LORE_JSON: i32 = 1952;
+/// Effects are stored by name (`id: "minecraft:speed"`, lower-case keys) since 1.20.2, by number
+/// (`Id: 1b`, `Amplifier`, `Duration`) before.
+pub const DV_EFFECT_NAMES: i32 = 3578;
+
+/// The numbers effects had before 1.20.2.
+const EFFECT_NUMBERS: &[&str] = &[
+    "speed",
+    "slowness",
+    "haste",
+    "mining_fatigue",
+    "strength",
+    "instant_health",
+    "instant_damage",
+    "jump_boost",
+    "nausea",
+    "regeneration",
+    "resistance",
+    "fire_resistance",
+    "water_breathing",
+    "invisibility",
+    "blindness",
+    "night_vision",
+    "hunger",
+    "weakness",
+    "poison",
+    "wither",
+    "health_boost",
+    "absorption",
+    "saturation",
+    "glowing",
+    "levitation",
+    "luck",
+    "unluck",
+    "slow_falling",
+    "conduit_power",
+    "dolphins_grace",
+    "bad_omen",
+    "hero_of_the_village",
+    "darkness",
+];
+
+/// The number of an effect on servers before 1.20.2 (`legacy:<n>` is a number the panel had no name for).
+pub fn effect_number(id: &str) -> Option<i32> {
+    let id = normalize_id(id);
+    if let Some(n) = id.strip_prefix("legacy:") {
+        return n.parse().ok();
+    }
+    let name = id.strip_prefix("minecraft:")?;
+    EFFECT_NUMBERS.iter().position(|e| *e == name).map(|i| i as i32 + 1)
+}
+
+/// `namespace:path` as the game accepts it in commands (lower case, no spaces): safe to put into a
+/// console command.
+pub fn is_resource_location(id: &str) -> bool {
+    let ok = |s: &str, slash: bool| !s.is_empty() && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'.' | b'-') || (slash && b == b'/'));
+    id.len() <= 256
+        && match id.split_once(':') {
+            Some((namespace, path)) => ok(namespace, false) && ok(path, true),
+            None => ok(id, true),
+        }
+}
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, utoipa::ToSchema)]
 pub struct Enchant {
@@ -106,6 +169,15 @@ pub struct ItemView {
     pub model_state: Option<crate::mc::model_state::ModelState>,
     /// The complete item as SNBT (for the advanced editor).
     pub raw: String,
+    /// Fingerprint of the stack with everything in it. An inventory edit sends back the fingerprints
+    /// of the slots it was made from, and is refused when one of them has changed since.
+    pub fp: String,
+}
+
+/// [`ItemView::fp`] of an item given as SNBT.
+pub fn fingerprint(raw: &str) -> String {
+    use sha2::Digest;
+    hex::encode(&sha2::Sha256::digest(raw.as_bytes())[..8])
 }
 
 /// Write model sent by the item builder.
@@ -135,6 +207,9 @@ pub struct ItemSpec {
     pub trim: Option<TrimInfo>,
     #[serde(default)]
     pub extra: IndexMap<String, String>,
+    /// Components whose tooltip was hidden (`show_in_tooltip: false` on 1.20.5–1.21.4).
+    #[serde(default)]
+    pub hidden_components: Vec<String>,
     /// Replaces the stored contents (shulker boxes / bundles) when present.
     #[schema(no_recursion)]
     pub container: Option<Vec<ContainerEntry>>,
@@ -212,7 +287,15 @@ fn ench_map(tag: Option<&Tag>) -> Vec<Enchant> {
 fn effect_from(c: &Compound) -> Option<EffectInstance> {
     let id = match c.get("id").or_else(|| c.get("Id"))? {
         Tag::String(s) => normalize_id(s),
-        other => format!("legacy:{}", other.as_i64()?),
+        other => {
+            let n = other.as_i64()?;
+            // a byte before 1.19: 128 and up arrive negative
+            let n = if n < 0 { n + 256 } else { n };
+            match usize::try_from(n - 1).ok().and_then(|i| EFFECT_NUMBERS.get(i)) {
+                Some(name) => format!("minecraft:{name}"),
+                None => format!("legacy:{n}"),
+            }
+        }
     };
     Some(EffectInstance {
         id,
@@ -224,8 +307,20 @@ fn effect_from(c: &Compound) -> Option<EffectInstance> {
     })
 }
 
-pub fn effect_to(e: &EffectInstance) -> Compound {
+/// An effect as a server of `dv` stores it; `None` for one such a server has no number for (an
+/// effect of a mod on a server before 1.20.2).
+pub fn effect_to(e: &EffectInstance, dv: i32) -> Option<Compound> {
     let mut c = Compound::new();
+    if dv < DV_EFFECT_NAMES {
+        let n = effect_number(&e.id)?;
+        c.insert("Id".into(), if n > 127 { Tag::Int(n) } else { Tag::Byte(n as i8) });
+        c.insert("Amplifier".into(), Tag::Byte(e.amplifier.clamp(0, 255) as u8 as i8));
+        c.insert("Duration".into(), Tag::Int(e.duration));
+        c.insert("Ambient".into(), Tag::Byte(e.ambient as i8));
+        c.insert("ShowParticles".into(), Tag::Byte(e.show_particles as i8));
+        c.insert("ShowIcon".into(), Tag::Byte(e.show_icon as i8));
+        return Some(c);
+    }
     c.insert("id".into(), Tag::String(normalize_id(&e.id)));
     if e.amplifier != 0 {
         c.insert("amplifier".into(), Tag::Byte(e.amplifier.clamp(0, 255) as u8 as i8));
@@ -234,7 +329,15 @@ pub fn effect_to(e: &EffectInstance) -> Compound {
     c.insert("ambient".into(), Tag::Byte(e.ambient as i8));
     c.insert("show_particles".into(), Tag::Byte(e.show_particles as i8));
     c.insert("show_icon".into(), Tag::Byte(e.show_icon as i8));
-    c
+    Some(c)
+}
+
+fn effects_to(effects: &[EffectInstance], dv: i32) -> anyhow::Result<Tag> {
+    effects
+        .iter()
+        .map(|e| effect_to(e, dv).map(Tag::Compound).ok_or_else(|| anyhow::anyhow!("this server's version has no effect {}", e.id)))
+        .collect::<anyhow::Result<Vec<Tag>>>()
+        .map(Tag::List)
 }
 
 pub fn read_effects(list: Option<&Vec<Tag>>) -> Vec<EffectInstance> {
@@ -255,18 +358,33 @@ fn profile_texture(props: Option<&Vec<Tag>>) -> Option<String> {
     json.pointer("/textures/SKIN/url").and_then(Value::as_str).map(str::to_string)
 }
 
-/// Builds the view of an item compound. `slot` comes from the surrounding container.
-pub fn view(item: &Compound, slot: Option<i32>) -> ItemView {
-    // 1.12 and older: shown as the item it became in 1.13 (the raw data stays as the server has it)
-    if crate::mc::legacy::is_legacy_item(item) {
-        let mut v = view_current(&crate::mc::legacy::upgrade_item(item), slot);
-        v.raw = snbt::compound_to_snbt(item);
-        return v;
-    }
-    view_current(item, slot)
+const MAX_CONTAINER_DEPTH: usize = 16;
+
+/// Builds the view of an item compound. `slot` comes from the surrounding container; `dv` is the
+/// data version of whatever holds the item (it decides how text is stored: a name is JSON before
+/// 1.21.5 and the text itself since).
+pub fn view(item: &Compound, slot: Option<i32>, dv: i32) -> ItemView {
+    view_depth(item, slot, dv, 0)
 }
 
-fn view_current(item: &Compound, slot: Option<i32>) -> ItemView {
+fn view_depth(item: &Compound, slot: Option<i32>, dv: i32, depth: usize) -> ItemView {
+    // 1.12 and older: shown as the item it became in 1.13 (the raw data stays as the server has it)
+    if crate::mc::legacy::is_legacy_item(item) {
+        let mut v = view_current(&crate::mc::legacy::upgrade_item(item), slot, dv, depth);
+        v.raw = snbt::compound_to_snbt(item);
+        v.fp = fingerprint(&v.raw);
+        return v;
+    }
+    view_current(item, slot, dv, depth)
+}
+
+/// Whether lore lines are JSON for `dv`. Items from before 1.13 are looked at in their upgraded form
+/// (see [`view`]), whose lore is JSON as well.
+fn lore_is_json(dv: i32) -> bool {
+    !(crate::mc::legacy::DV_FLATTENING..DV_LORE_JSON).contains(&dv)
+}
+
+fn view_current(item: &Compound, slot: Option<i32>, dv: i32, depth: usize) -> ItemView {
     let id = item.get_str("id").map(normalize_id).unwrap_or_else(|| "minecraft:air".into());
     let count = item.get_i64("count").or_else(|| item.get_i64("Count")).unwrap_or(1) as i32;
     let mut v = ItemView {
@@ -298,15 +416,17 @@ fn view_current(item: &Compound, slot: Option<i32>) -> ItemView {
         extra: IndexMap::new(),
         model_state: None,
         raw: snbt::compound_to_snbt(item),
+        fp: String::new(),
     };
+    v.fp = fingerprint(&v.raw);
 
     use crate::mc::model_state::ModelState;
     let state = if let Some(components) = item.get_compound("components") {
-        read_components(&mut v, components);
+        read_components(&mut v, components, dv, depth);
         ModelState::from_components(components, count as i64)
     } else {
         if let Some(tag) = item.get_compound("tag") {
-            read_legacy(&mut v, tag);
+            read_legacy(&mut v, tag, dv, depth);
         }
         ModelState::from_tag(item.get_compound("tag"), count as i64)
     };
@@ -315,20 +435,22 @@ fn view_current(item: &Compound, slot: Option<i32>) -> ItemView {
     v
 }
 
-fn read_components(v: &mut ItemView, c: &Compound) {
+fn read_components(v: &mut ItemView, c: &Compound, dv: i32, depth: usize) {
     for (k, val) in c {
         if !MANAGED.contains(&k.as_str()) && !(k == "minecraft:container" || k == "minecraft:bundle_contents") {
             v.extra.insert(k.clone(), snbt::to_snbt(val));
         }
     }
+    // since 1.21.5 a string is the text itself: a box named `1` must not become the number 1
+    let json = dv < DV_NBT_TEXT;
     if let Some(t) = c.get("minecraft:custom_name") {
-        v.name = Some(text::read_any(t, true));
+        v.name = Some(text::read_any(t, json));
     }
     if let Some(t) = c.get("minecraft:item_name") {
-        v.item_name = Some(text::read_any(t, true));
+        v.item_name = Some(text::read_any(t, json));
     }
     if let Some(l) = c.get_list("minecraft:lore") {
-        v.lore = l.iter().map(|t| text::read_any(t, true)).collect();
+        v.lore = l.iter().map(|t| text::read_any(t, json)).collect();
     }
     v.enchantments = ench_map(c.get("minecraft:enchantments"));
     v.stored_enchantments = ench_map(c.get("minecraft:stored_enchantments"));
@@ -373,6 +495,14 @@ fn read_components(v: &mut ItemView, c: &Compound) {
     if c.contains_key("minecraft:hide_tooltip") {
         v.hide_tooltip = true;
     }
+    // 1.20.5–1.21.4: individual components carry `show_in_tooltip: 0b`
+    for k in ["minecraft:enchantments", "minecraft:stored_enchantments", "minecraft:unbreakable", "minecraft:dyed_color", "minecraft:trim"] {
+        if c.get_compound(k).and_then(|m| m.get_bool("show_in_tooltip")) == Some(false)
+            && !v.hidden_components.iter().any(|h| h == k)
+        {
+            v.hidden_components.push(k.to_string());
+        }
+    }
     if let Some(mods) = c.get("minecraft:attribute_modifiers") {
         let list = match mods {
             Tag::Compound(m) => m.get_list("modifiers").cloned().unwrap_or_default(),
@@ -398,36 +528,40 @@ fn read_components(v: &mut ItemView, c: &Compound) {
         }
         _ => {}
     }
-    if let Some(l) = c.get_list("minecraft:container") {
-        v.container_kind = Some(container_kind(&v.id).into());
-        v.container = Some(
-            l.iter()
-                .filter_map(Tag::as_compound)
-                .filter_map(|e| Some(view(e.get_compound("item")?, Some(e.get_i64("slot").unwrap_or(0) as i32))))
-                .collect(),
-        );
-    } else if is_container(&v.id) {
-        v.container_kind = Some(container_kind(&v.id).into());
-        v.container = Some(Vec::new());
-    }
-    if let Some(l) = c.get_list("minecraft:bundle_contents") {
-        v.container_kind = Some("bundle".into());
-        v.container = Some(
-            l.iter()
-                .filter_map(Tag::as_compound)
-                .enumerate()
-                .map(|(i, e)| view(e, Some(i as i32)))
-                .collect(),
-        );
-    } else if v.id.ends_with("bundle") && v.container.is_none() {
-        v.container_kind = Some("bundle".into());
-        v.container = Some(Vec::new());
+    if depth < MAX_CONTAINER_DEPTH {
+        if let Some(l) = c.get_list("minecraft:container") {
+            v.container_kind = Some(container_kind(&v.id).into());
+            v.container = Some(
+                l.iter()
+                    .filter_map(Tag::as_compound)
+                    .filter_map(|e| Some(view_depth(e.get_compound("item")?, Some(e.get_i64("slot").unwrap_or(0) as i32), dv, depth + 1)))
+                    .collect(),
+            );
+        } else if is_container(&v.id) {
+            v.container_kind = Some(container_kind(&v.id).into());
+            v.container = Some(Vec::new());
+        }
+        if let Some(l) = c.get_list("minecraft:bundle_contents") {
+            v.container_kind = Some("bundle".into());
+            v.container = Some(
+                l.iter()
+                    .filter_map(Tag::as_compound)
+                    .enumerate()
+                    .map(|(i, e)| view_depth(e, Some(i as i32), dv, depth + 1))
+                    .collect(),
+            );
+        } else if v.id.ends_with("bundle") && v.container.is_none() {
+            v.container_kind = Some("bundle".into());
+            v.container = Some(Vec::new());
+        }
     }
 }
 
-fn read_legacy(v: &mut ItemView, tag: &Compound) {
+fn read_legacy(v: &mut ItemView, tag: &Compound, dv: i32, depth: usize) {
+    let bundle = v.id.ends_with("bundle");
     for (k, val) in tag {
-        if !LEGACY_MANAGED.contains(&k.as_str()) {
+        // a bundle's items are its contents below, not something to carry along on the side
+        if !LEGACY_MANAGED.contains(&k.as_str()) && !(bundle && k == "Items") {
             v.extra.insert(k.clone(), snbt::to_snbt(val));
         }
     }
@@ -436,7 +570,8 @@ fn read_legacy(v: &mut ItemView, tag: &Compound) {
             v.name = Some(text::read_any(n, true));
         }
         if let Some(l) = display.get_list("Lore") {
-            v.lore = l.iter().map(|t| text::read_any(t, true)).collect();
+            let json = lore_is_json(dv);
+            v.lore = l.iter().map(|t| text::read_any(t, json)).collect();
         }
         v.dyed_color = display.get_i64("color").map(|x| x as i32);
         // keep any other display keys (MapColor, ...) alive
@@ -476,31 +611,28 @@ fn read_legacy(v: &mut ItemView, tag: &Compound) {
         }
         _ => {}
     }
-    if let Some(items) = tag.get_compound("BlockEntityTag").and_then(|b| b.get_list("Items")) {
-        v.container_kind = Some(container_kind(&v.id).into());
-        v.container = Some(
-            items
-                .iter()
-                .filter_map(Tag::as_compound)
-                .map(|e| view(e, Some(e.get_i64("Slot").unwrap_or(0) as i32)))
-                .collect(),
-        );
-    } else if is_container(&v.id) {
-        v.container_kind = Some(container_kind(&v.id).into());
-        v.container = Some(Vec::new());
-    }
-    if let Some(items) = tag.get_list("Items")
-        && v.id.ends_with("bundle")
-    {
-        v.container_kind = Some("bundle".into());
-        v.container = Some(
-            items
-                .iter()
-                .filter_map(Tag::as_compound)
-                .enumerate()
-                .map(|(i, e)| view(e, Some(i as i32)))
-                .collect(),
-        );
+    if depth < MAX_CONTAINER_DEPTH {
+        if let Some(items) = tag.get_compound("BlockEntityTag").and_then(|b| b.get_list("Items")) {
+            v.container_kind = Some(container_kind(&v.id).into());
+            v.container = Some(
+                items
+                    .iter()
+                    .filter_map(Tag::as_compound)
+                    .map(|e| view_depth(e, Some(e.get_i64("Slot").unwrap_or(0) as i32), dv, depth + 1))
+                    .collect(),
+            );
+        } else if is_container(&v.id) {
+            v.container_kind = Some(container_kind(&v.id).into());
+            v.container = Some(Vec::new());
+        }
+        if bundle {
+            v.container_kind = Some("bundle".into());
+            v.container = Some(
+                tag.get_list("Items")
+                    .map(|items| items.iter().filter_map(Tag::as_compound).enumerate().map(|(i, e)| view_depth(e, Some(i as i32), dv, depth + 1)).collect())
+                    .unwrap_or_default(),
+            );
+        }
     }
 }
 
@@ -518,7 +650,7 @@ fn container_kind(id: &str) -> &'static str {
     }
 }
 
-fn ench_tag(list: &[Enchant], dv: i32) -> Tag {
+fn ench_tag(list: &[Enchant], dv: i32, show_in_tooltip: bool) -> Tag {
     let mut levels = Compound::new();
     for e in list {
         levels.insert(normalize_id(&e.id), Tag::Int(e.level.clamp(1, 255)));
@@ -528,13 +660,91 @@ fn ench_tag(list: &[Enchant], dv: i32) -> Tag {
     } else {
         let mut c = Compound::new();
         c.insert("levels".into(), Tag::Compound(levels));
+        if !show_in_tooltip {
+            c.insert("show_in_tooltip".into(), Tag::Byte(0));
+        }
         Tag::Compound(c)
     }
 }
 
+/// Replaces only the container contents of an existing item compound in place, keeping every other
+/// component/tag untouched.
+fn apply_container(item: &mut Compound, entries: &[ContainerEntry], dv: i32, depth: usize) -> anyhow::Result<()> {
+    let id = item.get_str("id").map(normalize_id).unwrap_or_default();
+    let bundle = id.ends_with("bundle");
+    let use_components = item.contains_key("components") || (dv >= DV_COMPONENTS && !item.contains_key("tag"));
+    if use_components {
+        let mut list = Vec::new();
+        for e in entries {
+            if let Some(child) = build_depth(&e.item, dv, depth + 1)? {
+                if bundle {
+                    list.push(Tag::Compound(child));
+                } else {
+                    let mut entry = Compound::new();
+                    entry.insert("slot".into(), Tag::Int(e.slot.clamp(0, 255)));
+                    entry.insert("item".into(), Tag::Compound(child));
+                    list.push(Tag::Compound(entry));
+                }
+            }
+        }
+        let key = if bundle { "minecraft:bundle_contents" } else { "minecraft:container" };
+        let mut comps = match item.shift_remove("components") {
+            Some(Tag::Compound(c)) => c,
+            _ => Compound::new(),
+        };
+        if list.is_empty() {
+            comps.shift_remove(key);
+        } else {
+            comps.insert(key.into(), Tag::List(list));
+        }
+        if !comps.is_empty() {
+            item.insert("components".into(), Tag::Compound(comps));
+        }
+    } else {
+        let mut list = Vec::new();
+        for e in entries {
+            if let Some(mut child) = build_depth(&e.item, dv, depth + 1)? {
+                if !bundle {
+                    child.insert("Slot".into(), Tag::Byte(e.slot.clamp(0, 127) as i8));
+                }
+                list.push(Tag::Compound(child));
+            }
+        }
+        let mut tag = match item.shift_remove("tag") {
+            Some(Tag::Compound(t)) => t,
+            _ => Compound::new(),
+        };
+        if bundle {
+            if list.is_empty() {
+                tag.shift_remove("Items");
+            } else {
+                tag.insert("Items".into(), Tag::List(list));
+            }
+        } else {
+            let mut bet = match tag.shift_remove("BlockEntityTag") {
+                Some(Tag::Compound(b)) => b,
+                _ => Compound::new(),
+            };
+            bet.insert("Items".into(), Tag::List(list));
+            tag.insert("BlockEntityTag".into(), Tag::Compound(bet));
+        }
+        if !tag.is_empty() {
+            item.insert("tag".into(), Tag::Compound(tag));
+        }
+    }
+    Ok(())
+}
+
 /// Builds the NBT compound for an item for a server running `dv`. Returns `None` for air.
 pub fn build(spec: &ItemSpec, dv: i32) -> anyhow::Result<Option<Compound>> {
-    let item = build_current(spec, dv)?;
+    build_depth(spec, dv, 0)
+}
+
+fn build_depth(spec: &ItemSpec, dv: i32, depth: usize) -> anyhow::Result<Option<Compound>> {
+    if depth > MAX_CONTAINER_DEPTH {
+        anyhow::bail!("container nesting too deep");
+    }
+    let item = build_current(spec, dv, depth)?;
     // 1.12 and older: built like for 1.13, then turned into the old format
     Ok(match item {
         Some(c) if dv < crate::mc::legacy::DV_FLATTENING && !crate::mc::legacy::is_legacy_item(&c) && !c.contains_key("components") => {
@@ -544,11 +754,19 @@ pub fn build(spec: &ItemSpec, dv: i32) -> anyhow::Result<Option<Compound>> {
     })
 }
 
-fn build_current(spec: &ItemSpec, dv: i32) -> anyhow::Result<Option<Compound>> {
+fn build_current(spec: &ItemSpec, dv: i32, depth: usize) -> anyhow::Result<Option<Compound>> {
     if let Some(raw) = &spec.raw {
-        let c = snbt::parse_compound(raw)?;
-        if c.get_str("id").is_none() {
-            anyhow::bail!("raw item is missing an id");
+        let mut c = snbt::parse_compound(raw)?;
+        match c.get("id") {
+            // before 1.8 items had numbers
+            Some(Tag::String(id)) if is_resource_location(&normalize_id(id)) => {}
+            Some(Tag::Byte(_) | Tag::Short(_) | Tag::Int(_)) => {}
+            Some(_) => anyhow::bail!("raw item has an invalid id"),
+            None => anyhow::bail!("raw item is missing an id"),
+        }
+        // lossless container edit: keep the container's own raw NBT and only replace its contents
+        if let Some(entries) = &spec.container {
+            apply_container(&mut c, entries, dv, depth)?;
         }
         return Ok(Some(c));
     }
@@ -556,7 +774,7 @@ fn build_current(spec: &ItemSpec, dv: i32) -> anyhow::Result<Option<Compound>> {
     if id == "minecraft:air" || spec.count <= 0 {
         return Ok(None);
     }
-    if !id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '/' | ':')) {
+    if !is_resource_location(&id) {
         anyhow::bail!("invalid item id: {id}");
     }
     let count = spec.count.clamp(1, 99);
@@ -583,11 +801,12 @@ fn build_current(spec: &ItemSpec, dv: i32) -> anyhow::Result<Option<Compound>> {
                 Tag::List(spec.lore.iter().map(|l| text::write_any(l, json_text)).collect()),
             );
         }
+        let hidden = |k: &str| spec.hidden_components.iter().any(|h| normalize_id(h) == k);
         if !spec.enchantments.is_empty() {
-            c.insert("minecraft:enchantments".into(), ench_tag(&spec.enchantments, dv));
+            c.insert("minecraft:enchantments".into(), ench_tag(&spec.enchantments, dv, !hidden("minecraft:enchantments")));
         }
         if !spec.stored_enchantments.is_empty() {
-            c.insert("minecraft:stored_enchantments".into(), ench_tag(&spec.stored_enchantments, dv));
+            c.insert("minecraft:stored_enchantments".into(), ench_tag(&spec.stored_enchantments, dv, !hidden("minecraft:stored_enchantments")));
         }
         if let Some(d) = spec.damage
             && d > 0
@@ -595,7 +814,11 @@ fn build_current(spec: &ItemSpec, dv: i32) -> anyhow::Result<Option<Compound>> {
             c.insert("minecraft:damage".into(), Tag::Int(d));
         }
         if spec.unbreakable {
-            c.insert("minecraft:unbreakable".into(), Tag::Compound(Compound::new()));
+            let mut u = Compound::new();
+            if dv < DV_NBT_TEXT && hidden("minecraft:unbreakable") {
+                u.insert("show_in_tooltip".into(), Tag::Byte(0));
+            }
+            c.insert("minecraft:unbreakable".into(), Tag::Compound(u));
         }
         if let Some(g) = spec.glint {
             c.insert("minecraft:enchantment_glint_override".into(), Tag::Byte(g as i8));
@@ -606,6 +829,9 @@ fn build_current(spec: &ItemSpec, dv: i32) -> anyhow::Result<Option<Compound>> {
             } else {
                 let mut d = Compound::new();
                 d.insert("rgb".into(), Tag::Int(rgb));
+                if hidden("minecraft:dyed_color") {
+                    d.insert("show_in_tooltip".into(), Tag::Byte(0));
+                }
                 Tag::Compound(d)
             };
             c.insert("minecraft:dyed_color".into(), tag);
@@ -619,10 +845,7 @@ fn build_current(spec: &ItemSpec, dv: i32) -> anyhow::Result<Option<Compound>> {
                 pc.insert("custom_color".into(), Tag::Int(color));
             }
             if !p.effects.is_empty() {
-                pc.insert(
-                    "custom_effects".into(),
-                    Tag::List(p.effects.iter().map(|e| Tag::Compound(effect_to(e))).collect()),
-                );
+                pc.insert("custom_effects".into(), effects_to(&p.effects, dv)?);
             }
             c.insert("minecraft:potion_contents".into(), Tag::Compound(pc));
         }
@@ -630,13 +853,16 @@ fn build_current(spec: &ItemSpec, dv: i32) -> anyhow::Result<Option<Compound>> {
             let mut tc = Compound::new();
             tc.insert("material".into(), Tag::String(normalize_id(&t.material)));
             tc.insert("pattern".into(), Tag::String(normalize_id(&t.pattern)));
+            if dv < DV_NBT_TEXT && hidden("minecraft:trim") {
+                tc.insert("show_in_tooltip".into(), Tag::Byte(0));
+            }
             c.insert("minecraft:trim".into(), Tag::Compound(tc));
         }
         if let Some(entries) = &spec.container {
             let bundle = id.ends_with("bundle");
             let mut list = Vec::new();
             for e in entries {
-                if let Some(child) = build(&e.item, dv)? {
+                if let Some(child) = build_depth(&e.item, dv, depth + 1)? {
                     if bundle {
                         list.push(Tag::Compound(child));
                     } else {
@@ -674,10 +900,9 @@ fn build_current(spec: &ItemSpec, dv: i32) -> anyhow::Result<Option<Compound>> {
             display.insert("Name".into(), text::write_any(name, true));
         }
         if !spec.lore.is_empty() {
-            display.insert(
-                "Lore".into(),
-                Tag::List(spec.lore.iter().map(|l| text::write_any(l, true)).collect()),
-            );
+            // 1.13 shows a JSON line as it is, braces and all
+            let line = |l: &Value| if lore_is_json(dv) { text::write_any(l, true) } else { Tag::String(text::to_legacy(l)) };
+            display.insert("Lore".into(), Tag::List(spec.lore.iter().map(line).collect()));
         }
         if let Some(rgb) = spec.dyed_color {
             display.insert("color".into(), Tag::Int(rgb));
@@ -691,7 +916,8 @@ fn build_current(spec: &ItemSpec, dv: i32) -> anyhow::Result<Option<Compound>> {
                     .map(|e| {
                         let mut c = Compound::new();
                         c.insert("id".into(), Tag::String(normalize_id(&e.id)));
-                        c.insert("lvl".into(), Tag::Short(e.level.clamp(1, 255) as i16));
+                        // a short: commands gave levels far beyond 255 in these versions
+                        c.insert("lvl".into(), Tag::Short(e.level.clamp(1, i16::MAX as i32) as i16));
                         Tag::Compound(c)
                     })
                     .collect(),
@@ -721,10 +947,8 @@ fn build_current(spec: &ItemSpec, dv: i32) -> anyhow::Result<Option<Compound>> {
                 tag.insert("CustomPotionColor".into(), Tag::Int(color));
             }
             if !p.effects.is_empty() {
-                tag.insert(
-                    "CustomPotionEffects".into(),
-                    Tag::List(p.effects.iter().map(|e| Tag::Compound(effect_to(e))).collect()),
-                );
+                let key = if dv < DV_EFFECT_NAMES { "CustomPotionEffects" } else { "custom_potion_effects" };
+                tag.insert(key.into(), effects_to(&p.effects, dv)?);
             }
         }
         if let Some(t) = &spec.trim {
@@ -734,19 +958,31 @@ fn build_current(spec: &ItemSpec, dv: i32) -> anyhow::Result<Option<Compound>> {
             tag.insert("Trim".into(), Tag::Compound(tc));
         }
         if let Some(entries) = &spec.container {
+            let bundle = id.ends_with("bundle");
             let mut list = Vec::new();
             for e in entries {
-                if let Some(mut child) = build(&e.item, dv)? {
-                    child.insert("Slot".into(), Tag::Byte(e.slot.clamp(0, 127) as i8));
+                if let Some(mut child) = build_depth(&e.item, dv, depth + 1)? {
+                    if !bundle {
+                        child.insert("Slot".into(), Tag::Byte(e.slot.clamp(0, 127) as i8));
+                    }
                     list.push(Tag::Compound(child));
                 }
             }
-            let mut bet = match tag.shift_remove("BlockEntityTag") {
-                Some(Tag::Compound(b)) => b,
-                _ => Compound::new(),
-            };
-            bet.insert("Items".into(), Tag::List(list));
-            tag.insert("BlockEntityTag".into(), Tag::Compound(bet));
+            if bundle {
+                // a bundle keeps its items in its own tag, in order and without slots
+                if list.is_empty() {
+                    tag.shift_remove("Items");
+                } else {
+                    tag.insert("Items".into(), Tag::List(list));
+                }
+            } else {
+                let mut bet = match tag.shift_remove("BlockEntityTag") {
+                    Some(Tag::Compound(b)) => b,
+                    _ => Compound::new(),
+                };
+                bet.insert("Items".into(), Tag::List(list));
+                tag.insert("BlockEntityTag".into(), Tag::Compound(bet));
+            }
         }
         if !tag.is_empty() {
             item.insert("tag".into(), Tag::Compound(tag));
@@ -779,6 +1015,12 @@ pub fn to_command_string(item: &Compound) -> String {
     } else {
         id.to_string()
     }
+}
+
+/// Whether [`to_command_string`] gives something a console command can carry: the id and the names
+/// of the components are written as they are, so they must be plain ids.
+pub fn command_safe(item: &Compound) -> bool {
+    item.get_str("id").is_some_and(is_resource_location) && item.get_compound("components").is_none_or(|c| c.keys().all(|k| is_resource_location(k)))
 }
 
 /// Parses `id[k=v,...]`, `id{tag}` or a full SNBT item compound into an item compound.
@@ -849,7 +1091,7 @@ mod tests {
 
     #[test]
     fn view_modern() {
-        let v = view(&sample_modern(), Some(0));
+        let v = view(&sample_modern(), Some(0), 4790);
         assert_eq!(v.id, "minecraft:diamond_sword");
         assert_eq!(v.enchantments.len(), 2);
         assert_eq!(v.damage, Some(120));
@@ -861,7 +1103,7 @@ mod tests {
     #[test]
     fn view_shulker() {
         let c = snbt::parse_compound(r#"{id:"minecraft:shulker_box",count:1,components:{"minecraft:container":[{slot:0,item:{id:"minecraft:diamond",count:5}},{slot:26,item:{id:"minecraft:enchanted_book",components:{"minecraft:stored_enchantments":{"minecraft:mending":1}}}}]}}"#).unwrap();
-        let v = view(&c, None);
+        let v = view(&c, None, 4790);
         let inner = v.container.unwrap();
         assert_eq!(inner.len(), 2);
         assert_eq!(inner[1].slot, Some(26));
@@ -872,7 +1114,7 @@ mod tests {
     #[test]
     fn view_legacy() {
         let c = snbt::parse_compound(r#"{id:"minecraft:diamond_sword",Count:1b,tag:{display:{Name:'{"text":"Old"}',Lore:['"line"']},Enchantments:[{id:"minecraft:sharpness",lvl:3s}],Damage:5,Unbreakable:1b,CustomThing:7}}"#).unwrap();
-        let v = view(&c, Some(3));
+        let v = view(&c, Some(3), 3700);
         assert_eq!(v.name.unwrap()["text"], "Old");
         assert_eq!(v.lore[0], Value::String("line".into()));
         assert_eq!(v.enchantments[0].level, 3);
@@ -896,7 +1138,7 @@ mod tests {
                 ..Default::default()
             };
             let item = build(&spec, dv).unwrap().unwrap();
-            let v = view(&item, None);
+            let v = view(&item, None, dv);
             assert_eq!(v.name.unwrap()["text"], "Hi", "dv {dv}");
             assert_eq!(v.enchantments, vec![Enchant { id: "minecraft:sharpness".into(), level: 5 }]);
             assert_eq!(v.damage, Some(3));
@@ -911,5 +1153,113 @@ mod tests {
         assert!(s.starts_with("minecraft:diamond_sword[minecraft:lore="));
         let back = from_command_string(&s, 1, 4790).unwrap();
         assert_eq!(back.get("components"), item.get("components"));
+    }
+
+    #[test]
+    fn numeric_name_stays_string_on_1_21_5() {
+        // D1: since 1.21.5 custom_name is raw NBT text, so "1" or "true" must not parse as JSON
+        for literal in ["1", "true", "null", "[1]"] {
+            let mut comp = Compound::new();
+            comp.insert("minecraft:custom_name".into(), Tag::String(literal.into()));
+            let mut item = Compound::new();
+            item.insert("id".into(), Tag::String("minecraft:shulker_box".into()));
+            item.insert("count".into(), Tag::Int(1));
+            item.insert("components".into(), Tag::Compound(comp));
+
+            let v = view(&item, Some(0), DV_NBT_TEXT);
+            assert_eq!(v.name, Some(Value::String(literal.into())));
+
+            let spec = ItemSpec { id: v.id, count: v.count, name: v.name, ..Default::default() };
+            let rebuilt = build(&spec, DV_NBT_TEXT).unwrap().unwrap();
+            assert_eq!(rebuilt.get_compound("components").unwrap().get("minecraft:custom_name"), Some(&Tag::String(literal.into())));
+        }
+    }
+
+    #[test]
+    fn lossless_raw_container_and_hidden_components() {
+        // D7: raw + container updates contents while preserving unmanaged components on the box
+        let orig = snbt::parse_compound(r#"{id:"minecraft:shulker_box",count:1,components:{"minecraft:custom_name":"Box","minecraft:custom_data":{keep:42},"minecraft:container":[{slot:0,item:{id:"minecraft:dirt",count:1}}]}}"#).unwrap();
+        let v = view(&orig, Some(0), DV_NBT_TEXT);
+        let spec = ItemSpec {
+            id: v.id.clone(),
+            count: v.count,
+            raw: Some(v.raw.clone()),
+            container: Some(vec![ContainerEntry { slot: 5, item: ItemSpec { id: "minecraft:diamond".into(), count: 3, ..Default::default() } }]),
+            ..Default::default()
+        };
+        let rebuilt = build(&spec, DV_NBT_TEXT).unwrap().unwrap();
+        let comps = rebuilt.get_compound("components").unwrap();
+        assert_eq!(comps.get_compound("minecraft:custom_data").and_then(|d| d.get_i64("keep")), Some(42));
+        let inner = view(&rebuilt, Some(0), DV_NBT_TEXT).container.unwrap();
+        assert_eq!(inner.len(), 1);
+        assert_eq!(inner[0].slot, Some(5));
+        assert_eq!(inner[0].id, "minecraft:diamond");
+
+        // D7: show_in_tooltip preserved on 1.20.5–1.21.4 (dv = 3953)
+        let hidden_spec = ItemSpec {
+            id: "minecraft:diamond_sword".into(),
+            count: 1,
+            enchantments: vec![Enchant { id: "minecraft:sharpness".into(), level: 5 }],
+            unbreakable: true,
+            hidden_components: vec!["minecraft:enchantments".into(), "minecraft:unbreakable".into()],
+            ..Default::default()
+        };
+        let built = build(&hidden_spec, 3953).unwrap().unwrap();
+        let c = built.get_compound("components").unwrap();
+        assert_eq!(c.get_compound("minecraft:enchantments").unwrap().get_bool("show_in_tooltip"), Some(false));
+        assert_eq!(c.get_compound("minecraft:unbreakable").unwrap().get_bool("show_in_tooltip"), Some(false));
+    }
+
+    #[test]
+    fn legacy_effects_bundles_lore_and_command_safety() {
+        // D6: pre-1.20.2 potion custom effects use numeric Id
+        let potion = ItemSpec {
+            id: "minecraft:potion".into(),
+            count: 1,
+            potion: Some(PotionInfo {
+                potion: Some("minecraft:water".into()),
+                custom_color: None,
+                effects: vec![EffectInstance { id: "minecraft:speed".into(), amplifier: 1, duration: 200, ambient: false, show_particles: true, show_icon: true }],
+            }),
+            ..Default::default()
+        };
+        let built = build(&potion, 3465).unwrap().unwrap();
+        let eff = built.get_compound("tag").unwrap().get_list("CustomPotionEffects").unwrap()[0].as_compound().unwrap();
+        assert_eq!(eff.get_i64("Id"), Some(1));
+        assert_eq!(view(&built, None, 3465).potion.unwrap().effects[0].id, "minecraft:speed");
+
+        // D8: 1.13 plain-text lore and legacy bundle Items
+        let lore_item = ItemSpec {
+            id: "minecraft:stone".into(),
+            count: 1,
+            lore: vec![serde_json::json!({ "text": "Hello", "color": "gold" })],
+            ..Default::default()
+        };
+        let built13 = build(&lore_item, 1631).unwrap().unwrap();
+        let lore_str = built13.get_compound("tag").unwrap().get_compound("display").unwrap().get_list("Lore").unwrap()[0].as_str().unwrap();
+        assert_eq!(lore_str, "§6Hello");
+
+        let bundle = ItemSpec {
+            id: "minecraft:bundle".into(),
+            count: 1,
+            container: Some(vec![ContainerEntry { slot: 0, item: ItemSpec { id: "minecraft:apple".into(), count: 2, ..Default::default() } }]),
+            ..Default::default()
+        };
+        let built_bundle = build(&bundle, 3700).unwrap().unwrap();
+        assert!(built_bundle.get_compound("tag").unwrap().get_list("Items").is_some());
+        assert!(built_bundle.get_compound("tag").unwrap().get("BlockEntityTag").is_none());
+        assert_eq!(view(&built_bundle, None, 3700).container.unwrap()[0].id, "minecraft:apple");
+
+        // S1: resource location & command safety validation
+        assert!(is_resource_location("minecraft:the_nether"));
+        assert!(!is_resource_location("minecraft:overworld run ban Steve"));
+        assert!(!is_resource_location("minecraft:overworld\nstop"));
+        let mut bad = Compound::new();
+        bad.insert("id".into(), Tag::String("minecraft:stone".into()));
+        let mut bad_comps = Compound::new();
+        bad_comps.insert("bad key] run op evil".into(), Tag::Int(1));
+        bad.insert("components".into(), Tag::Compound(bad_comps));
+        assert!(!command_safe(&bad));
+        assert!(command_safe(&sample_modern()));
     }
 }

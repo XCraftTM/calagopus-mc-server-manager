@@ -24,7 +24,7 @@ import {
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import { Text } from '@mantine/core';
 import { useQueryClient } from '@tanstack/react-query';
-import { type ReactNode, useState } from 'react';
+import { type ReactNode, useRef, useState } from 'react';
 import { httpErrorToHuman } from '@/api/axios.ts';
 import Button from '@/elements/buttons/Button.tsx';
 import TitleCard from '@/elements/data-display/TitleCard.tsx';
@@ -32,12 +32,13 @@ import Select from '@/elements/input/Select.tsx';
 import Switch from '@/elements/input/Switch.tsx';
 import TextInput from '@/elements/input/TextInput.tsx';
 import Stack from '@/elements/layout/Stack.tsx';
+import ConfirmationModal from '@/elements/modals/ConfirmationModal.tsx';
 import { Modal } from '@/elements/modals/Modal.tsx';
 import Tooltip from '@/elements/overlays/Tooltip.tsx';
 import { useToast } from '@/providers/ToastProvider.tsx';
 import FormattedInput, { useMiniMessage } from '../../components/FormattedInput.tsx';
 import FormFooter from '../../components/FormFooter.tsx';
-import NumberInput from '../../components/NumberField.tsx';
+import NumberInput, { type NumberValue, numberInRange, toNumber } from '../../components/NumberField.tsx';
 import { api, qk } from '../../lib/api.ts';
 import { parseFormatted } from '../../lib/format.ts';
 import { useCan, usePlayers, useServerUuid } from '../../lib/hooks.ts';
@@ -113,7 +114,11 @@ export function targetFromDetail(detail: PlayerDetail): ActionTarget {
   };
 }
 
-const ticks = (seconds: number | '') => (seconds === '' ? undefined : Math.round(Number(seconds) * 20));
+/** Seconds of a number field as game ticks; nothing for an empty (or half-typed) field. */
+const ticks = (seconds: NumberValue) => {
+  const s = toNumber(seconds);
+  return s === null ? undefined : Math.round(s * 20);
+};
 
 /**
  * Player actions with their dialogs, for any player: the player's page shows them as grouped
@@ -132,16 +137,23 @@ export function usePlayerActions() {
   const [text, setText] = useState('');
   const [subtitle, setSubtitle] = useState('');
   const [timing, setTiming] = useState(false);
-  const [times, setTimes] = useState<{ in: number | ''; stay: number | ''; out: number | '' }>({
+  // number fields as typed (see NumberField): empty stays empty
+  const [times, setTimes] = useState<{ in: NumberValue; stay: NumberValue; out: NumberValue }>({
     in: 0.5,
     stay: 3.5,
     out: 1,
   });
-  const [minutes, setMinutes] = useState<number | ''>('');
+  const [minutes, setMinutes] = useState<NumberValue>('');
   const [choice, setChoice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // op and deop ask first: one click on the wrong row hands out (or takes) full control of the server
+  const [asking, setAsking] = useState<{ tg: ActionTarget; action: 'op' | 'deop' } | null>(null);
+  // one action at a time: a second click (or Enter) while the first is on its way does nothing
+  const running = useRef(false);
 
   const run = async (tg: ActionTarget, action: PlayerAction) => {
+    if (running.current) return;
+    running.current = true;
     setBusy(true);
     try {
       const r = await api.action(server, tg.uuid, tg.name, action);
@@ -156,6 +168,7 @@ export function usePlayerActions() {
     } catch (e) {
       addToast(httpErrorToHuman(e), 'error');
     } finally {
+      running.current = false;
       setBusy(false);
       client.invalidateQueries({ queryKey: qk(server, 'player', tg.uuid) });
       client.invalidateQueries({ queryKey: qk(server, 'players') });
@@ -300,7 +313,7 @@ export function usePlayerActions() {
           icon: faCrown,
           label: tg.opped ? t('actions.deop', {}) : t('actions.op', {}),
           quick: true,
-          run: () => void run(tg, { action: tg.opped ? 'deop' : 'op' }),
+          run: () => setAsking({ tg, action: tg.opped ? 'deop' : 'op' }),
         });
       }
       if (tg.plugin && !tg.proxy && tg.frozen !== undefined) {
@@ -366,13 +379,22 @@ export function usePlayerActions() {
   };
 
   const component = (s: string) => parseFormatted(s, { miniMessage });
+  // an empty duration means "for good"; anything else has to be a number of minutes
+  const minutesValue = toNumber(minutes);
+  const minutesOk = minutes === '' || numberInRange(minutes, 1);
+  const timesOk = !timing || (['in', 'stay', 'out'] as const).every((k) => numberInRange(times[k], 0, 3600));
+  const invalid =
+    ((dialog === 'ban' || dialog === 'mute') && !minutesOk) ||
+    (dialog === 'title' && !timesOk) ||
+    ((dialog === 'message' || dialog === 'action_bar' || dialog === 'title') && !text) ||
+    ((dialog === 'teleport_to_player' || dialog === 'send_to_server') && !choice);
   const submit = () => {
-    if (!target || !dialog) return;
+    if (!target || !dialog || invalid) return;
     switch (dialog) {
       case 'kick':
         return run(target, { action: 'kick', reason: text || null });
       case 'ban':
-        return run(target, { action: 'ban', reason: text || null, duration_minutes: minutes === '' ? null : minutes });
+        return run(target, { action: 'ban', reason: text || null, duration_minutes: minutesValue });
       case 'ban_ip':
         return run(target, { action: 'ban_ip', reason: text || null });
       case 'message':
@@ -391,7 +413,7 @@ export function usePlayerActions() {
       case 'send_to_server':
         return choice && run(target, { action: 'send_to_server', server: choice });
       case 'mute':
-        return run(target, { action: 'mute', enabled: true, minutes: minutes === '' ? null : minutes });
+        return run(target, { action: 'mute', enabled: true, minutes: minutesValue });
       case 'kill':
         return run(target, { action: 'kill' });
     }
@@ -421,7 +443,8 @@ export function usePlayerActions() {
             description={t('actions.durationHelp', {})}
             min={1}
             value={minutes}
-            onChange={(v) => setMinutes(v === '' ? '' : Number(v))}
+            error={!minutesOk}
+            onChange={setMinutes}
           />
         )}
         {(dialog === 'message' || dialog === 'action_bar') && (
@@ -453,7 +476,8 @@ export function usePlayerActions() {
                     step={0.5}
                     decimalScale={2}
                     value={times[k]}
-                    onChange={(v) => setTimes((x) => ({ ...x, [k]: v === '' ? '' : Number(v) }))}
+                    error={!numberInRange(times[k], 0, 3600)}
+                    onChange={(v) => setTimes((x) => ({ ...x, [k]: v }))}
                   />
                 ))}
               </div>
@@ -485,10 +509,7 @@ export function usePlayerActions() {
         <Button
           color={dialog === 'ban' || dialog === 'ban_ip' || dialog === 'kill' ? 'red' : undefined}
           loading={busy}
-          disabled={
-            ((dialog === 'message' || dialog === 'action_bar' || dialog === 'title') && !text) ||
-            ((dialog === 'teleport_to_player' || dialog === 'send_to_server') && !choice)
-          }
+          disabled={invalid}
           onClick={() => void submit()}
         >
           {t('common.confirm', {})}
@@ -499,27 +520,77 @@ export function usePlayerActions() {
       </FormFooter>
     </Modal>
   );
+  const askingName = asking?.tg.name ?? asking?.tg.uuid ?? '';
+  const confirmation = (
+    <ConfirmationModal
+      className='mcm-root'
+      opened={asking !== null}
+      onClose={() => setAsking(null)}
+      title={asking?.action === 'deop' ? t('actions.deopTitle', {}) : t('actions.opTitle', {})}
+      confirm={asking?.action === 'deop' ? t('actions.deop', {}) : t('actions.op', {})}
+      confirmColor={asking?.action === 'deop' ? undefined : 'red'}
+      onConfirmed={async () => {
+        if (!asking) return;
+        await run(asking.tg, { action: asking.action });
+        setAsking(null);
+      }}
+    >
+      {asking?.action === 'deop'
+        ? t('actions.deopConfirm', { name: askingName })
+        : t('actions.opConfirm', { name: askingName })}
+    </ConfirmationModal>
+  );
 
-  return { actions, run, open, modal };
+  return {
+    actions,
+    run,
+    open,
+    busy,
+    modal: (
+      <>
+        {modal}
+        {confirmation}
+      </>
+    ),
+  };
 }
 
 function Action({ def }: { def: ActionDef }) {
+  // with a reason the button stays focusable (`data-disabled` instead of `disabled`): the reason then
+  // shows on hover, on keyboard focus and when tapped on a phone
+  const explained = !!def.disabled && !!def.reason;
   const button = (
     <Button
       variant='light'
       color={def.danger ? 'red' : undefined}
       leftSection={<FontAwesomeIcon icon={def.icon} />}
-      disabled={def.disabled}
-      onClick={def.run}
+      disabled={def.disabled && !explained}
+      data-disabled={explained || undefined}
+      aria-disabled={explained || undefined}
+      onClick={explained ? (e) => e.preventDefault() : def.run}
       justify='flex-start'
+      style={
+        explained
+          ? {
+              border: '1px solid var(--mantine-color-default-border)',
+              color: 'var(--mantine-color-dimmed)',
+              cursor: 'not-allowed',
+            }
+          : undefined
+      }
     >
       {def.label}
     </Button>
   );
-  // a disabled button gets no hover events: the tooltip sits on a wrapper
-  return def.disabled && def.reason ? (
-    <Tooltip label={def.reason}>
-      <div className='grid'>{button}</div>
+  return explained ? (
+    // the panel's tooltip makes its trigger fit-content: mcm-action-tip stretches it over the grid cell again
+    <Tooltip
+      label={def.reason}
+      className='mcm-action-tip'
+      innerClassName='mcm-action-tip'
+      events={{ hover: true, focus: true, touch: true }}
+    >
+      {button}
     </Tooltip>
   ) : (
     button

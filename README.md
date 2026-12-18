@@ -27,7 +27,8 @@ helper mod for Fabric, Quilt, Forge and NeoForge.
     change, precise inputs, game mode switcher, flight/invulnerability/speeds, effects, attributes
   - **Inventory**: inventory, armor, off hand and ender chest laid out like the game; shulker boxes and bundles open
     in their own closeable tabs; drag & drop between all of them; right-click to edit, duplicate, remove, copy and
-    paste (as SNBT); six personal template slots to keep items and copy them into any inventory
+    paste (as SNBT); six personal template slots to keep items and copy them into any inventory; **snapshots**
+    from before every change (edits, kills, restores) to look at and restore with one click
   - **Item builder**: item picker with every item as an icon (and the game's tooltip), count, styled name and lore, enchantments, durability, unbreakable,
     glint, dye, potions and custom effects, armor trims, raw data components and full SNBT, with a live preview
   - Items, tooltips and text are drawn **with the game's own assets and font**, including enchantment glint, dye and
@@ -139,19 +140,23 @@ helper mod for Fabric, Quilt, Forge and NeoForge.
   automatically: up to **1.21.11** (`world/playerdata`, `world_nether/DIM-1`, …) and **26.1+**
   (`world/players/data`, `world/dimensions/minecraft/…`). Data of 1.8–1.12 (before "the flattening") is shown as
   the items and blocks it became in 1.13, and written back in the old format.
+- [Pumpkin](https://pumpkinmc.org) (the server written in Rust, 26.3 and 26.4): its settings (`pumpkin.toml`), the
+  player lists in `data/`, worlds and the map of its own chunk format (`.pump`), player files, console commands and
+  installing its releases. There is no helper for Pumpkin, so it works like a vanilla server without one: saved
+  data and what console commands can do.
 - Helper plugin: Spigot, Paper and forks (Purpur, Folia, …) **1.8.8 – 26.x** on Java 8 or newer, Velocity
   **3.3+**, BungeeCord and Waterfall
 - Helper mod (server-side only, players don't need it):
 
   | Loader | Minecraft |
   | --- | --- |
-  | Fabric, Quilt | every version from 1.20 to 26.3; 1.16.2–1.16.5, 1.17–1.17.1, 1.18.2, 1.19.1–1.19.2, 1.19.4 |
-  | Forge | every version from 1.20.1 to 26.3; 1.16.5, 1.18.2, 1.19.2 |
-  | NeoForge | every version from 1.20.1 to 26.3 |
+  | Fabric, Quilt | every version from 1.20 to 26.4.1; 1.16.2–1.16.5, 1.17–1.17.1, 1.18.2, 1.19.1–1.19.2, 1.19.4 |
+  | Forge | every version from 1.20.1 to 26.4.1; 1.16.5, 1.18.2, 1.19.2 |
+  | NeoForge | every version from 1.20.1 to 26.4.1 |
 
 Tested on real servers: the plugin on Paper 1.8.8 (Java 8), 1.12.2, 1.16.5 (Java 11), 1.20.1 (Java 17), 26.1.2,
-Velocity and BungeeCord; the mod on Fabric 1.16.5, 1.20.1, 1.21.11 and 26.1.2, Forge 1.16.5, 1.18.2, 1.19.2,
-1.20.1, 1.20.6, 1.21.6 and 26.1.2, NeoForge 1.20.1, 1.20.2, 1.20.4, 1.21.1 and 26.1.2.
+26.4.1, Velocity and BungeeCord; the mod on Fabric 1.16.5, 1.20.1, 1.21.11, 26.1.2 and 26.4.1, Forge 1.16.5, 1.18.2,
+1.19.2, 1.20.1, 1.20.6, 1.21.6, 26.1.2 and 26.4.1, NeoForge 1.20.1, 1.20.2, 1.20.4, 1.21.1, 26.1.2 and 26.4.1.
 
 ## Installation
 
@@ -184,12 +189,11 @@ Modded servers get **Install helper mod** in the same place. The panel picks the
 Minecraft version and writes `mods/CalagopusMcManager-<loader>-<version>.jar`; restart the server to load it. It is
 server-side only (clients without it can join) and needs no other mods, not even Fabric API.
 
-The mod brings live player data, editing of online players (health, hunger, game mode, inventories: the panel saves
-the player, edits the data and loads it back), instant chat in both directions, titles with timing and the server's
+The mod brings live player data, editing of online players (health, hunger, game mode, live in-memory inventory edits), instant chat in both directions, titles with timing and the server's
 enchantment registry (modded enchantments in the item builder), bans, ops and the whitelist, server settings, time,
 weather, spawn, world border, game rules and datapacks. Join history, freeze, mute and TPS stay plugin-only for now.
 
-Mods are compiled against one Minecraft version, so the extension bundles a jar per loader and version range (53 in
+Mods are compiled against one Minecraft version, so the extension bundles a jar per loader and version range (56 in
 all) and picks the right one. They come from one source with version conditions (`mod/preprocess.gradle`); see
 `scripts/build-mods.sh` for the list. Versions without a jar work with saved data and console commands.
 
@@ -205,7 +209,9 @@ all) and picks the right one. They come from one source with version conditions 
 | `mc-manager.map` | The world map |
 | `mc-manager.plugin` | Installing the helper plugin |
 | `mc-manager.chat` | Reading the chat and sending messages under one's own panel name |
-| `mc-manager.settings` | Changing common server.properties keys, game rules, time, weather, spawn, border, the icon and the resource pack (Quick Settings); installing server versions (also needs `files.update`, starting clean `files.delete`) |
+| `mc-manager.settings` | Changing common `server.properties` keys, game rules, time, weather, spawn, border, the icon, pre-generation and the resource pack (hosting a pack from server files also needs `files.read-content`) |
+| `mc-manager.worlds` | Viewing, creating, importing, downloading, deleting and recreating worlds (deleting, recreating, replacing the main world and removing datapacks also need `files.delete`; downloading needs `files.read-content`; importing needs `files.create`) |
+| `mc-manager.versions` | Browsing and installing server software versions (also needs `files.update`, starting clean `files.delete`; changing Docker image or startup command needs `startup.docker-image` / `startup.command`) |
 | `mc-manager.content` | Browsing, installing, updating, disabling and removing plugins, mods, datapacks and modpacks; content settings |
 | `mc-manager.configs` | The config editor (reading also needs the panel's `files.read-content`, saving `files.update`) |
 
@@ -220,7 +226,8 @@ Every change is written to the server's activity log (`server:mcmanager.*`).
 
 **Does it send data anywhere?** Only these lookups, each of which can be switched off in the settings: the jar's
 SHA-256 to mcjars.app, player UUIDs/names to the Mojang API for skins, and downloads of the vanilla client jar
-(Mojang) and the server's resource pack. Everything is cached (default: the system temp directory).
+(Mojang) and the server's resource pack. The Server Version page also loads the list of Pumpkin releases from
+GitHub (not when an administrator hid that software). Everything is cached (default: the system temp directory).
 
 **Is the plugin reachable from the internet?** No. It listens on a unix socket file (`.mcmanager.sock`) in the server
 folder, which only processes in the container and Wings can reach. No ports, no tokens.
@@ -258,11 +265,14 @@ Browser ──HTTP──▶ Panel + extension ──Wings API──▶ server fi
     asset stack, item model resolution (`items/*.json` select/condition/special and legacy `models/item`), block
     colors averaged from textures, and map rendering for chunk formats 1.13–26.x
   - `detect.rs` hashes the jar (Wings fingerprints) and asks mcjars.app; `level.dat` and the plugin fill the gaps
+  - `pumpkin.rs` shows Pumpkin's `pumpkin.toml` under the `server.properties` names the rest works with and offers
+    its GitHub releases as builds; `mc/pump.rs` reads its region format (the id tables for chunks written with
+    numeric ids are made by `scripts/gen-pump-tables.py`)
 - **Frontend** (`frontend/src/`, React): the pages, plus a small canvas renderer that draws block models
   isometrically (and the 3D skin with the same code), the bitmap font renderer, and the map viewer.
-- **Plugin** (`plugin/`, Java 17, no dependencies): unix domain socket server, request handlers per platform, history
+- **Plugin** (`plugin/`, Java 8/17): unix domain socket server, request handlers per platform, history
   log in `plugins/CalagopusMcManager/history/<uuid>.jsonl`, freeze/mute state. Items travel as full NBT on Paper
-  (`serializeAsBytes`), so nothing is lost.
+  (`serializeAsBytes`) or via Item-NBT-API on Spigot/older servers, so nothing is lost.
 - **Mod** (`mod/`, Java 25): the plugin's socket server plus one shared handler (`mod/common`) on the game's own
   classes, and a thin entry point per loader (`mod/fabric` with mixins, `mod/forge`, `mod/neoforge` with events).
 
@@ -293,6 +303,16 @@ SQLX_OFFLINE=true cargo test -p dev_xcrafttm_mcmanager
 
 See [docs/ROADMAP.md](docs/ROADMAP.md) for what comes next.
 
+## Help and feedback
+
+- Bugs and ideas: [issues](../../issues) (see [CONTRIBUTING.md](CONTRIBUTING.md) for what a report needs)
+- Security problems: privately, see [SECURITY.md](SECURITY.md)
+- What changed in each version: [CHANGELOG.md](CHANGELOG.md)
+
 ## License
 
-All rights reserved. See [LICENSE](LICENSE).
+Licensed under the [GNU General Public License v3.0](LICENSE) (`GPL-3.0-only`). Bundled libraries and data are listed in
+[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+
+Minecraft is a trademark of Mojang Synergies AB. This project is not an official Minecraft product and is not
+approved by or associated with Mojang or Microsoft.

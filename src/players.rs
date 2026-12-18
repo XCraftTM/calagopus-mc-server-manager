@@ -18,9 +18,10 @@ use crate::{
     ping::{self, PingResult},
 };
 use base64::Engine;
+use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::LazyLock};
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, utoipa::ToSchema)]
 pub struct BanInfo {
@@ -138,7 +139,31 @@ struct FileState {
     logins: HashMap<uuid::Uuid, i64>,
 }
 
-async fn file_state(fs: &dyn ServerFs, layout: Option<&WorldLayout>) -> FileState {
+/// Returned when an inventory edit's `expect` preconditions no longer match the player's slots.
+#[derive(Debug)]
+pub struct ConflictError(pub String);
+
+impl std::fmt::Display for ConflictError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ConflictError {}
+
+pub fn check_expect(view: &PlayerView, expect: &HashMap<String, String>) -> anyhow::Result<()> {
+    for (slot_str, want) in expect {
+        let slot = player::parse_slot(slot_str)?;
+        let actual = view.slot_fp(slot).unwrap_or("");
+        if actual != want {
+            return Err(ConflictError(format!("slot {slot_str} changed since it was loaded")).into());
+        }
+    }
+    Ok(())
+}
+
+async fn file_state(fs: &dyn ServerFs, info: &crate::detect::ServerInfo, include_files: bool) -> FileState {
+    let layout = info.layout.as_ref();
     let mut s = FileState {
         names: HashMap::new(),
         ops: HashMap::new(),
@@ -147,7 +172,7 @@ async fn file_state(fs: &dyn ServerFs, layout: Option<&WorldLayout>) -> FileStat
         files: HashMap::new(),
         logins: HashMap::new(),
     };
-    for e in json_list(fs, "usercache.json").await {
+    for e in json_list(fs, &info.list_path("usercache.json")).await {
         if let (Some(u), Some(n)) = (e["uuid"].as_str().and_then(parse_uuid), e["name"].as_str()) {
             s.names.insert(u, n.to_string());
             if let Some(login) = e["expiresOn"].as_str().and_then(login_from_expiry) {
@@ -155,7 +180,7 @@ async fn file_state(fs: &dyn ServerFs, layout: Option<&WorldLayout>) -> FileStat
             }
         }
     }
-    for e in json_list(fs, "ops.json").await {
+    for e in json_list(fs, &info.list_path("ops.json")).await {
         if let Some(u) = e["uuid"].as_str().and_then(parse_uuid) {
             s.ops.insert(u, e["level"].as_i64().unwrap_or(4));
             if let Some(n) = e["name"].as_str() {
@@ -163,7 +188,7 @@ async fn file_state(fs: &dyn ServerFs, layout: Option<&WorldLayout>) -> FileStat
             }
         }
     }
-    for e in json_list(fs, "whitelist.json").await {
+    for e in json_list(fs, &info.list_path("whitelist.json")).await {
         if let Some(u) = e["uuid"].as_str().and_then(parse_uuid) {
             s.whitelist.insert(u, ());
             if let Some(n) = e["name"].as_str() {
@@ -171,7 +196,7 @@ async fn file_state(fs: &dyn ServerFs, layout: Option<&WorldLayout>) -> FileStat
             }
         }
     }
-    for e in json_list(fs, "banned-players.json").await {
+    for e in json_list(fs, &info.list_path("banned-players.json")).await {
         if let Some(u) = e["uuid"].as_str().and_then(parse_uuid) {
             s.bans.insert(
                 u,
@@ -187,7 +212,8 @@ async fn file_state(fs: &dyn ServerFs, layout: Option<&WorldLayout>) -> FileStat
             }
         }
     }
-    if let Some(layout) = layout
+    if include_files
+        && let Some(layout) = layout
         && let Ok(Some(entries)) = fs.list(&layout.player_data).await
     {
         for e in entries {
@@ -201,7 +227,8 @@ async fn file_state(fs: &dyn ServerFs, layout: Option<&WorldLayout>) -> FileStat
 
 /// `2026-11-12 07:50:09 +0200` (a month after the login, like the game writes it) → login time.
 fn login_from_expiry(s: &str) -> Option<i64> {
-    let expires = chrono::DateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S %z").ok()?;
+    // Pumpkin writes an RFC 3339 time
+    let expires = parse_ban_date(s).or_else(|| chrono::DateTime::parse_from_rfc3339(s).ok())?;
     let login = expires.checked_sub_months(chrono::Months::new(1))?;
     // the month may cross a daylight saving change (the game counts it in local time): never in the future
     Some(login.timestamp_millis().min(chrono::Utc::now().timestamp_millis()))
@@ -220,10 +247,10 @@ fn summary_from_live(p: &Value) -> Option<PlayerSummary> {
         op_level: p["op"].as_bool().and_then(|o| o.then_some(4)),
         whitelisted: p["whitelisted"].as_bool().unwrap_or(false),
         banned: None,
-        last_seen: Some(chrono::Utc::now().timestamp_millis()),
-        last_played: Some(chrono::Utc::now().timestamp_millis()),
+        last_seen: None,
+        last_played: None,
         data_updated: None,
-        last_online: Some(chrono::Utc::now().timestamp_millis()),
+        last_online: None,
         has_data: true,
         gamemode: p["gamemode"].as_str().map(str::to_string),
         health: p["health"].as_f64(),
@@ -251,7 +278,7 @@ pub fn is_texture_url(url: &str) -> bool {
 pub async fn list(ctx: &Ctx) -> anyhow::Result<PlayerList> {
     let info = ctx.info(false).await?;
     let layout = info.layout.clone();
-    let files = file_state(&ctx.fs, layout.as_ref()).await;
+    let files = file_state(&ctx.fs, &info, true).await;
 
     let mut plugin_error = info.plugin_error.clone();
     let mut server_info = None;
@@ -302,9 +329,12 @@ pub async fn list(ctx: &Ctx) -> anyhow::Result<PlayerList> {
                     s.dimension = Some(l.canonical_dimension(d));
                 }
                 let entry = players.entry(s.uuid).or_default();
-                let (last_seen, has_data, data_updated) = (entry.last_seen, entry.has_data, entry.data_updated);
+                let (last_seen, last_played, last_online, has_data, data_updated) =
+                    (entry.last_seen, entry.last_played, entry.last_online, entry.has_data, entry.data_updated);
                 *entry = PlayerSummary {
                     last_seen: s.last_seen.or(last_seen),
+                    last_played: s.last_played.or(last_played),
+                    last_online: s.last_online.or(last_online),
                     has_data: has_data || s.has_data,
                     data_updated,
                     ..s
@@ -377,31 +407,44 @@ pub fn player_file(layout: &WorldLayout, uuid: uuid::Uuid) -> String {
 }
 
 pub async fn load_saved(ctx: &Ctx, uuid: uuid::Uuid) -> anyhow::Result<Option<(Compound, nbt::Compression, i64)>> {
+    load_saved_with_mtime(ctx, uuid, None).await
+}
+
+async fn load_saved_with_mtime(ctx: &Ctx, uuid: uuid::Uuid, known_mtime: Option<i64>) -> anyhow::Result<Option<(Compound, nbt::Compression, i64)>> {
     let layout = ctx.layout().await?;
     let path = player_file(&layout, uuid);
-    let Some(bytes) = ctx.fs.read(&path, 64 * 1024 * 1024).await? else {
+    let Some(bytes) = ctx.fs.read(&path, 8 * 1024 * 1024).await? else {
         return Ok(None);
     };
-    let compression = nbt::detect_compression(&bytes);
-    let (_, root) = nbt::read_root(&bytes)?;
-    let mtime = ctx
-        .fs
-        .list(&layout.player_data)
-        .await
-        .ok()
-        .flatten()
-        .and_then(|e| e.into_iter().find(|e| e.name == format!("{uuid}.dat")).map(|e| e.modified))
-        .unwrap_or_default();
+    let (compression, root) = tokio::task::spawn_blocking(move || -> anyhow::Result<(nbt::Compression, Compound)> {
+        let compression = nbt::detect_compression(&bytes);
+        let (_, root) = nbt::read_root_with_limit(&bytes, 8 * 1024 * 1024, 32 * 1024 * 1024)?;
+        Ok((compression, root))
+    })
+    .await??;
+    let mtime = match known_mtime {
+        Some(m) => m,
+        None => ctx
+            .fs
+            .list(&layout.player_data)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|e| e.into_iter().find(|e| e.name == format!("{uuid}.dat")).map(|e| e.modified))
+            .unwrap_or_default(),
+    };
     Ok(Some((root, compression, mtime)))
 }
 
 async fn save_saved(ctx: &Ctx, uuid: uuid::Uuid, root: &Compound, compression: nbt::Compression) -> anyhow::Result<()> {
     let layout = ctx.layout().await?;
     let path = player_file(&layout, uuid);
-    if let Some(old) = ctx.fs.read(&path, 64 * 1024 * 1024).await? {
+    if let Some(old) = ctx.fs.read(&path, 8 * 1024 * 1024).await? {
         ctx.fs.write(&format!("{path}_old"), old).await?;
     }
-    let bytes = nbt::write_root("", root, if compression == nbt::Compression::None { nbt::Compression::Gzip } else { compression })?;
+    let root = root.clone();
+    let comp = if compression == nbt::Compression::None { nbt::Compression::Gzip } else { compression };
+    let bytes = tokio::task::spawn_blocking(move || nbt::write_root("", &root, comp)).await??;
     ctx.fs.write(&path, bytes).await
 }
 
@@ -426,7 +469,8 @@ pub async fn online_state(ctx: &Ctx, uuid: uuid::Uuid, plugin_players: Option<&[
         Ok(p) if sample_complete(&p) => OnlineState::Offline,
         Ok(_) => match crate::online::players(ctx).await {
             Some(list) => {
-                let name = json_list(&ctx.fs, "usercache.json")
+                let cache = ctx.info(false).await.map(|i| i.list_path("usercache.json")).unwrap_or_else(|_| "usercache.json".into());
+                let name = json_list(&ctx.fs, &cache)
                     .await
                     .into_iter()
                     .find(|e| e["uuid"].as_str().and_then(parse_uuid) == Some(uuid))
@@ -446,7 +490,8 @@ fn sample_complete(p: &ping::PingResult) -> bool {
 }
 
 pub(crate) async fn server_running(ctx: &Ctx) -> bool {
-    matches!(ctx.client.get_servers_server(ctx.uuid()).await, Ok(s) if matches!(s.state, wings_api::ServerState::Running | wings_api::ServerState::Starting))
+    // Stopping also counts as active: the server writes its files once more during shutdown.
+    matches!(ctx.client.get_servers_server(ctx.uuid()).await, Ok(s) if !matches!(s.state, wings_api::ServerState::Offline))
 }
 
 /// Item from the plugin: `{"nbt": "<base64 NBT>"}` (Paper) or `{"item": "id[components]", "count": n}`.
@@ -454,12 +499,13 @@ fn live_item(v: &Value, slot: Option<i32>, dv: i32) -> Option<ItemView> {
     if let Some(b64) = v["nbt"].as_str() {
         let bytes = base64::engine::general_purpose::STANDARD.decode(b64).ok()?;
         let (_, root) = nbt::read_root(&bytes).ok()?;
-        return Some(item::view(&root, slot));
+        let item_dv = root.get_i64("DataVersion").map(|n| n as i32).unwrap_or(dv);
+        return Some(item::view(&root, slot, item_dv));
     }
     let s = v["item"].as_str()?;
     let count = v["count"].as_i64().unwrap_or(1) as i32;
     let c = item::from_command_string(s, count, dv).ok()?;
-    Some(item::view(&c, slot))
+    Some(item::view(&c, slot, dv))
 }
 
 fn live_items(v: &Value, dv: i32) -> Vec<ItemView> {
@@ -536,22 +582,8 @@ fn live_view(v: &Value, dv: i32) -> anyhow::Result<PlayerView> {
 pub async fn detail(ctx: &Ctx, uuid: uuid::Uuid) -> anyhow::Result<PlayerDetail> {
     let info = ctx.info(false).await?;
     let dv = info.data_version.unwrap_or(item::DV_NBT_TEXT);
-    let files = file_state(&ctx.fs, info.layout.as_ref()).await;
 
-    let mut summary = PlayerSummary {
-        uuid,
-        name: files.names.get(&uuid).cloned(),
-        op_level: files.ops.get(&uuid).copied(),
-        whitelisted: files.whitelist.contains_key(&uuid),
-        banned: files.bans.get(&uuid).cloned(),
-        last_seen: files.files.get(&uuid).copied(),
-        last_played: files.logins.get(&uuid).copied().filter(|_| files.files.contains_key(&uuid)),
-        data_updated: files.files.get(&uuid).copied(),
-        has_data: files.files.contains_key(&uuid),
-        ..Default::default()
-    };
-
-    // live first
+    // live first (avoids listing the whole playerdata directory on 1 Hz online polls)
     let plugin_players = ctx.bridge("players", json!({})).await.ok().map(|v| v["players"].as_array().cloned().unwrap_or_default());
     let plugin = plugin_players.is_some();
     let state = online_state(ctx, uuid, plugin_players.as_deref()).await;
@@ -570,6 +602,21 @@ pub async fn detail(ctx: &Ctx, uuid: uuid::Uuid) -> anyhow::Result<PlayerDetail>
     } else {
         None
     };
+
+    let files = file_state(&ctx.fs, &info, live_view_json.is_none()).await;
+    let mut summary = PlayerSummary {
+        uuid,
+        name: files.names.get(&uuid).cloned(),
+        op_level: files.ops.get(&uuid).copied(),
+        whitelisted: files.whitelist.contains_key(&uuid),
+        banned: files.bans.get(&uuid).cloned(),
+        last_seen: files.files.get(&uuid).copied(),
+        last_played: files.logins.get(&uuid).copied().filter(|_| files.files.contains_key(&uuid)),
+        data_updated: files.files.get(&uuid).copied(),
+        has_data: files.files.contains_key(&uuid),
+        ..Default::default()
+    };
+
     if let Some(v) = live_view_json {
         crate::last_live::remember(&ctx.state, ctx.uuid(), uuid, &v);
         let mut view = live_view(&v, dv)?;
@@ -607,7 +654,11 @@ pub async fn detail(ctx: &Ctx, uuid: uuid::Uuid) -> anyhow::Result<PlayerDetail>
     }
     summary.online = state == OnlineState::Online;
 
-    let saved = if info.layout.is_some() { load_saved(ctx, uuid).await? } else { None };
+    let saved = if info.layout.is_some() {
+        load_saved_with_mtime(ctx, uuid, files.files.get(&uuid).copied()).await?
+    } else {
+        None
+    };
     let (data, saved_at) = match saved {
         Some((root, _, mtime)) => {
             let mut v = PlayerView::from_nbt(uuid, &root);
@@ -651,7 +702,7 @@ pub async fn detail(ctx: &Ctx, uuid: uuid::Uuid) -> anyhow::Result<PlayerDetail>
     };
     // only a logout time was stored (the player's page was opened, but the panel never saw them online)
     let last_live = last_live.filter(|v| v.as_object().is_some_and(|o| !o.is_empty()));
-    summary.last_online = if summary.online { Some(chrono::Utc::now().timestamp_millis()) } else { last_live_at };
+    summary.last_online = if summary.online { None } else { last_live_at };
     // the game's logout time (Bukkit and Paper write it), for the list, which doesn't read player files
     if !summary.online
         && let Some(logout) = data.as_ref().and_then(|d| d.last_played).filter(|&t| t <= chrono::Utc::now().timestamp_millis())
@@ -687,6 +738,30 @@ pub async fn detail(ctx: &Ctx, uuid: uuid::Uuid) -> anyhow::Result<PlayerDetail>
     })
 }
 
+/// What a player carries right now (inventory, armor, off hand, ender chest), for a snapshot before
+/// a change: from the helper while they are online, else from the player file. The source is
+/// `live` or `saved` (an online player without the helper: the file can be some minutes old).
+pub async fn storage(ctx: &Ctx, uuid: uuid::Uuid) -> anyhow::Result<Option<(PlayerView, &'static str)>> {
+    let plugin_players = ctx.bridge("players", json!({})).await.ok().map(|v| v["players"].as_array().cloned().unwrap_or_default());
+    let state = online_state(ctx, uuid, plugin_players.as_deref()).await;
+    let mut source = "saved";
+    if state == OnlineState::Online && plugin_players.is_some() {
+        match ctx.bridge("player", json!({ "uuid": uuid })).await {
+            Ok(v) => {
+                let dv = ctx.info(false).await?.data_version.unwrap_or(item::DV_NBT_TEXT);
+                return Ok(Some((live_view(&v, dv)?, "live")));
+            }
+            // the helper mod: it saves the player, the file is read
+            Err(e) if is_unsupported(&e) => {
+                ctx.bridge("player.save", json!({ "uuid": uuid })).await.map_err(anyhow::Error::from)?;
+                source = "live";
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(load_saved(ctx, uuid).await?.map(|(root, _, _)| (PlayerView::from_nbt(uuid, &root), source)))
+}
+
 /// Frozen and muted from the helper's `state.json`, which it keeps for offline players too.
 async fn moderation_state(ctx: &Ctx, uuid: uuid::Uuid) -> (Option<bool>, Option<bool>) {
     let Some(state) = fs::read_json::<Value>(&ctx.fs, "plugins/CalagopusMcManager/state.json").await else {
@@ -714,8 +789,15 @@ fn mc_name(name: &str) -> anyhow::Result<&str> {
 }
 
 fn is_unsupported(e: &crate::bridge::BridgeError) -> bool {
-    let m = e.to_string().to_lowercase();
-    m.contains("unsupported") || m.contains("unknown inventory op") || m.contains("not supported")
+    match e {
+        crate::bridge::BridgeError::Unsupported(_) => true,
+        // helpers from before the error codes
+        crate::bridge::BridgeError::Remote(m) => {
+            let m = m.to_lowercase();
+            m.contains("unsupported") || m.contains("unknown inventory op")
+        }
+        _ => false,
+    }
 }
 
 /// Edits an online player through their file: the plugin saves them (`saveData`), the panel changes
@@ -747,12 +829,15 @@ pub async fn update(ctx: &Ctx, uuid: uuid::Uuid, name: Option<&str>, patch: &Pla
             // things the plugin has no handler for: through the player file and loadData()
             Err(e) if is_unsupported(&e) => {
                 let patch = patch.clone();
-                edit_loaded(ctx, uuid, move |root| {
-                    patch.apply(root);
-                    Ok(())
-                })
-                .await
-                .map_err(|_| anyhow::anyhow!("{e}"))?;
+                edit_loaded(ctx, uuid, move |root| patch.apply(root))
+                    .await
+                    .map_err(|err| {
+                        if err.downcast_ref::<crate::bridge::BridgeError>().is_some_and(is_unsupported) {
+                            anyhow::anyhow!("{e}")
+                        } else {
+                            err
+                        }
+                    })?;
                 Ok(EditResult { channel: "plugin" })
             }
             Err(e) => Err(e.into()),
@@ -772,7 +857,7 @@ pub async fn update(ctx: &Ctx, uuid: uuid::Uuid, name: Option<&str>, patch: &Pla
             {
                 anyhow::bail!("unknown dimension {}", l.dimension);
             }
-            patch.apply(&mut root);
+            patch.apply(&mut root)?;
             save_saved(ctx, uuid, &root, compression).await?;
             Ok(EditResult { channel: "file" })
         }
@@ -791,14 +876,21 @@ pub async fn update(ctx: &Ctx, uuid: uuid::Uuid, name: Option<&str>, patch: &Pla
                 cmds.push(format!("xp set {name} {} points", (p * xp_for_level(level) as f32).floor() as i32));
             }
             if let Some(l) = &patch.location {
+                if !item::is_resource_location(&l.dimension) {
+                    anyhow::bail!("moving an online player to {} needs the helper plugin", l.dimension);
+                }
                 let rot = l.yaw.map(|y| format!(" {y} 0")).unwrap_or_default();
                 cmds.push(format!("execute in {} run tp {name} {} {} {}{rot}", l.dimension, l.x, l.y, l.z));
             }
             if let Some(effects) = &patch.effects {
                 cmds.push(format!("effect clear {name}"));
                 for e in effects {
+                    let id = item::normalize_id(&e.id);
+                    if !item::is_resource_location(&id) {
+                        anyhow::bail!("invalid effect id: {}", e.id);
+                    }
                     let secs = if e.duration < 0 { "infinite".to_string() } else { (e.duration / 20).max(1).to_string() };
-                    cmds.push(format!("effect give {name} {} {secs} {} {}", e.id, e.amplifier, !e.show_particles));
+                    cmds.push(format!("effect give {name} {id} {secs} {} {}", e.amplifier, !e.show_particles));
                 }
             }
             for (field, set) in [
@@ -853,16 +945,56 @@ fn plugin_item(compound: &Compound, dv: i32) -> anyhow::Result<Value> {
     }))
 }
 
-pub async fn inventory(ctx: &Ctx, uuid: uuid::Uuid, name: Option<&str>, ops: &[InventoryOp]) -> anyhow::Result<EditResult> {
+type AsyncLock = std::sync::Arc<tokio::sync::Mutex<()>>;
+type KeyedLocks<K> = LazyLock<Mutex<HashMap<K, AsyncLock>>>;
+
+/// Serializes inventory edits for the same player on the same server.
+static INVENTORY_LOCKS: KeyedLocks<(uuid::Uuid, uuid::Uuid)> = LazyLock::new(Default::default);
+
+pub async fn inventory(
+    ctx: &Ctx,
+    uuid: uuid::Uuid,
+    name: Option<&str>,
+    ops: &[InventoryOp],
+    expect: Option<&HashMap<String, String>>,
+) -> anyhow::Result<EditResult> {
     if ops.len() > 128 {
         anyhow::bail!("too many operations");
     }
+    let lock = {
+        let mut map = INVENTORY_LOCKS.lock();
+        if map.len() > 2048 {
+            map.retain(|_, v| std::sync::Arc::strong_count(v) > 1);
+        }
+        map.entry((ctx.uuid(), uuid)).or_default().clone()
+    };
+    let _inv_guard = lock.lock().await;
     let info = ctx.info(false).await?;
     let dv = info.data_version.unwrap_or(item::DV_NBT_TEXT);
     let plugin_players = ctx.bridge("players", json!({})).await.ok().map(|v| v["players"].as_array().cloned().unwrap_or_default());
     let state = online_state(ctx, uuid, plugin_players.as_deref()).await;
     match (state, plugin_players.is_some()) {
         (OnlineState::Online, true) => {
+            if let Some(exp) = expect
+                && !exp.is_empty()
+            {
+                match ctx.bridge("player", json!({ "uuid": uuid })).await {
+                    Ok(v) => {
+                        let view = live_view(&v, dv)?;
+                        check_expect(&view, exp)?;
+                    }
+                    Err(e) if is_unsupported(&e) => {
+                        // helper mod: save the live player first so the precondition checks fresh slots
+                        if ctx.bridge("player.save", json!({ "uuid": uuid, "force": true })).await.is_ok()
+                            && let Some((root, _, _)) = load_saved(ctx, uuid).await?
+                        {
+                            let view = PlayerView::from_nbt(uuid, &root);
+                            check_expect(&view, exp)?;
+                        }
+                    }
+                    Err(_) => {}
+                }
+            }
             let mut out = Vec::new();
             for op in ops {
                 out.push(match op {
@@ -889,7 +1021,22 @@ pub async fn inventory(ctx: &Ctx, uuid: uuid::Uuid, name: Option<&str>, ops: &[I
                 Ok(_) => Ok(EditResult { channel: "plugin" }),
                 Err(e) if is_unsupported(&e) => {
                     let ops = ops.to_vec();
-                    edit_loaded(ctx, uuid, move |root| player::apply_inventory_ops(root, &ops)).await.map_err(|_| anyhow::anyhow!("{e}"))?;
+                    let expect_owned = expect.cloned();
+                    edit_loaded(ctx, uuid, move |root| {
+                        if let Some(exp) = &expect_owned {
+                            let view = PlayerView::from_nbt(uuid, root);
+                            check_expect(&view, exp)?;
+                        }
+                        player::apply_inventory_ops(root, &ops)
+                    })
+                    .await
+                    .map_err(|err| {
+                        if err.downcast_ref::<crate::bridge::BridgeError>().is_some_and(is_unsupported) {
+                            anyhow::anyhow!("{e}")
+                        } else {
+                            err
+                        }
+                    })?;
                     Ok(EditResult { channel: "plugin" })
                 }
                 Err(e) => Err(e.into()),
@@ -897,6 +1044,12 @@ pub async fn inventory(ctx: &Ctx, uuid: uuid::Uuid, name: Option<&str>, ops: &[I
         }
         (OnlineState::Offline, _) => {
             let (mut root, compression, _) = load_saved(ctx, uuid).await?.ok_or_else(|| anyhow::anyhow!("this player has no saved data"))?;
+            if let Some(exp) = expect
+                && !exp.is_empty()
+            {
+                let view = PlayerView::from_nbt(uuid, &root);
+                check_expect(&view, exp)?;
+            }
             player::apply_inventory_ops(&mut root, ops)?;
             save_saved(ctx, uuid, &root, compression).await?;
             Ok(EditResult { channel: "file" })
@@ -911,6 +1064,9 @@ pub async fn inventory(ctx: &Ctx, uuid: uuid::Uuid, name: Option<&str>, ops: &[I
                         let with = match spec {
                             Some(spec) => match item::build(spec, dv)? {
                                 Some(c) => {
+                                    if !item::command_safe(&c) {
+                                        anyhow::bail!("this item can't be given through the console; install the helper plugin");
+                                    }
                                     let count = c.get_i64("count").or_else(|| c.get_i64("Count")).unwrap_or(1);
                                     format!("{} {count}", item::to_command_string(&c))
                                 }
@@ -1048,14 +1204,45 @@ impl PlayerAction {
     }
 }
 
-pub(crate) fn now_ban_date() -> String {
-    chrono::Local::now().format("%Y-%m-%d %H:%M:%S %z").to_string()
+const BAN_DATE: &str = "%Y-%m-%d %H:%M:%S %z";
+/// Pumpkin writes the offset right behind the time, with a colon.
+const BAN_DATE_PUMPKIN: &str = "%Y-%m-%d %H:%M:%S%:z";
+
+/// A date of a ban list, as vanilla (`2026-10-15 12:00:00 +0200`) or Pumpkin
+/// (`2026-10-15 12:00:00+02:00`) writes it.
+pub(crate) fn parse_ban_date(s: &str) -> Option<chrono::DateTime<chrono::FixedOffset>> {
+    chrono::DateTime::parse_from_str(s, BAN_DATE).or_else(|_| chrono::DateTime::parse_from_str(s, BAN_DATE_PUMPKIN)).ok()
 }
 
-async fn edit_json_list(ctx: &Ctx, file: &str, f: impl FnOnce(&mut Vec<Value>)) -> anyhow::Result<()> {
-    let mut list = json_list(&ctx.fs, file).await;
+/// A ban list date the way this server reads it: Pumpkin refuses the vanilla form.
+pub(crate) fn ban_date<Tz: chrono::TimeZone>(at: chrono::DateTime<Tz>, pumpkin: bool) -> String
+where
+    Tz::Offset: std::fmt::Display,
+{
+    at.format(if pumpkin { BAN_DATE_PUMPKIN } else { BAN_DATE }).to_string()
+}
+
+pub(crate) fn now_ban_date(pumpkin: bool) -> String {
+    ban_date(chrono::Local::now(), pumpkin)
+}
+
+/// Serializes stopped-server writes to `ops.json`, `whitelist.json`, `banned-players.json` per server.
+static LIST_LOCKS: KeyedLocks<(uuid::Uuid, &'static str)> = LazyLock::new(Default::default);
+
+async fn edit_json_list(ctx: &Ctx, file: &'static str, f: impl FnOnce(&mut Vec<Value>)) -> anyhow::Result<()> {
+    let lock = {
+        let mut map = LIST_LOCKS.lock();
+        if map.len() > 2048 {
+            map.retain(|_, v| std::sync::Arc::strong_count(v) > 1);
+        }
+        map.entry((ctx.uuid(), file)).or_default().clone()
+    };
+    let _guard = lock.lock().await;
+    // only a missing/empty file starts empty; a read or parse error must abort instead of wiping the list
+    let path = ctx.info(false).await?.list_path(file);
+    let mut list = fs::read_json_strict::<Vec<Value>>(&ctx.fs, &path).await?.unwrap_or_default();
     f(&mut list);
-    ctx.fs.write(file, serde_json::to_vec_pretty(&list)?).await
+    ctx.fs.write(&path, serde_json::to_vec_pretty(&list)?).await
 }
 
 /// The uuid offline-mode servers give a name (`OfflinePlayer:<name>`, version 3).
@@ -1118,17 +1305,40 @@ async fn offline_patch(ctx: &Ctx, uuid: uuid::Uuid, action: &PlayerAction) -> an
     Ok(Some(patch))
 }
 
+fn sanitize_action(action: &PlayerAction) -> anyhow::Result<PlayerAction> {
+    let clean = |v: &Value| -> anyhow::Result<Value> {
+        crate::chat::sanitize_component(v, 0)
+            .filter(|c| c.to_string().len() <= 16 * 1024)
+            .ok_or_else(|| anyhow::anyhow!("message: invalid text component"))
+    };
+    Ok(match action {
+        PlayerAction::Message { message } => PlayerAction::Message { message: clean(message)? },
+        PlayerAction::ActionBar { message } => PlayerAction::ActionBar { message: clean(message)? },
+        PlayerAction::Title { title, subtitle, fade_in, stay, fade_out } => PlayerAction::Title {
+            title: clean(title)?,
+            subtitle: subtitle.as_ref().map(clean).transpose()?,
+            fade_in: *fade_in,
+            stay: *stay,
+            fade_out: *fade_out,
+        },
+        other => other.clone(),
+    })
+}
+
 pub async fn action(ctx: &Ctx, uuid: uuid::Uuid, name: Option<&str>, action: &PlayerAction) -> anyhow::Result<EditResult> {
+    let action = sanitize_action(action)?;
+    let action = &action;
     if let Some(patch) = offline_patch(ctx, uuid, action).await? {
         return update(ctx, uuid, name, &patch).await;
     }
     // the plugin can do everything, for online and offline players
     match ctx.bridge("player.action", json!({ "uuid": uuid, "name": name, "action": action })).await {
         Ok(_) => return Ok(EditResult { channel: "plugin" }),
-        // an older helper without this action: the console can still do it
-        Err(crate::bridge::BridgeError::Remote(e)) if e.contains("unsupported action") || e.contains("not supported by the helper mod") => {}
-        Err(crate::bridge::BridgeError::Remote(e)) => anyhow::bail!(e),
-        Err(_) => {}
+        // no helper, one without this action, or a server that never got to it: the console can
+        // still do it
+        Err(e) if e.may_fall_back() => {}
+        // also when nobody knows whether the helper ran it: a second kill or strike is no fallback
+        Err(e) => anyhow::bail!("{e}"),
     }
 
     let running = server_running(ctx).await;
@@ -1191,14 +1401,15 @@ pub async fn action(ctx: &Ctx, uuid: uuid::Uuid, name: Option<&str>, action: &Pl
             edit_json_list(ctx, "whitelist.json", |l| l.retain(|e| e["uuid"].as_str().and_then(parse_uuid) != Some(uuid))).await?
         }
         PlayerAction::Ban { reason, duration_minutes } => {
+            let pumpkin = ctx.info(false).await.is_ok_and(|i| i.is_pumpkin());
             let expires = match duration_minutes {
-                Some(m) => (chrono::Local::now() + chrono::Duration::minutes(*m as i64)).format("%Y-%m-%d %H:%M:%S %z").to_string(),
+                Some(m) => ban_date(chrono::Local::now() + chrono::Duration::minutes(*m as i64), pumpkin),
                 None => "forever".into(),
             };
             let reason = reason.clone().unwrap_or_else(|| "Banned by an operator.".into());
             edit_json_list(ctx, "banned-players.json", |l| {
                 l.retain(|e| e["uuid"].as_str().and_then(parse_uuid) != Some(uuid));
-                l.push(json!({ "uuid": uuid, "name": name_value, "created": now_ban_date(), "source": "Panel", "expires": expires, "reason": reason }));
+                l.push(json!({ "uuid": uuid, "name": name_value, "created": now_ban_date(pumpkin), "source": "Panel", "expires": expires, "reason": reason }));
             })
             .await?
         }
@@ -1389,6 +1600,14 @@ struct RankCache {
 
 static RANKS: std::sync::LazyLock<parking_lot::Mutex<HashMap<uuid::Uuid, RankCache>>> = std::sync::LazyLock::new(Default::default);
 const RANK_TTL: std::time::Duration = std::time::Duration::from_secs(60);
+const MAX_RANK_CACHE: usize = 512;
+
+/// Drops expired rank caches and idle per-player/per-list locks.
+pub fn reap_caches() {
+    RANKS.lock().retain(|_, c| c.at.elapsed() < RANK_TTL);
+    INVENTORY_LOCKS.lock().retain(|_, l| std::sync::Arc::strong_count(l) > 1);
+    LIST_LOCKS.lock().retain(|_, l| std::sync::Arc::strong_count(l) > 1);
+}
 
 async fn ranks(ctx: &Ctx, uuids: &[uuid::Uuid]) -> HashMap<uuid::Uuid, Rank> {
     let wanted: Vec<uuid::Uuid> = {
@@ -1408,6 +1627,14 @@ async fn ranks(ctx: &Ctx, uuids: &[uuid::Uuid]) -> HashMap<uuid::Uuid, Rank> {
     }
     let reply = ctx.bridge("luckperms.lookup", json!({ "uuids": wanted.iter().map(|u| u.to_string()).collect::<Vec<_>>() })).await;
     let mut cache = RANKS.lock();
+    if cache.len() >= MAX_RANK_CACHE && !cache.contains_key(&ctx.uuid()) {
+        cache.retain(|_, c| c.at.elapsed() < RANK_TTL);
+        if cache.len() >= MAX_RANK_CACHE
+            && let Some(oldest) = cache.iter().min_by_key(|(_, c)| c.at).map(|(k, _)| *k)
+        {
+            cache.remove(&oldest);
+        }
+    }
     let fresh = cache.get(&ctx.uuid()).is_some_and(|c| c.at.elapsed() < RANK_TTL);
     let entry = cache.entry(ctx.uuid()).or_insert_with(|| RankCache {
         at: std::time::Instant::now(),

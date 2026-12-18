@@ -21,6 +21,11 @@ const VOLATILE: &[&str] = &["pos", "yaw", "pitch", "ping", "health", "food", "sa
 /// Last write per server and player: when, and the non-volatile part that was written.
 type Written = HashMap<(uuid::Uuid, uuid::Uuid), (Instant, Value)>;
 static WRITTEN: LazyLock<Mutex<Written>> = LazyLock::new(Default::default);
+/// Per-server write budget so a rogue helper cannot flood the database with invented players.
+static RATE: LazyLock<Mutex<HashMap<uuid::Uuid, (Instant, u32)>>> = LazyLock::new(Default::default);
+const MAX_PAYLOAD_BYTES: usize = 64 * 1024;
+const MAX_WRITES_PER_MIN: u32 = 500;
+const MAX_WRITTEN_ENTRIES: usize = 8192;
 
 fn stored(data: &Value) -> Option<serde_json::Map<String, Value>> {
     let mut o = data.as_object()?.clone();
@@ -39,15 +44,39 @@ fn significant(o: &serde_json::Map<String, Value>) -> Value {
 /// Runs in the background and never fails the request.
 pub fn remember(state: &shared::State, server: uuid::Uuid, player: uuid::Uuid, data: &Value) {
     let Some(o) = stored(data) else { return };
+    let json = Value::Object(o.clone()).to_string();
+    if json.len() > MAX_PAYLOAD_BYTES {
+        return;
+    }
     let key = (server, player);
     let sig = significant(&o);
     {
         let mut written = WRITTEN.lock();
+        if written.len() >= MAX_WRITTEN_ENTRIES {
+            written.retain(|_, (at, _)| at.elapsed() < Duration::from_secs(300));
+            if written.len() >= MAX_WRITTEN_ENTRIES {
+                written.clear();
+            }
+        }
         if let Some((at, last)) = written.get(&key)
             && at.elapsed() < WRITE_EVERY
             && sig.as_object().is_some_and(|s| s.iter().all(|(k, v)| last.get(k) == Some(v)))
         {
             return;
+        }
+        {
+            let mut rate = RATE.lock();
+            if rate.len() > 2048 {
+                rate.retain(|_, (at, _)| at.elapsed() < Duration::from_secs(60));
+            }
+            let entry = rate.entry(server).or_insert_with(|| (Instant::now(), 0));
+            if entry.0.elapsed() >= Duration::from_secs(60) {
+                *entry = (Instant::now(), 0);
+            }
+            if entry.1 >= MAX_WRITES_PER_MIN {
+                return;
+            }
+            entry.1 += 1;
         }
         let merged = match written.get(&key) {
             Some((_, Value::Object(last))) => {
@@ -60,7 +89,6 @@ pub fn remember(state: &shared::State, server: uuid::Uuid, player: uuid::Uuid, d
         written.insert(key, (Instant::now(), merged));
     }
     let state = state.clone();
-    let json = Value::Object(o).to_string();
     tokio::spawn(async move {
         let result = sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"INSERT INTO "{TABLE}" (server_uuid, player_uuid, data, updated) VALUES ($1, $2, $3, $4)
@@ -120,6 +148,23 @@ pub async fn seen(state: &shared::State, server: uuid::Uuid) -> HashMap<uuid::Uu
         .await
         .unwrap_or_default();
     rows.iter().filter_map(|r| Some((r.try_get("player_uuid").ok()?, r.try_get("updated").ok()?))).collect()
+}
+
+/// Strips IP addresses from entries older than `ip_days` and removes stale rows older than `row_days`.
+pub async fn prune(state: &shared::State, ip_days: i64, row_days: i64) -> anyhow::Result<()> {
+    let ip_cutoff = (chrono::Utc::now() - chrono::Duration::days(ip_days)).timestamp_millis();
+    let row_cutoff = (chrono::Utc::now() - chrono::Duration::days(row_days)).timestamp_millis();
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"UPDATE "{TABLE}" SET data = (data::jsonb - 'ip')::text WHERE updated < $1 AND data::jsonb ? 'ip'"#
+    )))
+    .bind(ip_cutoff)
+    .execute(state.database.write())
+    .await?;
+    sqlx::query(sqlx::AssertSqlSafe(format!(r#"DELETE FROM "{TABLE}" WHERE updated < $1"#)))
+        .bind(row_cutoff)
+        .execute(state.database.write())
+        .await?;
+    Ok(())
 }
 
 #[cfg(test)]

@@ -88,6 +88,8 @@ export function ImportWorldButton({ canNew, noMain = false }: { canNew: boolean;
   const client = useQueryClient();
   const { addToast } = useToast();
   const canFiles = useServerCan('files.create');
+  const canDelete = useServerCan('files.delete');
+  const canReplace = noMain || canDelete;
   const [opened, setOpened] = useState(false);
   const [file, setFile] = useState<File | null>(null);
   const [mode, setMode] = useState<'new' | 'replace'>(canNew ? 'new' : 'replace');
@@ -99,7 +101,7 @@ export function ImportWorldButton({ canNew, noMain = false }: { canNew: boolean;
   const input = useRef<HTMLInputElement>(null);
 
   const validName = /^[a-z0-9_-]{1,32}$/.test(name);
-  const ready = !!file && (mode === 'replace' || validName);
+  const ready = !!file && (mode === 'replace' ? canReplace : validName);
 
   const start = async () => {
     if (!file) return;
@@ -213,8 +215,15 @@ export function ImportWorldButton({ canNew, noMain = false }: { canNew: boolean;
               />
               <Radio
                 value='replace'
+                disabled={!canReplace}
                 label={t('worlds.transfer.modeReplace', {})}
-                description={noMain ? t('worlds.transfer.modeMainHelp', {}) : t('worlds.transfer.modeReplaceHelp', {})}
+                description={
+                  !canReplace
+                    ? t('worlds.needsDelete', {})
+                    : noMain
+                      ? t('worlds.transfer.modeMainHelp', {})
+                      : t('worlds.transfer.modeReplaceHelp', {})
+                }
               />
             </Stack>
           </Radio.Group>

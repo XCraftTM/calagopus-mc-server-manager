@@ -72,7 +72,7 @@ async fn full_stat(host: &str, port: u16) -> anyhow::Result<Vec<String>> {
     let mut handshake = vec![0xFE, 0xFD, 0x09];
     handshake.extend_from_slice(&session.to_be_bytes());
     socket.send(&handshake).await?;
-    let mut buf = vec![0u8; 8192];
+    let mut buf = vec![0u8; 65535];
     let n = socket.recv(&mut buf).await?;
     if n < 6 || buf[0] != 0x09 {
         anyhow::bail!("bad handshake");
@@ -90,7 +90,14 @@ async fn full_stat(host: &str, port: u16) -> anyhow::Result<Vec<String>> {
 fn parse_full_stat(data: &[u8]) -> anyhow::Result<Vec<String>> {
     const MARKER: &[u8] = b"\x01player_\x00\x00";
     let at = data.windows(MARKER.len()).position(|w| w == MARKER).ok_or_else(|| anyhow::anyhow!("no player section"))?;
-    Ok(data[at + MARKER.len()..]
+    let tail = &data[at + MARKER.len()..];
+    // a complete GameSpy 4 player list ends with an empty NUL-terminated string (`\x00` after the
+    // last name's `\x00`, or `\x00` alone when empty); refuse a truncated response so we fall back
+    let complete = tail.starts_with(b"\x00") || tail.windows(2).any(|w| w == b"\x00\x00");
+    if !complete {
+        anyhow::bail!("truncated query player list");
+    }
+    Ok(tail
         .split(|b| *b == 0)
         .take_while(|s| !s.is_empty())
         .map(|s| String::from_utf8_lossy(s).into_owned())
@@ -164,5 +171,8 @@ mod tests {
         let mut data = b"\x00\x00\x00\x00\x01splitnum\x00\x80\x00hostname\x00A Server\x00\x00".to_vec();
         data.extend_from_slice(b"\x01player_\x00\x00Steve\x00Alex\x00\x00");
         assert_eq!(parse_full_stat(&data).unwrap(), vec!["Steve", "Alex"]);
+        // D12: truncated packet without double-NUL terminator is rejected
+        let truncated = &data[..data.len() - 2];
+        assert!(parse_full_stat(truncated).is_err());
     }
 }

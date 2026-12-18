@@ -2,7 +2,8 @@
 name = "dev_xcrafttm_mcmanager"
 description = "Minecraft: Java Edition server manager: players, inventories, live data via an optional helper plugin."
 authors = ["XCraftTM"]
-version = "0.7.0"
+license = "GPL-3.0-only"
+version = "1.0.0"
 edition = { workspace = true }
 
 [dependencies]
@@ -37,6 +38,7 @@ zip = { version = "8.0.0", default-features = false, features = ["deflate"] }
 image = { version = "0.25.5", default-features = false, features = ["png"] }
 serde_norway = "0.9.42" # dropped from the panel workspace (it moved to serde-saphyr)
 toml = "1.0.1"
+zstd = { version = "0.14.0", default-features = false } # Pumpkin's region files
 urlencoding = { workspace = true }
 sha1 = "0.11.0"
 md-5 = "0.11.0"

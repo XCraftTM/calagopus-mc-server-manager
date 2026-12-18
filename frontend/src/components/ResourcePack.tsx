@@ -58,6 +58,7 @@ export default function ResourcePack() {
   const { addToast } = useToast();
   const canRestart = useServerCan('control.restart');
   const canUpload = useServerCan('files.create');
+  const canReadFiles = useServerCan('files.read-content');
   const key = qk(server, 'resource-pack');
   const { data, isLoading, error } = useQuery({
     queryKey: key,
@@ -66,29 +67,50 @@ export default function ResourcePack() {
   const [form, setForm] = useState({ url: '', sha1: '', required: false, prompt: '' });
   const [saving, setSaving] = useState(false);
   const [restart, setRestart] = useState(false);
+  const [stale, setStale] = useState(false);
   const [file, setFile] = useState<string | null>(null);
   const [hosting, setHosting] = useState(false);
   const [progress, setProgress] = useState<number | null>(null);
   const input = useRef<HTMLInputElement>(null);
+  const loadedBase = useRef<{ form: ReturnType<typeof formFrom>; sig: string } | null>(null);
+
+  const saved = loadedBase.current?.form ?? (data ? formFrom(data) : form);
+  const dirty =
+    loadedBase.current !== null &&
+    (form.url !== saved.url ||
+      form.sha1 !== saved.sha1 ||
+      form.required !== saved.required ||
+      form.prompt !== saved.prompt);
+  const dirtyRef = useRef(false);
+  dirtyRef.current = dirty;
 
   useEffect(() => {
     if (!data) return;
-    setForm(formFrom(data));
     if (!file && data.files.length) setFile(data.files[0].path);
+    const next = formFrom(data);
+    const sig = JSON.stringify(next);
+    if (loadedBase.current !== null && dirtyRef.current) {
+      if (sig !== loadedBase.current.sig) setStale(true);
+      return;
+    }
+    loadedBase.current = { form: next, sig };
+    setForm(next);
+    setStale(false);
   }, [data]);
 
   if (isLoading) return <Spinner.Centered />;
   if (error || !data) return <Alert color='red'>{httpErrorToHuman(error)}</Alert>;
 
-  // compared with the form as loaded: a prompt saved as a JSON string is shown (and edited) as its text
-  const saved = formFrom(data);
-  const dirty =
-    form.url !== saved.url ||
-    form.sha1 !== saved.sha1 ||
-    form.required !== saved.required ||
-    form.prompt !== saved.prompt;
+  const reloadFromServer = () => {
+    const next = formFrom(data);
+    loadedBase.current = { form: next, sig: JSON.stringify(next) };
+    setForm(next);
+    setStale(false);
+  };
   const done = async (needsRestart: boolean) => {
     setRestart(needsRestart);
+    loadedBase.current = null;
+    setStale(false);
     await client.invalidateQueries({ queryKey: key });
     client.invalidateQueries({ queryKey: qk(server, 'overview') });
   };
@@ -120,6 +142,16 @@ export default function ResourcePack() {
 
   return (
     <Stack>
+      {stale && (
+        <Alert color='yellow'>
+          <Group justify='space-between' gap='sm'>
+            <Text size='sm'>{t('common.changedOnDisk', {})}</Text>
+            <Button size='xs' variant='light' color='yellow' onClick={reloadFromServer}>
+              {t('common.reload', {})}
+            </Button>
+          </Group>
+        </Alert>
+      )}
       {restart && (
         <Alert color='yellow' title={t('quick.restartTitle', {})}>
           <Stack gap='xs'>
@@ -223,7 +255,7 @@ export default function ResourcePack() {
                     />
                     <Button
                       leftSection={<FontAwesomeIcon icon={faCloudArrowUp} />}
-                      disabled={!file}
+                      disabled={!file || !canReadFiles}
                       loading={hosting}
                       onClick={() => {
                         if (file) void host(file);
@@ -237,7 +269,7 @@ export default function ResourcePack() {
                   <Button
                     variant='light'
                     leftSection={<FontAwesomeIcon icon={faUpload} />}
-                    disabled={!canUpload || progress !== null}
+                    disabled={!canUpload || !canReadFiles || progress !== null}
                     onClick={() => input.current?.click()}
                   >
                     {t('content.pack.upload', {})}
@@ -337,7 +369,7 @@ export default function ResourcePack() {
               >
                 {t('common.save', {})}
               </Button>
-              <Button variant='default' disabled={!dirty || saving} onClick={() => setForm(saved)}>
+              <Button variant='default' disabled={!dirty || saving} onClick={reloadFromServer}>
                 {t('common.reset', {})}
               </Button>
             </Group>

@@ -94,9 +94,22 @@ async fn preview(ctx: &Ctx, url: &str, declared: &str) -> anyhow::Result<PackPre
     })
 }
 
-async fn hosted(fs: &dyn ServerFs) -> Option<(String, String)> {
+/// Only objects owned by this server under `assets/mcmanager/resourcepacks/<server>/<sha1>.zip`
+/// may be removed from panel storage, even if `.mcmanager/hosted-pack.json` was tampered with.
+fn valid_storage_path(server: uuid::Uuid, path: &str) -> bool {
+    let prefix = format!("{HOSTED}/{server}/");
+    let Some(rest) = path.strip_prefix(&prefix) else { return false };
+    let Some(stem) = rest.strip_suffix(".zip") else { return false };
+    stem.len() == 40 && stem.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+async fn hosted(fs: &dyn ServerFs, server: uuid::Uuid) -> Option<(String, String)> {
     let v: Value = fs::read_json(fs, HOSTED_FILE).await?;
-    Some((v["path"].as_str()?.to_string(), v["url"].as_str()?.to_string()))
+    let path = v["path"].as_str()?;
+    if !valid_storage_path(server, path) {
+        return None;
+    }
+    Some((path.to_string(), v["url"].as_str()?.to_string()))
 }
 
 pub async fn read(ctx: &Ctx) -> anyhow::Result<ServerPack> {
@@ -130,7 +143,7 @@ pub async fn read(ctx: &Ctx) -> anyhow::Result<ServerPack> {
         preview,
         preview_error,
         files,
-        hosted_url: hosted(fs).await.map(|(_, u)| u),
+        hosted_url: hosted(fs, ctx.uuid()).await.map(|(_, u)| u),
         hosting_allowed: ctx.settings.pack_hosting,
     })
 }
@@ -192,8 +205,7 @@ pub async fn write(ctx: &Ctx, s: &PackSettings) -> anyhow::Result<bool> {
     changes.insert("resource-pack-sha1".to_string(), s.sha1.trim().to_lowercase());
     changes.insert("require-resource-pack".to_string(), s.required.to_string());
     changes.insert("resource-pack-prompt".to_string(), prompt_value(&s.prompt));
-    let text = fs::read_string(fs, "server.properties", 256 * 1024).await?.unwrap_or_default();
-    fs.write("server.properties", crate::quick_settings::set_properties(&text, &changes).into_bytes()).await?;
+    crate::pumpkin::Settings::load(fs).await?.save(fs, &changes).await?;
     ctx.invalidate();
     Ok(crate::quick_settings::running(ctx).await)
 }
@@ -210,47 +222,69 @@ pub async fn host(ctx: &Ctx, file: &str) -> anyhow::Result<(String, String)> {
     let fs: &dyn ServerFs = &ctx.fs;
     let max = ctx.settings.max_resource_pack_mb as u64 * 1024 * 1024;
     // the contents API refuses archives: through a signed download
-    let bytes = crate::wings::download_file(&ctx.state, &ctx.server, &path, max).await?;
-    let check = bytes.clone();
-    let sha1 = tokio::task::spawn_blocking(move || -> anyhow::Result<String> {
-        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(&check)).map_err(|_| anyhow::anyhow!("not a zip file"))?;
+    let bytes = ctx.download(&path, max).await?.ok_or_else(|| anyhow::anyhow!("{path} does not exist"))?;
+    let (bytes, sha1) = tokio::task::spawn_blocking(move || -> anyhow::Result<(Vec<u8>, String)> {
+        use std::io::Read;
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).map_err(|_| anyhow::anyhow!("not a zip file"))?;
         let names: Vec<String> = (0..zip.len()).filter_map(|i| zip.by_index(i).ok().map(|f| f.name().to_string())).collect();
-        if !names.iter().any(|n| n.ends_with("pack.mcmeta") || n.contains("assets/")) {
-            anyhow::bail!("this zip is not a resource pack (no pack.mcmeta or assets folder)");
+        // require pack.mcmeta at the archive root (or inside one single top-level folder), not buried
+        // inside a world backup's `datapacks/bukkit/pack.mcmeta`
+        let mcmeta = names
+            .iter()
+            .find(|n| {
+                if *n == "pack.mcmeta" {
+                    true
+                } else if let Some(prefix) = n.strip_suffix("/pack.mcmeta") {
+                    !prefix.is_empty() && !prefix.contains('/')
+                } else {
+                    false
+                }
+            })
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("this zip is not a resource pack (no top-level pack.mcmeta)"))?;
+        let mut meta_bytes = Vec::new();
+        zip.by_name(&mcmeta)
+            .map_err(|_| anyhow::anyhow!("could not read pack.mcmeta"))?
+            .take(1024 * 1024 + 1)
+            .read_to_end(&mut meta_bytes)?;
+        let meta: Value = serde_json::from_slice(&meta_bytes).map_err(|_| anyhow::anyhow!("pack.mcmeta is not valid JSON"))?;
+        if !meta.get("pack").is_some_and(Value::is_object) {
+            anyhow::bail!("pack.mcmeta is missing the pack section");
         }
-        Ok(sha1_hex(&check))
+        let sha1 = sha1_hex(&bytes);
+        Ok((bytes, sha1))
     })
     .await??;
     let storage_path = format!("{HOSTED}/{}/{sha1}.zip", ctx.uuid());
     ctx.state.storage.store(&storage_path, std::io::Cursor::new(bytes), "application/zip").await?;
     let url = ctx.state.storage.retrieve_urls().await?.get_url(&storage_path);
     // the previous pack of this server goes
-    if let Some((old, _)) = hosted(fs).await
+    if let Some((old, _)) = hosted(fs, ctx.uuid()).await
         && old != storage_path
     {
         let _ = ctx.state.storage.remove(Some(&old)).await;
     }
     fs.create_dir(".mcmanager").await.ok();
     fs.write(HOSTED_FILE, serde_json::to_vec_pretty(&json!({ "path": storage_path, "url": url, "sha1": sha1, "source": path }))?).await?;
-    let current = read_settings(fs).await;
+    let current = read_settings(fs).await?;
     write(ctx, &PackSettings { url: url.clone(), sha1: sha1.clone(), required: current.0, prompt: current.1 }).await?;
     Ok((url, sha1))
 }
 
-async fn read_settings(fs: &dyn ServerFs) -> (bool, String) {
-    let props = crate::mc::world::read_properties(fs).await;
-    (props.get("require-resource-pack").is_some_and(|v| v == "true"), props.get("resource-pack-prompt").cloned().unwrap_or_default())
+async fn read_settings(fs: &dyn ServerFs) -> anyhow::Result<(bool, String)> {
+    let props = crate::mc::world::read_properties_strict(fs).await?;
+    Ok((props.get("require-resource-pack").is_some_and(|v| v == "true"), props.get("resource-pack-prompt").cloned().unwrap_or_default()))
 }
 
 /// Removes the hosted pack (and the server's pointer to it).
 pub async fn unhost(ctx: &Ctx) -> anyhow::Result<()> {
     let fs: &dyn ServerFs = &ctx.fs;
-    let Some((path, url)) = hosted(fs).await else { return Ok(()) };
+    let Some((path, url)) = hosted(fs, ctx.uuid()).await else { return Ok(()) };
     ctx.state.storage.remove(Some(&path)).await?;
     fs.delete(".mcmanager", &["hosted-pack.json".to_string()]).await?;
-    let props = crate::mc::world::read_properties(fs).await;
+    let props = crate::mc::world::read_properties_strict(fs).await?;
     if props.get("resource-pack").is_some_and(|u| u.trim() == url) {
-        let current = read_settings(fs).await;
+        let current = read_settings(fs).await?;
         write(ctx, &PackSettings { url: String::new(), sha1: String::new(), required: current.0, prompt: current.1 }).await?;
     }
     Ok(())
@@ -269,5 +303,17 @@ mod tests {
         assert!(validate(&ok).is_ok());
         let bad = PackSettings { url: "ftp://x".into(), ..ok };
         assert!(validate(&bad).is_err());
+    }
+
+    #[test]
+    fn storage_path_stays_within_server_prefix() {
+        let s1 = uuid::Uuid::nil();
+        let s2 = uuid::Uuid::from_u128(1);
+        let h = "a".repeat(40);
+        assert!(valid_storage_path(s1, &format!("{HOSTED}/{s1}/{h}.zip")));
+        assert!(!valid_storage_path(s1, &format!("{HOSTED}/{s2}/{h}.zip")));
+        assert!(!valid_storage_path(s1, &format!("{HOSTED}/{s1}/../{s2}/{h}.zip")));
+        assert!(!valid_storage_path(s1, &format!("{HOSTED}/{s1}/short.zip")));
+        assert!(!valid_storage_path(s1, "avatars/user.png"));
     }
 }

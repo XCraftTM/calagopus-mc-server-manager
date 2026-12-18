@@ -5,7 +5,25 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-18
+
 ### Added
+
+- Minecraft 26.4 and 26.4.1: helper mods for Fabric, Quilt, Forge and NeoForge, and the helper plugin on Paper 26.4.1.
+  The map reads chunks of 26.4 (their status moved to a lower-case key), and the World Manager finds the world
+  folder on Paper 26.4, where the main world reports its overworld dimension folder.
+- Pumpkin (the Minecraft server written in Rust) is recognised and managed like a vanilla server without a helper:
+  - Quick Settings, the resource pack and creating or regenerating the world read and write `pumpkin.toml` (in place,
+    under the same names as `server.properties`); game rules as on 26.x.
+  - Players, operators, whitelist and bans use the lists in `data/`, with Pumpkin's own date format for bans; the
+    Config editor opens them as tables and `pumpkin.toml` as a known config.
+  - The map renders Pumpkin's region format (`.pump`), both the chunks that name their blocks and the older ones
+    with numeric ids (26.3 and 26.4).
+  - Server Version lists Pumpkin with its GitHub releases (and the nightly builds) and installs one: the binary for
+    the node's processor, made executable, with a first `pumpkin.toml` on the server's port that takes over the
+    common settings of a `server.properties` before it. The server's egg has to start Pumpkin, or an administrator
+    assigns the Pumpkin egg to the software in the extension's settings.
+- A world nobody has joined yet (no `players/` folder) is recognised as a 26.1+ world by its dimension folders.
 
 - Server Version: bigger cards with what each software runs (plugins, mods, proxy), what it is a fork of and what it
   is known for, and when it was last updated; versions with their release date, Java version, newest build and chips
@@ -51,9 +69,16 @@ All notable changes to this project are documented here. The format follows
   database, written at most every 30 seconds while someone watches the player list or the player.
 - Players: frozen and muted show (and toggle correctly) for offline players too, from the helper's `state.json`.
 - Disabled player actions say why on hover (only while the player is online, needs the helper).
+- Inventory snapshots: before every change from the panel (items edited, moved or cleared, the player killed, a
+  snapshot restored) the player's inventory, armor, off hand and ender chest are kept in the panel's database, per
+  server and player (the newest 50; edits by the same user within two minutes share one snapshot). **Snapshots** in
+  the inventory tab lists them with time, user and reason, shows each one laid out like the inventory (items can be
+  copied out with a right-click) and restores it: only the slots that differ are written, live through the helper,
+  through the player file or the console, and what the player carried before is kept as a snapshot too.
 
 ### Changed
 
+- Licensed under the GNU General Public License v3.0 (`GPL-3.0-only`).
 - Content browser, "all stores": one search across every store, as one list of projects. A project in several
   stores (Simple Voice Chat on Modrinth and Hangar) is one card with the stores as chips; Install takes it from the
   installed store, else the one that installs from the panel for this server (Modrinth, Hangar, CurseForge,
@@ -97,6 +122,18 @@ All notable changes to this project are documented here. The format follows
 - Server Version: software without build dates (Fabric, Quilt, Legacy Fabric) says so, so every card's footer has the
   same height.
 - Configs: number, choice and text fields have one width, so the value column lines up.
+- Content, installed: the plugins, mods and datapacks are cards in a grid like the store results (several per row on
+  wide screens), the description shows two lines, and the update, enable, store page and remove controls sit at the
+  bottom of each card.
+- Motion follows the system's "reduce motion" setting: the enchantment glint stands still, the 3D player model stops
+  its idle swing, map heads and the followed view jump instead of gliding, and the map's player panel appears
+  without sliding. The model's animation also pauses while it is scrolled out of view.
+- The live stream closes while the panel is in a background tab (the server stops sending positions nobody sees)
+  and opens again, with the current state, when the tab is shown.
+- Store descriptions: embedded videos load when they come near, and videos only fetch their first frame until
+  played.
+- Container tabs (shulker boxes, bundles) and pinned chat conversations close with Delete or a middle click; the ×
+  is no longer a button inside the tab, which screen readers announced as a control within a control.
 
 ### Fixed
 
@@ -117,6 +154,51 @@ All notable changes to this project are documented here. The format follows
   the files of one release now, they no longer filter out newer releases. An update is never an older version
   number (fixes for an older line uploaded after a newer release).
 - Hangar: a version released after the version list was cached is found for the update and recognized once installed.
+- Typing Japanese, Chinese or Korean with an input method: confirming a word with Enter no longer sends the chat
+  message, picks the first item in the item picker or adds a half-typed player to a list (also in Safari).
+- Screen readers name inventory slots by the item's name (or custom name) instead of its id.
+- Player actions: buttons disabled with a reason (only while online, needs the helper) fill their column like the
+  others; the panel's tooltip made them as narrow as their text. The reason also shows when such a button is tapped
+  on a phone or focused with the keyboard.
+- Server Version release dates and changelog dates use the panel's language like every other date (they used the
+  browser's).
+
+- New server permissions `mc-manager.worlds` and `mc-manager.versions` split out of `mc-manager.settings` so subusers
+  can change quick settings without gaining world deletion or server version switching. Destructive world actions
+  (delete, recreate, replace main world, remove datapack) also check `files.delete`, hosting a resource pack checks
+  `files.read-content`, saving item templates checks `mc-manager.players-inventory`, pre-generating chunks checks
+  `mc-manager.settings`, and switching Docker images or startup commands checks `startup.docker-image` /
+  `startup.command`.
+- Security and isolation: subuser `ignored_files` now apply to all file reads, map tiles, world downloads, content
+  listings and live streams; console command injection via teleport dimensions, effects, items or control characters is
+  blocked; outbound downloads honor `APP_BLOCKED_CIDRS` and validate archives; hosted resource pack deletion is strictly
+  scoped to each server's storage prefix and verifies `pack.mcmeta`; modpack overrides cannot overwrite server root
+  configs, jars, scripts or the helper; hidden software types are enforced across all version endpoints; panel-side NBT,
+  SNBT, font, zip and `player_live` inputs have strict depth, allocation and rate limits.
+- Reliability and data safety: helper bridge requests are multiplexed per server with per-request timeouts and explicit
+  error codes so slow requests no longer stall others or run twice; live-stream pollers stop promptly when clients
+  disconnect and are capped per server; inventory edits use slot fingerprints (`409 Conflict`) to refuse stale writes
+  and preserve all unmanaged NBT components when editing shulker boxes or bundles; modpack and version installs stage
+  and verify downloads before touching existing files; modpack updates and removals never delete whole folders like
+  `config/`; world, version and modpack jobs share a single exclusive per-server lock with panic-safe cleanup and
+  timeouts; `ops.json`, `whitelist.json` and ban lists refuse corrupt reads instead of wiping lists; old versions
+  preserve numeric effects, numeric dimensions, `FallDistance`, 1.13 lore, legacy bundles and 1.21.5+ literal string
+  names (such as `"1"` or `"true"`).
+- Helper plugin and mods: Bukkit opens `.mcmanager.sock` in the server root even with custom `world-container`; mute
+  and freeze cover namespaced commands, aliases, signs, books, anvils, ender pearls, chorus fruit, teleports and
+  portals; helper mods apply live inventory edits directly on the server thread instead of a file save/load round trip
+  and kill players properly at 0 health; state files write atomically; Fabric mixins degrade gracefully with a warning
+  instead of blocking server startup; proxy `/panelreply` forwards to backend servers when no proxy conversation is
+  active; 4 Hz map position polling uses a minimal payload.
+- Frontend: error boundaries isolate render failures per page and item slot; malformed text components no longer crash
+  the UI; switching players resets detail state cleanly; dirty forms across Configs, Quick Settings, Worlds, Resource
+  Pack and Server Lists are protected against background refetches with a reload banner; live streams reconnect with
+  backoff; chat polling pauses in hidden tabs and keeps dismissed conversations closed; map tiles retry after transient
+  errors and panning no longer snaps back on live movement; local date bucketing in history charts; fullscreen video
+  embeds; keyboard slot moves and accessibility improvements; bounded texture, font and model caches.
+- Database: inventory snapshots store `item_count` and `data_version` (listing no longer reads multi-megabyte blobs),
+  `player_live` prunes stale rows and old IPs, and migration `20261124000000_player_live` no longer drops an existing
+  table.
 
 ## [0.7.0] - 2026-10-15
 

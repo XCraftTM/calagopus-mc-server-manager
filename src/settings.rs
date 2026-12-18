@@ -136,11 +136,23 @@ impl ExtensionSettingsData {
     }
 
     pub fn cache_dir(&self) -> std::path::PathBuf {
-        if self.cache_directory.trim().is_empty() {
+        let dir = if self.cache_directory.trim().is_empty() {
             std::env::temp_dir().join("dev.xcrafttm.mcmanager")
         } else {
             std::path::PathBuf::from(self.cache_directory.trim())
+        };
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if let Ok(meta) = std::fs::symlink_metadata(&dir) {
+                if !meta.file_type().is_symlink() && meta.is_dir() {
+                    let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+                }
+            } else if std::fs::create_dir_all(&dir).is_ok() {
+                let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+            }
         }
+        dir
     }
 }
 
@@ -228,13 +240,51 @@ impl SettingsDeserializeExt for ExtensionSettingsDataDeserializer {
     }
 }
 
-/// Current settings (defaults when the extension's settings can't be read).
-pub async fn get(state: &shared::State) -> ExtensionSettingsData {
-    match state.settings.get().await {
-        Ok(settings) => settings
-            .find_extension_settings::<ExtensionSettingsData>()
-            .cloned()
-            .unwrap_or_default(),
-        Err(_) => ExtensionSettingsData::default(),
+static LAST_KNOWN: std::sync::LazyLock<parking_lot::Mutex<Option<ExtensionSettingsData>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// Restrictive fallback used if settings have never been read and the store is unavailable.
+fn fail_closed() -> ExtensionSettingsData {
+    ExtensionSettingsData {
+        mojang_lookups: false,
+        mcjars_lookups: false,
+        game_assets: false,
+        resource_packs: false,
+        pack_hosting: false,
+        maps: false,
+        texture_packs: false,
+        luckperms: false,
+        disabled_modules: crate::modules::MODULES.iter().filter(|m| **m != "map").map(|m| (*m).into()).collect(),
+        egg_mode: EggMode::Allow,
+        ..Default::default()
     }
+}
+
+/// Reads the extension settings; falls back to the last known good copy on transient store errors
+/// and returns an error if settings were never loaded.
+pub async fn get_checked(state: &shared::State) -> anyhow::Result<ExtensionSettingsData> {
+    match state.settings.get().await {
+        Ok(settings) => {
+            let data = settings
+                .find_extension_settings::<ExtensionSettingsData>()
+                .cloned()
+                .unwrap_or_default();
+            *LAST_KNOWN.lock() = Some(data.clone());
+            Ok(data)
+        }
+        Err(e) => {
+            if let Some(cached) = LAST_KNOWN.lock().clone() {
+                tracing::warn!("reading extension settings failed, using cached copy: {e:#}");
+                Ok(cached)
+            } else {
+                tracing::error!("reading extension settings failed with no cached copy: {e:#}");
+                Err(anyhow::anyhow!("could not load extension settings"))
+            }
+        }
+    }
+}
+
+/// Current settings (last known good copy on transient error, restrictive fail-closed otherwise).
+pub async fn get(state: &shared::State) -> ExtensionSettingsData {
+    get_checked(state).await.unwrap_or_else(|_| fail_closed())
 }

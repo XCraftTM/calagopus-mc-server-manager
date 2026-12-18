@@ -11,7 +11,9 @@ use std::io::{Read, Write};
 
 pub type Compound = IndexMap<String, Tag>;
 
-const MAX_DEPTH: usize = 512;
+const MAX_DEPTH: usize = 128;
+pub const DEFAULT_MAX_DECOMPRESSED: u64 = 64 * 1024 * 1024;
+pub const DEFAULT_MAX_ALLOC: usize = 64 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Tag {
@@ -202,10 +204,11 @@ pub fn compress(data: &[u8], compression: Compression) -> anyhow::Result<Vec<u8>
     })
 }
 
-/// Reads a named root compound from (possibly compressed) bytes.
-pub fn read_root(data: &[u8]) -> anyhow::Result<(String, Compound)> {
-    let raw = decompress(data, 256 * 1024 * 1024)?;
-    let mut r = Reader { data: &raw, pos: 0 };
+/// Reads a named root compound from (possibly compressed) bytes with explicit decompression and
+/// allocation budgets.
+pub fn read_root_with_limit(data: &[u8], max_decompressed: u64, max_alloc: usize) -> anyhow::Result<(String, Compound)> {
+    let raw = decompress(data, max_decompressed)?;
+    let mut r = Reader { data: &raw, pos: 0, budget: max_alloc };
     let id = r.u8()?;
     if id != 10 {
         anyhow::bail!("root tag is not a compound (id {id})");
@@ -215,10 +218,15 @@ pub fn read_root(data: &[u8]) -> anyhow::Result<(String, Compound)> {
     Ok((name, root))
 }
 
+/// Reads a named root compound from (possibly compressed) bytes.
+pub fn read_root(data: &[u8]) -> anyhow::Result<(String, Compound)> {
+    read_root_with_limit(data, DEFAULT_MAX_DECOMPRESSED, DEFAULT_MAX_ALLOC)
+}
+
 /// Reads a nameless root compound (network NBT, as used by chunk sections in some tools).
 pub fn read_unnamed_root(data: &[u8]) -> anyhow::Result<Compound> {
-    let raw = decompress(data, 256 * 1024 * 1024)?;
-    let mut r = Reader { data: &raw, pos: 0 };
+    let raw = decompress(data, DEFAULT_MAX_DECOMPRESSED)?;
+    let mut r = Reader { data: &raw, pos: 0, budget: DEFAULT_MAX_ALLOC };
     let id = r.u8()?;
     if id != 10 {
         anyhow::bail!("root tag is not a compound (id {id})");
@@ -229,17 +237,22 @@ pub fn read_unnamed_root(data: &[u8]) -> anyhow::Result<Compound> {
 pub fn write_root(name: &str, root: &Compound, compression: Compression) -> anyhow::Result<Vec<u8>> {
     let mut w = Vec::with_capacity(4096);
     w.push(10);
-    write_string(&mut w, name);
-    write_compound(&mut w, root);
+    write_string(&mut w, name)?;
+    write_compound(&mut w, root, 0)?;
     compress(&w, compression)
 }
 
 struct Reader<'a> {
     data: &'a [u8],
     pos: usize,
+    budget: usize,
 }
 
 impl<'a> Reader<'a> {
+    fn charge(&mut self, bytes: usize) -> anyhow::Result<()> {
+        self.budget = self.budget.checked_sub(bytes).ok_or_else(|| anyhow::anyhow!("nbt exceeds memory budget"))?;
+        Ok(())
+    }
     fn take(&mut self, n: usize) -> anyhow::Result<&'a [u8]> {
         if self.pos + n > self.data.len() {
             anyhow::bail!("unexpected end of nbt data");
@@ -279,7 +292,10 @@ impl<'a> Reader<'a> {
 
     fn string(&mut self) -> anyhow::Result<String> {
         let len = u16::from_be_bytes(self.take(2)?.try_into()?) as usize;
-        Ok(decode_mutf8(self.take(len)?))
+        let bytes = self.take(len)?;
+        let s = decode_mutf8(bytes);
+        self.charge(s.len().saturating_add(24))?;
+        Ok(s)
     }
 
     fn compound(&mut self, depth: usize) -> anyhow::Result<Compound> {
@@ -294,6 +310,7 @@ impl<'a> Reader<'a> {
             }
             let name = self.string()?;
             let tag = self.payload(id, depth + 1)?;
+            self.charge(std::mem::size_of::<Tag>() + 48)?;
             map.insert(name, tag);
         }
     }
@@ -302,6 +319,7 @@ impl<'a> Reader<'a> {
         if depth > MAX_DEPTH {
             anyhow::bail!("nbt nesting too deep");
         }
+        self.charge(std::mem::size_of::<Tag>())?;
         Ok(match id {
             1 => Tag::Byte(self.u8()? as i8),
             2 => Tag::Short(self.i16()?),
@@ -311,35 +329,43 @@ impl<'a> Reader<'a> {
             6 => Tag::Double(f64::from_bits(self.i64()? as u64)),
             7 => {
                 let len = self.len()?;
+                self.charge(len)?;
                 Tag::ByteArray(self.take(len)?.iter().map(|b| *b as i8).collect())
             }
             8 => Tag::String(self.string()?),
             9 => {
                 let elem = self.u8()?;
                 let len = self.len()?;
+                if elem == 0 {
+                    return Ok(Tag::List(Vec::new()));
+                }
+                let slot_cost = len.checked_mul(std::mem::size_of::<Tag>()).ok_or_else(|| anyhow::anyhow!("overflow"))?;
+                self.charge(slot_cost)?;
                 let mut items = Vec::with_capacity(len.min(65536));
-                if elem != 0 {
-                    for _ in 0..len {
-                        let item = self.payload(elem, depth + 1)?;
-                        // 1.21.5+ heterogeneous lists store non-compound entries as `{"": value}`
-                        let item = match item {
-                            Tag::Compound(mut c) if c.len() == 1 && c.contains_key("") => c.shift_remove("").unwrap(),
-                            other => other,
-                        };
-                        items.push(item);
-                    }
+                for _ in 0..len {
+                    let item = self.payload(elem, depth + 1)?;
+                    // 1.21.5+ heterogeneous lists store non-compound entries as `{"": value}`
+                    let item = match item {
+                        Tag::Compound(mut c) if c.len() == 1 && c.contains_key("") => c.shift_remove("").unwrap(),
+                        other => other,
+                    };
+                    items.push(item);
                 }
                 Tag::List(items)
             }
             10 => Tag::Compound(self.compound(depth)?),
             11 => {
                 let len = self.len()?;
-                let bytes = self.take(len.checked_mul(4).ok_or_else(|| anyhow::anyhow!("overflow"))?)?;
+                let byte_len = len.checked_mul(4).ok_or_else(|| anyhow::anyhow!("overflow"))?;
+                self.charge(byte_len)?;
+                let bytes = self.take(byte_len)?;
                 Tag::IntArray(bytes.as_chunks::<4>().0.iter().map(|c| i32::from_be_bytes(*c)).collect())
             }
             12 => {
                 let len = self.len()?;
-                let bytes = self.take(len.checked_mul(8).ok_or_else(|| anyhow::anyhow!("overflow"))?)?;
+                let byte_len = len.checked_mul(8).ok_or_else(|| anyhow::anyhow!("overflow"))?;
+                self.charge(byte_len)?;
+                let bytes = self.take(byte_len)?;
                 Tag::LongArray(bytes.as_chunks::<8>().0.iter().map(|c| i64::from_be_bytes(*c)).collect())
             }
             other => anyhow::bail!("unknown nbt tag id {other}"),
@@ -347,23 +373,33 @@ impl<'a> Reader<'a> {
     }
 }
 
-fn write_string(w: &mut Vec<u8>, s: &str) {
+fn write_string(w: &mut Vec<u8>, s: &str) -> anyhow::Result<()> {
     let bytes = encode_mutf8(s);
-    let len = bytes.len().min(u16::MAX as usize);
-    w.extend_from_slice(&(len as u16).to_be_bytes());
-    w.extend_from_slice(&bytes[..len]);
+    if bytes.len() > u16::MAX as usize {
+        anyhow::bail!("nbt string exceeds 65535 bytes ({} bytes)", bytes.len());
+    }
+    w.extend_from_slice(&(bytes.len() as u16).to_be_bytes());
+    w.extend_from_slice(&bytes);
+    Ok(())
 }
 
-fn write_compound(w: &mut Vec<u8>, c: &Compound) {
+fn write_compound(w: &mut Vec<u8>, c: &Compound, depth: usize) -> anyhow::Result<()> {
+    if depth > MAX_DEPTH {
+        anyhow::bail!("nbt nesting too deep");
+    }
     for (k, v) in c {
         w.push(v.id());
-        write_string(w, k);
-        write_payload(w, v);
+        write_string(w, k)?;
+        write_payload(w, v, depth + 1)?;
     }
     w.push(0);
+    Ok(())
 }
 
-fn write_payload(w: &mut Vec<u8>, t: &Tag) {
+fn write_payload(w: &mut Vec<u8>, t: &Tag, depth: usize) -> anyhow::Result<()> {
+    if depth > MAX_DEPTH {
+        anyhow::bail!("nbt nesting too deep");
+    }
     match t {
         Tag::Byte(v) => w.push(*v as u8),
         Tag::Short(v) => w.extend_from_slice(&v.to_be_bytes()),
@@ -375,7 +411,7 @@ fn write_payload(w: &mut Vec<u8>, t: &Tag) {
             w.extend_from_slice(&(a.len() as i32).to_be_bytes());
             w.extend(a.iter().map(|b| *b as u8));
         }
-        Tag::String(s) => write_string(w, s),
+        Tag::String(s) => write_string(w, s)?,
         Tag::List(l) => {
             // lists must be homogeneous in binary NBT; mixed lists get wrapped like vanilla 1.21.5+ does
             let first = l.first().map(Tag::id).unwrap_or(0);
@@ -383,24 +419,24 @@ fn write_payload(w: &mut Vec<u8>, t: &Tag) {
                 w.push(first);
                 w.extend_from_slice(&(l.len() as i32).to_be_bytes());
                 for t in l {
-                    write_payload(w, t);
+                    write_payload(w, t, depth + 1)?;
                 }
             } else {
                 w.push(10);
                 w.extend_from_slice(&(l.len() as i32).to_be_bytes());
                 for t in l {
                     match t {
-                        Tag::Compound(c) => write_compound(w, c),
+                        Tag::Compound(c) => write_compound(w, c, depth + 1)?,
                         other => {
                             let mut c = Compound::new();
                             c.insert(String::new(), other.clone());
-                            write_compound(w, &c);
+                            write_compound(w, &c, depth + 1)?;
                         }
                     }
                 }
             }
         }
-        Tag::Compound(c) => write_compound(w, c),
+        Tag::Compound(c) => write_compound(w, c, depth)?,
         Tag::IntArray(a) => {
             w.extend_from_slice(&(a.len() as i32).to_be_bytes());
             for v in a {
@@ -414,6 +450,7 @@ fn write_payload(w: &mut Vec<u8>, t: &Tag) {
             }
         }
     }
+    Ok(())
 }
 
 /// Decodes Java's modified UTF-8 (CESU-8 surrogate pairs, `C0 80` for NUL). Invalid input is replaced
@@ -543,5 +580,35 @@ mod tests {
     fn rejects_garbage() {
         assert!(read_root(&[10, 0, 0, 9, 1, 0xff, 0xff, 0xff, 0xff]).is_err());
         assert!(read_root(&[]).is_err());
+    }
+
+    #[test]
+    fn enforces_allocation_depth_and_string_limits() {
+        // list of 10_000 bytes takes ~10 KB on disk, must fail under a 1 KiB alloc cap
+        let mut raw = vec![10, 0, 0, 9, 0, 1, b'a', 1];
+        raw.extend_from_slice(&10_000i32.to_be_bytes());
+        raw.extend(std::iter::repeat_n(0u8, 10_000));
+        raw.push(0);
+        assert!(read_root_with_limit(&raw, 64 * 1024, 1024).is_err());
+
+        // TAG_End list with huge claimed length must be rejected (no allocation)
+        let mut end_list = vec![10, 0, 0, 9, 0, 1, b'e', 0];
+        end_list.extend_from_slice(&1_000_000i32.to_be_bytes());
+        end_list.push(0);
+        assert!(read_root_with_limit(&end_list, 1024, 1024).is_err());
+
+        // nesting beyond MAX_DEPTH is rejected on read
+        let mut deep = Vec::new();
+        deep.extend_from_slice(&[10, 0, 0]);
+        for _ in 0..=MAX_DEPTH {
+            deep.extend_from_slice(&[10, 0, 1, b'a']);
+        }
+        deep.extend(std::iter::repeat_n(0u8, MAX_DEPTH + 2));
+        assert!(read_root(&deep).is_err());
+
+        // >65535-byte string must fail instead of silently truncating its u16 length
+        let mut big = Compound::new();
+        big.insert("s".into(), Tag::String("x".repeat(70_000)));
+        assert!(write_root("", &big, Compression::None).is_err());
     }
 }

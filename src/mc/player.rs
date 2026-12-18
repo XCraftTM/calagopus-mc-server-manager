@@ -188,13 +188,13 @@ fn read_respawn(root: &Compound) -> Option<Location> {
     })
 }
 
-fn items_in(list: Option<&Vec<Tag>>, filter: impl Fn(i32) -> Option<i32>) -> Vec<ItemView> {
+fn items_in(list: Option<&Vec<Tag>>, dv: i32, filter: impl Fn(i32) -> Option<i32>) -> Vec<ItemView> {
     list.map(|l| {
         l.iter()
             .filter_map(Tag::as_compound)
             .filter_map(|c| {
                 let slot = filter(c.get_i64("Slot").unwrap_or(-1) as i32)?;
-                Some(item::view(c, Some(slot)))
+                Some(item::view(c, Some(slot), dv))
             })
             .collect()
     })
@@ -255,10 +255,11 @@ impl PlayerView {
             .unwrap_or_default();
 
         let equipment_mode = uses_equipment(root);
-        let inventory = items_in(root.get_list("Inventory"), |s| (0..36).contains(&s).then_some(s));
+        let dv = data_version(root);
+        let inventory = items_in(root.get_list("Inventory"), dv, |s| (0..36).contains(&s).then_some(s));
         let mut equipment = Equipment::default();
         if let Some(eq) = root.get_compound("equipment") {
-            let get = |k: &str| eq.get_compound(k).map(|c| item::view(c, None));
+            let get = |k: &str| eq.get_compound(k).map(|c| item::view(c, None, dv));
             equipment.head = get("head");
             equipment.chest = get("chest");
             equipment.legs = get("legs");
@@ -267,7 +268,7 @@ impl PlayerView {
             equipment.body = get("body");
         }
         if !equipment_mode || root.get_compound("equipment").is_none() {
-            for v in items_in(root.get_list("Inventory"), |s| (s >= 100 || s == -106).then_some(s)) {
+            for v in items_in(root.get_list("Inventory"), dv, |s| (s >= 100 || s == -106).then_some(s)) {
                 match v.slot {
                     Some(100) => equipment.feet = Some(v),
                     Some(101) => equipment.legs = Some(v),
@@ -337,7 +338,7 @@ impl PlayerView {
                 .or_else(|| bukkit.and_then(|b| b.get_i64("lastPlayed"))),
             inventory,
             equipment,
-            ender_chest: items_in(root.get_list("EnderItems"), |s| (0..27).contains(&s).then_some(s)),
+            ender_chest: items_in(root.get_list("EnderItems"), dv, |s| (0..27).contains(&s).then_some(s)),
             recipe_count: root
                 .get_compound("recipeBook")
                 .and_then(|r| r.get_list("recipes"))
@@ -419,6 +420,19 @@ impl PlayerPatch {
         {
             errors.push("location: coordinates out of range".into());
         }
+        if let Some(l) = &self.location {
+            // the dimension ends up in a console command on servers without the helper
+            let valid = match l.dimension.strip_prefix("bukkit:") {
+                Some(world) => !world.is_empty() && world.len() <= 128 && !world.chars().any(char::is_control),
+                None => item::is_resource_location(&l.dimension),
+            };
+            if !valid {
+                errors.push("location: invalid dimension".into());
+            }
+            if l.yaw.is_some_and(|y| !y.is_finite()) {
+                errors.push("location: invalid rotation".into());
+            }
+        }
         if let Some(effects) = &self.effects {
             if effects.len() > 64 {
                 errors.push("effects: too many effects".into());
@@ -427,13 +441,51 @@ impl PlayerPatch {
                 if !(0..=255).contains(&e.amplifier) {
                     errors.push("effects: amplifier must be between 0 and 255".into());
                 }
+                if !item::is_resource_location(&item::normalize_id(&e.id)) {
+                    errors.push("effects: invalid effect id".into());
+                }
             }
         }
         errors
     }
 
-    /// Applies the patch to saved player data (for offline players).
-    pub fn apply(&self, root: &mut Compound) {
+    /// Applies the patch to saved player data (for offline players). Fails, before anything is
+    /// changed, for what the data's version can't hold.
+    pub fn apply(&self, root: &mut Compound) -> anyhow::Result<()> {
+        let dv = data_version(root);
+        // effects by what the file holds, else by its version
+        let old_effects = !root.contains_key("active_effects") && (root.contains_key("ActiveEffects") || dv < item::DV_EFFECT_NAMES);
+        let effects = match &self.effects {
+            Some(effects) => {
+                let format = if old_effects { item::DV_EFFECT_NAMES - 1 } else { item::DV_EFFECT_NAMES };
+                let list = effects
+                    .iter()
+                    .map(|e| item::effect_to(e, format).map(Tag::Compound).ok_or_else(|| anyhow::anyhow!("this server's version has no effect {}", e.id)))
+                    .collect::<anyhow::Result<Vec<Tag>>>()?;
+                Some(list)
+            }
+            None => None,
+        };
+        // up to 1.15 the dimension is a number, and there are only the three
+        let dimension = match &self.location {
+            Some(l) if !l.dimension.starts_with("bukkit:") => {
+                let numeric = match root.get("Dimension") {
+                    Some(t) => !matches!(t, Tag::String(_)),
+                    None => dv < DV_DIMENSION_NAMES,
+                };
+                Some(if numeric {
+                    Tag::Int(match l.dimension.as_str() {
+                        "minecraft:overworld" => 0,
+                        "minecraft:the_nether" => -1,
+                        "minecraft:the_end" => 1,
+                        other => anyhow::bail!("this server's version can't move an offline player to {other}"),
+                    })
+                } else {
+                    Tag::String(l.dimension.clone())
+                })
+            }
+            _ => None,
+        };
         if let Some(h) = self.health {
             root.insert("Health".into(), Tag::Float(h));
         }
@@ -515,29 +567,48 @@ impl PlayerPatch {
                     .unwrap_or(0.0) as f32;
                 root.insert("Rotation".into(), Tag::List(vec![Tag::Float(yaw), Tag::Float(pitch)]));
             }
-            if !l.dimension.starts_with("bukkit:") {
-                let current_is_string = matches!(root.get("Dimension"), Some(Tag::String(_)) | None);
-                if current_is_string {
-                    root.insert("Dimension".into(), Tag::String(l.dimension.clone()));
-                }
+            if let Some(dimension) = dimension {
+                root.insert("Dimension".into(), dimension);
                 // Bukkit keeps the world in WorldUUID*; drop it so the server resolves from Dimension
                 root.shift_remove("WorldUUIDMost");
                 root.shift_remove("WorldUUIDLeast");
             }
             root.insert("Motion".into(), Tag::List(vec![Tag::Double(0.0), Tag::Double(0.0), Tag::Double(0.0)]));
-            root.insert("fall_distance".into(), Tag::Double(0.0));
-        }
-        if let Some(effects) = &self.effects {
-            let key = if root.contains_key("ActiveEffects") && !root.contains_key("active_effects") {
-                "ActiveEffects"
+            // renamed (and a double) in 1.21.5
+            if root.contains_key("fall_distance") || (dv >= DV_NBT_TEXT && !root.contains_key("FallDistance")) {
+                root.insert("fall_distance".into(), Tag::Double(0.0));
             } else {
-                "active_effects"
-            };
-            root.insert(
-                key.into(),
-                Tag::List(effects.iter().map(|e| Tag::Compound(item::effect_to(e))).collect()),
-            );
+                root.insert("FallDistance".into(), Tag::Float(0.0));
+            }
         }
+        if let Some(effects) = effects {
+            let key = if old_effects { "ActiveEffects" } else { "active_effects" };
+            if effects.is_empty() {
+                root.shift_remove(key);
+            } else {
+                root.insert(key.into(), Tag::List(effects));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Dimensions have names (`minecraft:the_nether`) in player data since 1.16.
+const DV_DIMENSION_NAMES: i32 = 2566;
+
+impl PlayerView {
+    /// The fingerprint of what a slot holds (`None`: nothing).
+    pub fn slot_fp(&self, slot: SlotRef) -> Option<&str> {
+        let item = match slot {
+            SlotRef::Inventory(i) => self.inventory.iter().find(|v| v.slot == Some(i)),
+            SlotRef::Ender(i) => self.ender_chest.iter().find(|v| v.slot == Some(i)),
+            SlotRef::Head => self.equipment.head.as_ref(),
+            SlotRef::Chest => self.equipment.chest.as_ref(),
+            SlotRef::Legs => self.equipment.legs.as_ref(),
+            SlotRef::Feet => self.equipment.feet.as_ref(),
+            SlotRef::Offhand => self.equipment.offhand.as_ref(),
+        };
+        item.map(|v| v.fp.as_str())
     }
 }
 
@@ -841,7 +912,7 @@ mod tests {
             ..Default::default()
         };
         assert!(p.validate().is_empty());
-        p.apply(&mut root);
+        p.apply(&mut root).unwrap();
         let v = PlayerView::from_nbt(uuid::Uuid::nil(), &root);
         assert_eq!(v.health, 7.5);
         assert_eq!(v.food, 3);
@@ -850,5 +921,86 @@ mod tests {
         assert_eq!(v.dimension, "minecraft:the_nether");
         assert_eq!(v.pos, [1.0, 70.0, -3.0]);
         assert!(PlayerPatch { food: Some(40), ..Default::default() }.validate().len() == 1);
+    }
+
+    #[test]
+    fn rejects_command_injection_in_patch_and_supports_old_versions() {
+        // S1: invalid dimension / NaN yaw / invalid effect id rejected by validate()
+        let bad_dim = PlayerPatch {
+            location: Some(Location { dimension: "minecraft:overworld run ban Steve".into(), x: 0.0, y: 64.0, z: 0.0, yaw: None, forced: None }),
+            ..Default::default()
+        };
+        assert!(!bad_dim.validate().is_empty());
+
+        let bad_yaw = PlayerPatch {
+            location: Some(Location { dimension: "minecraft:overworld".into(), x: 0.0, y: 64.0, z: 0.0, yaw: Some(f32::NAN), forced: None }),
+            ..Default::default()
+        };
+        assert!(!bad_yaw.validate().is_empty());
+
+        let bad_eff = PlayerPatch {
+            effects: Some(vec![item::EffectInstance { id: "speed 10 1; ban Steve".into(), amplifier: 0, duration: 100, ambient: false, show_particles: true, show_icon: true }]),
+            ..Default::default()
+        };
+        assert!(!bad_eff.validate().is_empty());
+
+        // D6: pre-1.16 numeric dimension + FallDistance float + pre-1.20.2 numeric ActiveEffects
+        let mut old = Compound::new();
+        old.insert("DataVersion".into(), Tag::Int(2230)); // 1.15.2
+        old.insert("Dimension".into(), Tag::Int(0));
+        let p = PlayerPatch {
+            location: Some(Location { dimension: "minecraft:the_nether".into(), x: 10.0, y: 70.0, z: -5.0, yaw: None, forced: None }),
+            effects: Some(vec![item::EffectInstance { id: "minecraft:speed".into(), amplifier: 1, duration: 200, ambient: false, show_particles: true, show_icon: true }]),
+            ..Default::default()
+        };
+        assert!(p.validate().is_empty());
+        p.apply(&mut old).unwrap();
+        assert_eq!(old.get("Dimension"), Some(&Tag::Int(-1)));
+        assert_eq!(old.get("FallDistance"), Some(&Tag::Float(0.0)));
+        assert!(old.get("fall_distance").is_none());
+        let eff = old.get_list("ActiveEffects").unwrap()[0].as_compound().unwrap();
+        assert_eq!(eff.get_i64("Id"), Some(1));
+
+        // custom dimension fails cleanly on pre-1.16 without mutating the file
+        let custom = PlayerPatch {
+            location: Some(Location { dimension: "mod:custom_dim".into(), x: 0.0, y: 64.0, z: 0.0, yaw: None, forced: None }),
+            ..Default::default()
+        };
+        assert!(custom.apply(&mut old).is_err());
+
+        // D4: slot_fp reflects item content and changes on edits
+        let mut root = load("player_1_21_11.dat");
+        let v1 = PlayerView::from_nbt(uuid::Uuid::nil(), &root);
+        let fp1 = v1.slot_fp(SlotRef::Inventory(0)).unwrap().to_string();
+        put_slot(&mut root, SlotRef::Inventory(0), Some(nbt::snbt::parse_compound(r#"{id:"minecraft:stone",count:1}"#).unwrap()));
+        let v2 = PlayerView::from_nbt(uuid::Uuid::nil(), &root);
+        let fp2 = v2.slot_fp(SlotRef::Inventory(0)).unwrap().to_string();
+        assert_ne!(fp1, fp2);
+    }
+
+    #[test]
+    fn synthetic_historical_versions_roundtrip() {
+        // Q3: synthetic player compounds covering 1.8, 1.12, 1.15, 1.20.1, 1.20.4, 1.21.4
+        for (dv, dim, inv_snbt) in [
+            (0, Tag::Int(0), r#"{Slot:0b,id:"minecraft:stone",Count:3b,Damage:0s}"#),
+            (1343, Tag::Int(-1), r#"{Slot:0b,id:"minecraft:wool",Count:5b,Damage:14s}"#),
+            (2230, Tag::Int(1), r#"{Slot:0b,id:"minecraft:diamond_sword",Count:1b}"#),
+            (3465, Tag::String("minecraft:overworld".into()), r#"{Slot:0b,id:"minecraft:diamond_sword",Count:1b}"#),
+            (3700, Tag::String("minecraft:the_nether".into()), r#"{Slot:0b,id:"minecraft:diamond_sword",Count:1b}"#),
+            (4189, Tag::String("minecraft:the_end".into()), r#"{Slot:0b,id:"minecraft:diamond_sword",count:1}"#),
+        ] {
+            let mut root = Compound::new();
+            if dv > 0 {
+                root.insert("DataVersion".into(), Tag::Int(dv));
+            }
+            root.insert("Dimension".into(), dim);
+            root.insert("Health".into(), Tag::Float(18.0));
+            root.insert("foodLevel".into(), Tag::Int(16));
+            root.insert("Inventory".into(), Tag::List(vec![Tag::Compound(nbt::snbt::parse_compound(inv_snbt).unwrap())]));
+            let v = PlayerView::from_nbt(uuid::Uuid::nil(), &root);
+            assert_eq!(v.health, 18.0, "dv {dv}");
+            assert_eq!(v.food, 16, "dv {dv}");
+            assert_eq!(v.inventory.len(), 1, "dv {dv}");
+        }
     }
 }

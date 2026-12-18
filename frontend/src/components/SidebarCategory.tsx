@@ -16,9 +16,9 @@ import { useExtTranslations } from '../translations.ts';
 export const SIDEBAR_ROUTES = [
   { path: '/minecraft/players', permission: [PERMS.read, PERMS.chat], module: 'players' },
   { path: '/minecraft/map', permission: [PERMS.map], module: 'map' },
-  { path: '/minecraft/worlds', permission: [PERMS.settings], module: 'worlds' },
+  { path: '/minecraft/worlds', permission: [PERMS.worlds], module: 'worlds' },
   { path: '/minecraft/content', permission: [PERMS.content], module: 'content' },
-  { path: '/minecraft/server-version', permission: [PERMS.settings], module: 'versions' },
+  { path: '/minecraft/server-version', permission: [PERMS.versions], module: 'versions' },
   { path: '/minecraft/configs', permission: [PERMS.configs], module: 'configs' },
   {
     path: '/minecraft/settings',

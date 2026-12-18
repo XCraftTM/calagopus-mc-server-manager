@@ -5,7 +5,7 @@ import { api, getAssetVersion, qk } from './api.ts';
 import type { Holder } from './holder.ts';
 import { flatten } from './text.ts';
 import { knownAssets, seedAssets } from './textures.ts';
-import type { ModelState, ResolvedModel } from './types.ts';
+import type { ItemView, ModelState, ResolvedModel } from './types.ts';
 
 export type Lang = Record<string, string>;
 
@@ -34,7 +34,7 @@ export function useGameLang() {
     if (!custom?.length) return data;
     const merged: Lang = { ...data };
     for (const e of custom) {
-      const [ns, path] = e.id.split(':', 2);
+      const [ns, path] = e.id.includes(':') ? e.id.split(':', 2) : ['minecraft', e.id];
       const key = `enchantment.${ns}.${path}`;
       if (merged[key]) continue;
       const name = e.name
@@ -62,6 +62,36 @@ export function idPath(id: string) {
 }
 
 /** Display name of an item id, e.g. `minecraft:diamond_sword` → "Diamond Sword". */
+/**
+ * The game's strings without the merged enchantments: cheap enough for every slot (item names for
+ * screen readers).
+ */
+export function useGameStrings(): Lang | null {
+  const server = useServerStore((s) => s.server.uuid);
+  return (
+    useQuery({
+      queryKey: qk(server, 'lang', getAssetVersion()),
+      queryFn: () => api.lang(server),
+      staleTime: Infinity,
+      gcTime: Infinity,
+      retry: 1,
+      refetchOnWindowFocus: false,
+    }).data ?? null
+  );
+}
+
+/** What a screen reader says for an item: its custom name or the game's name, and the count. */
+export function itemLabel(lang: Lang | null, item: Pick<ItemView, 'id' | 'count' | 'name'>) {
+  const custom = item.name
+    ? flatten(item.name, lang)
+        .map((s) => s.text)
+        .join('')
+        .trim()
+    : '';
+  const name = custom || itemName(lang, item.id);
+  return item.count > 1 ? `${name} ×${item.count}` : name;
+}
+
 export function itemName(lang: Lang | null, id: string) {
   const [ns, path] = id.includes(':') ? id.split(':', 2) : ['minecraft', id];
   return lang?.[`item.${ns}.${path}`] ?? lang?.[`block.${ns}.${path}`] ?? titleCase(path);
@@ -216,6 +246,10 @@ export function getModel(
         );
     });
     modelCache.set(cacheKey, p);
+    if (modelCache.size > 2048) {
+      const oldest = modelCache.keys().next().value;
+      if (oldest !== undefined) modelCache.delete(oldest);
+    }
   }
   return p;
 }

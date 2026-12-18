@@ -1,5 +1,5 @@
 //! The server's player lists as tables: `ops.json`, `whitelist.json`, `banned-players.json`,
-//! `banned-ips.json` and `usercache.json` in the server folder.
+//! `banned-ips.json` and `usercache.json` in the server folder (in `data/` on Pumpkin).
 //!
 //! A running server keeps these lists in memory and writes them back over the files, so edits
 //! there go through the game (the helper or console commands, like the Players page): additions and
@@ -24,9 +24,9 @@ pub enum ListKind {
     Usercache,
 }
 
-/// Which list a path is (only the files in the server folder).
+/// Which list a path is (only the files in the server folder, or in Pumpkin's `data/`).
 pub fn kind_of(path: &str) -> Option<ListKind> {
-    Some(match path {
+    Some(match path.strip_prefix("data/").unwrap_or(path) {
         "ops.json" => ListKind::Ops,
         "whitelist.json" => ListKind::Whitelist,
         "banned-players.json" => ListKind::BannedPlayers,
@@ -40,6 +40,22 @@ pub fn kind_of(path: &str) -> Option<ListKind> {
 pub fn is_moderation(kind: ListKind) -> bool {
     kind != ListKind::Usercache
 }
+
+/// Returned when applying live list changes fails after some entries were already applied.
+#[derive(Debug)]
+pub struct PartialWriteError {
+    pub added: usize,
+    pub removed: usize,
+    pub cause: String,
+}
+
+impl std::fmt::Display for PartialWriteError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.cause)
+    }
+}
+
+impl std::error::Error for PartialWriteError {}
 
 #[derive(Serialize, utoipa::ToSchema)]
 pub struct ServerList {
@@ -78,8 +94,6 @@ pub async fn lookup(ctx: &Ctx, name: &str) -> anyhow::Result<Value> {
     Ok(json!({ "uuid": uuid, "name": name }))
 }
 
-const DATE: &str = "%Y-%m-%d %H:%M:%S %z";
-
 fn text<'a>(e: &'a Value, key: &str) -> Option<&'a str> {
     e[key].as_str()
 }
@@ -97,7 +111,7 @@ fn key(kind: ListKind, e: &Value) -> Option<String> {
 }
 
 /// Checks an entry and fills what the game expects (dates, source, defaults) in its field order.
-fn normalize(kind: ListKind, e: &Value) -> anyhow::Result<Value> {
+fn normalize(kind: ListKind, e: &Value, pumpkin: bool) -> anyhow::Result<Value> {
     let name = || -> anyhow::Result<String> {
         let n = text(e, "name").unwrap_or_default();
         if n.is_empty() || n.len() > 16 || !n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
@@ -110,7 +124,8 @@ fn normalize(kind: ListKind, e: &Value) -> anyhow::Result<Value> {
         match text(e, k) {
             None | Some("") => Ok(fallback),
             Some("forever") if k == "expires" => Ok("forever".into()),
-            Some(d) if chrono::DateTime::parse_from_str(d, DATE).is_ok() => Ok(d.to_string()),
+            // in the form this server reads (Pumpkin's differs from vanilla's)
+            Some(d) if let Some(at) = players::parse_ban_date(d) => Ok(players::ban_date(at, pumpkin)),
             Some(d) => anyhow::bail!("{k}: {d:?} is not a date like 2026-10-15 12:00:00 +0200"),
         }
     };
@@ -120,7 +135,7 @@ fn normalize(kind: ListKind, e: &Value) -> anyhow::Result<Value> {
         if !one_line(&reason, 512) || !one_line(&source, 64) {
             anyhow::bail!("reason and source: one line, at most 512 characters");
         }
-        Ok((date("created", players::now_ban_date())?, source, date("expires", "forever".into())?, reason))
+        Ok((date("created", players::now_ban_date(pumpkin))?, source, date("expires", "forever".into())?, reason))
     };
     Ok(match kind {
         ListKind::Whitelist => json!({ "uuid": uuid()?, "name": name()? }),
@@ -179,7 +194,7 @@ fn minutes_until(expires: &str) -> anyhow::Result<Option<u32>> {
     if expires == "forever" {
         return Ok(None);
     }
-    let at = chrono::DateTime::parse_from_str(expires, DATE)?;
+    let at = players::parse_ban_date(expires).ok_or_else(|| anyhow::anyhow!("{expires:?} is not a date"))?;
     let minutes = (at.timestamp() - chrono::Utc::now().timestamp()) / 60;
     if minutes < 1 {
         anyhow::bail!("the ban would end in the past");
@@ -196,13 +211,14 @@ pub async fn write(ctx: &Ctx, save: &ListSave) -> anyhow::Result<ListResult> {
     if save.base.as_deref().is_some_and(|b| b != sha) {
         anyhow::bail!("{} changed since it was opened; reload it first", save.path);
     }
+    let pumpkin = save.path.starts_with("data/");
     let mut wanted = Vec::with_capacity(save.entries.len());
     for e in &save.entries {
         // entries the editor didn't touch stay as the game wrote them
         if let Some(old) = current.iter().find(|c| *c == e) {
             wanted.push(old.clone());
         } else {
-            wanted.push(normalize(kind, e)?);
+            wanted.push(normalize(kind, e, pumpkin)?);
         }
     }
     let mut seen = std::collections::HashSet::new();
@@ -242,6 +258,8 @@ pub async fn write(ctx: &Ctx, save: &ListSave) -> anyhow::Result<ListResult> {
     }
     let player = |e: &Value| (text(e, "uuid").and_then(players::parse_uuid), text(e, "name").map(str::to_string));
     let mut console = Vec::new();
+    let mut done_removed = 0usize;
+    let mut done_added = 0usize;
     for e in &removed {
         match kind {
             ListKind::BannedIps => console.push(format!("pardon-ip {}", text(e, "ip").unwrap_or_default())),
@@ -252,7 +270,10 @@ pub async fn write(ctx: &Ctx, save: &ListSave) -> anyhow::Result<ListResult> {
                     ListKind::Whitelist => PlayerAction::WhitelistRemove,
                     _ => PlayerAction::Unban,
                 };
-                players::action(ctx, uuid, name.as_deref(), &a).await?;
+                if let Err(err) = players::action(ctx, uuid, name.as_deref(), &a).await {
+                    return Err(PartialWriteError { added: done_added, removed: done_removed, cause: format!("{err:#}") }.into());
+                }
+                done_removed += 1;
             }
         }
     }
@@ -266,16 +287,25 @@ pub async fn write(ctx: &Ctx, save: &ListSave) -> anyhow::Result<ListResult> {
             }
             _ => {
                 let (Some(uuid), name) = player(e) else { continue };
+                let duration_minutes = match minutes_until(text(e, "expires").unwrap_or("forever")) {
+                    Ok(m) => m,
+                    Err(err) => return Err(PartialWriteError { added: done_added, removed: done_removed, cause: format!("{err:#}") }.into()),
+                };
                 let a = match kind {
                     ListKind::Ops => PlayerAction::Op,
                     ListKind::Whitelist => PlayerAction::WhitelistAdd,
-                    _ => PlayerAction::Ban { reason: text(e, "reason").map(str::to_string), duration_minutes: minutes_until(text(e, "expires").unwrap_or("forever"))? },
+                    _ => PlayerAction::Ban { reason: text(e, "reason").map(str::to_string), duration_minutes },
                 };
-                players::action(ctx, uuid, name.as_deref(), &a).await?;
+                if let Err(err) = players::action(ctx, uuid, name.as_deref(), &a).await {
+                    return Err(PartialWriteError { added: done_added, removed: done_removed, cause: format!("{err:#}") }.into());
+                }
+                done_added += 1;
             }
         }
     }
-    ctx.console(console).await?;
+    if let Err(err) = ctx.console(console).await {
+        return Err(PartialWriteError { added: done_added, removed: done_removed, cause: format!("{err:#}") }.into());
+    }
     ctx.invalidate();
     Ok(ListResult { channel: "game", added: added.len(), removed: removed.len(), changed: changed.len() })
 }
@@ -286,19 +316,25 @@ mod tests {
 
     #[test]
     fn entries_are_checked_and_filled() {
-        let ban = normalize(ListKind::BannedPlayers, &json!({ "uuid": "b50ad385829d3141a2167e7d7539ba7f", "name": "Notch" })).unwrap();
+        let ban = normalize(ListKind::BannedPlayers, &json!({ "uuid": "b50ad385829d3141a2167e7d7539ba7f", "name": "Notch" }), false).unwrap();
         assert_eq!(ban["uuid"], "b50ad385-829d-3141-a216-7e7d7539ba7f");
         assert_eq!(ban["expires"], "forever");
         assert_eq!(ban["source"], "Panel");
-        assert!(chrono::DateTime::parse_from_str(ban["created"].as_str().unwrap(), DATE).is_ok());
-        assert!(normalize(ListKind::Whitelist, &json!({ "uuid": "x", "name": "Notch" })).is_err());
-        assert!(normalize(ListKind::Whitelist, &json!({ "uuid": "b50ad385-829d-3141-a216-7e7d7539ba7f", "name": "No tch" })).is_err());
-        assert!(normalize(ListKind::Ops, &json!({ "uuid": "b50ad385-829d-3141-a216-7e7d7539ba7f", "name": "Notch", "level": 7 })).is_err());
-        assert!(normalize(ListKind::BannedIps, &json!({ "ip": "300.1.1.1" })).is_err());
-        let ip = normalize(ListKind::BannedIps, &json!({ "ip": "::1", "expires": "2030-01-01 00:00:00 +0000", "reason": "spam" })).unwrap();
+        assert!(players::parse_ban_date(ban["created"].as_str().unwrap()).is_some());
+        assert!(normalize(ListKind::Whitelist, &json!({ "uuid": "x", "name": "Notch" }), false).is_err());
+        assert!(normalize(ListKind::Whitelist, &json!({ "uuid": "b50ad385-829d-3141-a216-7e7d7539ba7f", "name": "No tch" }), false).is_err());
+        assert!(normalize(ListKind::Ops, &json!({ "uuid": "b50ad385-829d-3141-a216-7e7d7539ba7f", "name": "Notch", "level": 7 }), false).is_err());
+        assert!(normalize(ListKind::BannedIps, &json!({ "ip": "300.1.1.1" }), false).is_err());
+        let ip = normalize(ListKind::BannedIps, &json!({ "ip": "::1", "expires": "2030-01-01 00:00:00 +0000", "reason": "spam" }), false).unwrap();
         assert_eq!(ip["expires"], "2030-01-01 00:00:00 +0000");
-        assert!(normalize(ListKind::BannedIps, &json!({ "ip": "1.2.3.4", "expires": "tomorrow" })).is_err());
+        assert!(normalize(ListKind::BannedIps, &json!({ "ip": "1.2.3.4", "expires": "tomorrow" }), false).is_err());
         assert_eq!(kind_of("plugins/x/ops.json"), None);
+        // Pumpkin: the lists are in data/, and dates have its own form
+        assert_eq!(kind_of("data/ops.json"), Some(ListKind::Ops));
+        let ip = normalize(ListKind::BannedIps, &json!({ "ip": "::1", "expires": "2030-01-01 00:00:00 +0100" }), true).unwrap();
+        assert_eq!(ip["expires"], "2030-01-01 00:00:00+01:00");
+        assert_eq!(minutes_until("2000-01-01 00:00:00+00:00").ok(), None);
+        assert!(minutes_until("2999-01-01 00:00:00+00:00").unwrap().is_some());
         assert!(minutes_until("2000-01-01 00:00:00 +0000").is_err());
     }
 }

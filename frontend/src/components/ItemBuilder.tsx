@@ -16,6 +16,7 @@ import { Modal } from '@/elements/modals/Modal.tsx';
 import { useKeyboardShortcut } from '@/plugins/quick-actions/useKeyboardShortcuts.ts';
 import { isSimpleComponent, parseFormatted, toLegacyCodes } from '../lib/format.ts';
 import { defaultMaxDamage, idPath, itemName, useGameLang } from '../lib/gameData.ts';
+import { specFromView } from '../lib/inventoryOps.ts';
 import type { EffectInstance, Enchant, ItemSpec, ItemView } from '../lib/types.ts';
 import { useExtTranslations } from '../translations.ts';
 import FormattedInput, { useMiniMessage } from './FormattedInput.tsx';
@@ -25,25 +26,6 @@ import ItemPicker from './ItemPicker.tsx';
 import { tooltipLines } from './ItemTooltip.tsx';
 import McText from './McText.tsx';
 import NumberInput from './NumberField.tsx';
-
-export function specFromView(v: ItemView): ItemSpec {
-  return {
-    id: v.id,
-    count: v.count,
-    name: v.name,
-    lore: v.lore,
-    enchantments: v.enchantments,
-    stored_enchantments: v.stored_enchantments,
-    damage: v.damage,
-    unbreakable: v.unbreakable,
-    glint: v.glint,
-    dyed_color: v.dyed_color,
-    potion: v.potion,
-    trim: v.trim,
-    extra: v.extra,
-    container: v.container?.map((c) => ({ slot: c.slot ?? 0, item: specFromView(c) })) ?? null,
-  };
-}
 
 /** A view built from a spec, for the live preview. */
 export function viewFromSpec(s: ItemSpec): ItemView {
@@ -107,7 +89,8 @@ interface Props {
   opened: boolean;
   initial: ItemView | null;
   onClose: () => void;
-  onSave: (spec: ItemSpec) => Promise<void> | void;
+  /** resolving to false keeps the builder open (the change was not made) */
+  onSave: (spec: ItemSpec) => Promise<boolean | void> | boolean | void;
 }
 
 export default function ItemBuilder({ opened, initial, onClose, onSave }: Props) {
@@ -188,13 +171,15 @@ export default function ItemBuilder({ opened, initial, onClose, onSave }: Props)
   const isArmor = /_(helmet|chestplate|leggings|boots)$/.test(spec.id);
   const effects: EffectInstance[] = spec.potion?.effects ?? [];
   const setPotion = (p: Partial<NonNullable<ItemSpec['potion']>>) =>
-    setSpec({ ...spec, potion: { potion: null, custom_color: null, effects: [], ...(spec.potion ?? {}), ...p } });
+    setSpec({ ...spec, potion: { potion: null, custom_color: null, effects: [], ...spec.potion, ...p } });
 
   const save = async () => {
+    if (saving) return;
     setSaving(true);
     try {
-      await onSave(finalSpec);
-      onClose();
+      if ((await onSave(finalSpec)) !== false) onClose();
+    } catch {
+      // the caller has shown why; the builder stays open with what was entered
     } finally {
       setSaving(false);
     }
@@ -308,6 +293,7 @@ export default function ItemBuilder({ opened, initial, onClose, onSave }: Props)
                     <ActionIcon
                       color='red'
                       variant='subtle'
+                      aria-label={t('common.remove', {})}
                       onClick={() => setEnchants(enchants.filter((_, j) => j !== i))}
                     >
                       <FontAwesomeIcon icon={faTrash} />
@@ -422,6 +408,7 @@ export default function ItemBuilder({ opened, initial, onClose, onSave }: Props)
                         <ActionIcon
                           color='red'
                           variant='subtle'
+                          aria-label={t('common.remove', {})}
                           onClick={() => setPotion({ effects: effects.filter((_, j) => j !== i) })}
                         >
                           <FontAwesomeIcon icon={faTrash} />
@@ -502,6 +489,7 @@ export default function ItemBuilder({ opened, initial, onClose, onSave }: Props)
                     <ActionIcon
                       color='red'
                       variant='subtle'
+                      aria-label={t('common.remove', {})}
                       onClick={() => {
                         const next = { ...spec.extra };
                         delete next[k];
@@ -512,7 +500,7 @@ export default function ItemBuilder({ opened, initial, onClose, onSave }: Props)
                     </ActionIcon>
                   </Group>
                 ))}
-                <NewComponent onAdd={(k, v) => setSpec({ ...spec, extra: { ...(spec.extra ?? {}), [k]: v } })} />
+                <NewComponent onAdd={(k, v) => setSpec({ ...spec, extra: { ...spec.extra, [k]: v } })} />
               </Stack>
             </Tabs.Panel>
 

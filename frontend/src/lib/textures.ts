@@ -2,6 +2,16 @@ import { axiosInstance } from '@/api/axios.ts';
 import { assetUrl, base, getAssetVersion } from './api.ts';
 
 const images = new Map<string, Promise<HTMLImageElement | null>>();
+const MAX_IMAGES = 1024;
+const MAX_ASSETS = 2048;
+
+function capMap<K, V>(map: Map<K, V>, max: number) {
+  while (map.size > max) {
+    const first = map.keys().next().value;
+    if (first === undefined) break;
+    map.delete(first);
+  }
+}
 
 export function loadImage(url: string): Promise<HTMLImageElement | null> {
   let p = images.get(url);
@@ -10,10 +20,15 @@ export function loadImage(url: string): Promise<HTMLImageElement | null> {
       const img = new Image();
       img.decoding = 'async';
       img.onload = () => resolve(img);
-      img.onerror = () => resolve(null);
+      img.onerror = () => {
+        // do not cache transient image failures permanently
+        if (images.get(url) === p) images.delete(url);
+        resolve(null);
+      };
       img.src = url;
     });
     images.set(url, p);
+    capMap(images, MAX_IMAGES);
   }
   return p;
 }
@@ -24,31 +39,62 @@ export function loadImage(url: string): Promise<HTMLImageElement | null> {
  */
 const BATCH = 200;
 const assets = new Map<string, Promise<HTMLImageElement | null>>();
-const waiting = new Map<string, Map<string, (img: HTMLImageElement | null) => void>>();
+const waiting = new Map<string, Map<string, { key: string; resolve: (img: HTMLImageElement | null) => void }>>();
 let flushTimer = 0;
 
-function decode(base64: string, path: string) {
+function decode(base64: string, path: string): Promise<HTMLImageElement | null> {
   const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
   const type = path.endsWith('.png') ? 'image/png' : 'application/octet-stream';
-  return loadImage(URL.createObjectURL(new Blob([bytes], { type })));
+  const blobUrl = URL.createObjectURL(new Blob([bytes], { type }));
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.decoding = 'async';
+    img.onload = () => {
+      // release the backing Blob once decoded; img.src remains its unique key string
+      URL.revokeObjectURL(blobUrl);
+      resolve(img);
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(blobUrl);
+      resolve(null);
+    };
+    img.src = blobUrl;
+  });
 }
 
-async function fetchBatch(server: string, entries: [string, (img: HTMLImageElement | null) => void][]) {
+async function fetchBatch(
+  server: string,
+  entries: [string, { key: string; resolve: (img: HTMLImageElement | null) => void }][],
+) {
   try {
     const { data } = await axiosInstance.post<{ files: Record<string, string | null> }>(
       `${base(server)}/assets/files`,
       { paths: entries.map(([p]) => p) },
     );
     // decoded side by side, not one after another
-    for (const [path, done] of entries) {
+    for (const [path, { key, resolve }] of entries) {
       const file = data.files[path];
-      if (file === undefined) loadImage(assetUrl(server, path)).then(done);
-      else if (file) decode(file, path).then(done);
-      else done(null);
+      if (file === undefined) {
+        loadImage(assetUrl(server, path)).then((img) => {
+          if (!img) assets.delete(key);
+          resolve(img);
+        });
+      } else if (file) {
+        decode(file, path).then((img) => {
+          if (!img) assets.delete(key);
+          resolve(img);
+        });
+      } else {
+        // explicitly absent in the asset stack (not a transient error)
+        resolve(null);
+      }
     }
   } catch {
-    // one at a time like before
-    for (const [path, done] of entries) loadImage(assetUrl(server, path)).then(done);
+    // transient batch failure: do not fan out into hundreds of single requests, and allow later retry
+    for (const [, { key, resolve }] of entries) {
+      assets.delete(key);
+      resolve(null);
+    }
   }
 }
 
@@ -65,8 +111,11 @@ function flush() {
 export function seedAssets(server: string, files: Record<string, string | null>) {
   for (const [path, file] of Object.entries(files)) {
     const key = `${server}|${getAssetVersion()}|${path}`;
-    if (!assets.has(key)) assets.set(key, file ? decode(file, path) : Promise.resolve(null));
+    if (!assets.has(key)) {
+      assets.set(key, file ? decode(file, path) : Promise.resolve(null));
+    }
   }
+  capMap(assets, MAX_ASSETS);
 }
 
 /** Paths already loaded or loading for this server (so answers can leave them out). */
@@ -90,10 +139,11 @@ export function loadAsset(server: string, path: string): Promise<HTMLImageElemen
         pending = new Map();
         waiting.set(server, pending);
       }
-      pending.set(path, resolve);
+      pending.set(path, { key, resolve });
       if (!flushTimer) flushTimer = window.setTimeout(flush, 16);
     });
     assets.set(key, p);
+    capMap(assets, MAX_ASSETS);
   }
   return p;
 }

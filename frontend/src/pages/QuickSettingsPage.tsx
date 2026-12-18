@@ -405,25 +405,59 @@ function SettingsForm({ icon, online, usesPacks }: { icon: boolean; online: numb
   const [saving, setSaving] = useState(false);
   const [restart, setRestart] = useState<string[]>([]);
   const [iconVersion, setIconVersion] = useState(() => Date.now());
+  const [stale, setStale] = useState(false);
+  const loadedBase = useRef<{
+    props: Record<string, string>;
+    servers: BackendServer[];
+    order: string[];
+    sig: string;
+  } | null>(null);
   const saveRef = useRef<() => Promise<void>>(async () => undefined);
 
-  useEffect(() => {
-    if (!data) return;
-    setProps(Object.fromEntries(data.properties.map((p) => [p.key, p.value])));
-    setServers(data.proxy?.servers ?? []);
-    setOrder(data.proxy?.try_order ?? []);
-  }, [data]);
-
+  const baseProps = loadedBase.current?.props ?? {};
   const changedProps = Object.fromEntries(
     (data?.properties ?? [])
-      .filter((p) => props[p.key] !== undefined && props[p.key] !== p.value)
+      .filter((p) => props[p.key] !== undefined && props[p.key] !== (baseProps[p.key] ?? p.value))
       .map((p) => [p.key, props[p.key]]),
   );
   const serversChanged =
     !!data?.proxy &&
-    (JSON.stringify(servers) !== JSON.stringify(data.proxy.servers) ||
-      JSON.stringify(order) !== JSON.stringify(data.proxy.try_order));
+    loadedBase.current !== null &&
+    (JSON.stringify(servers) !== JSON.stringify(loadedBase.current.servers) ||
+      JSON.stringify(order) !== JSON.stringify(loadedBase.current.order));
   const dirty = Object.keys(changedProps).length > 0 || serversChanged;
+  const dirtyRef = useRef(false);
+  dirtyRef.current = dirty;
+
+  useEffect(() => {
+    if (!data) return;
+    const nextProps = Object.fromEntries(data.properties.map((p) => [p.key, p.value]));
+    const nextServers = data.proxy?.servers ?? [];
+    const nextOrder = data.proxy?.try_order ?? [];
+    const sig = JSON.stringify({ nextProps, nextServers, nextOrder });
+    if (loadedBase.current !== null && dirtyRef.current) {
+      if (sig !== loadedBase.current.sig) setStale(true);
+      return;
+    }
+    loadedBase.current = { props: nextProps, servers: nextServers, order: nextOrder, sig };
+    setProps(nextProps);
+    setServers(nextServers);
+    setOrder(nextOrder);
+    setStale(false);
+  }, [data]);
+
+  const reloadFromServer = () => {
+    if (!data) return;
+    const nextProps = Object.fromEntries(data.properties.map((p) => [p.key, p.value]));
+    const nextServers = data.proxy?.servers ?? [];
+    const nextOrder = data.proxy?.try_order ?? [];
+    const sig = JSON.stringify({ nextProps, nextServers, nextOrder });
+    loadedBase.current = { props: nextProps, servers: nextServers, order: nextOrder, sig };
+    setProps(nextProps);
+    setServers(nextServers);
+    setOrder(nextOrder);
+    setStale(false);
+  };
   // Ctrl+S like the rest of the panel
   useKeyboardShortcut('s', () => void saveRef.current(), { id: 'general.save', enabled: dirty && !saving });
 
@@ -454,6 +488,8 @@ function SettingsForm({ icon, online, usesPacks }: { icon: boolean; online: numb
           : t('quick.saved', {}),
         'success',
       );
+      loadedBase.current = null;
+      setStale(false);
       await client.invalidateQueries({ queryKey: key });
       client.invalidateQueries({ queryKey: qk(server, 'overview') });
     } catch (e) {
@@ -467,6 +503,16 @@ function SettingsForm({ icon, online, usesPacks }: { icon: boolean; online: numb
 
   return (
     <Stack>
+      {stale && (
+        <Alert color='yellow'>
+          <Group justify='space-between' gap='sm'>
+            <Text size='sm'>{t('common.changedOnDisk', {})}</Text>
+            <Button size='xs' variant='light' color='yellow' onClick={reloadFromServer}>
+              {t('common.reload', {})}
+            </Button>
+          </Group>
+        </Alert>
+      )}
       {restart.length > 0 && (
         <Alert color='yellow' title={t('quick.restartTitle', {})}>
           <Stack gap='xs'>
@@ -551,15 +597,7 @@ function SettingsForm({ icon, online, usesPacks }: { icon: boolean; online: numb
           >
             {t('common.save', {})}
           </Button>
-          <Button
-            variant='default'
-            disabled={!dirty || saving}
-            onClick={() => {
-              setProps(Object.fromEntries(data.properties.map((p) => [p.key, p.value])));
-              setServers(data.proxy?.servers ?? []);
-              setOrder(data.proxy?.try_order ?? []);
-            }}
-          >
+          <Button variant='default' disabled={!dirty || saving} onClick={reloadFromServer}>
             {t('common.reset', {})}
           </Button>
         </Group>
@@ -665,6 +703,7 @@ export default function QuickSettingsPage() {
                   <Stack gap='xs'>
                     <Row label={t('overview.softwareName', {})}>
                       <Badge>{info.software ?? t('common.unknown', {})}</Badge>
+                      {info.software_version && <span className='ml-2 font-mono text-sm'>{info.software_version}</span>}
                     </Row>
                     {info.is_proxy ? (
                       <Row label={t('overview.proxyVersion', {})}>

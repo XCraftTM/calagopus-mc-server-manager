@@ -33,10 +33,16 @@ fn dir(ctx: &Ctx) -> PathBuf {
 
 /// Asset layers of the server's enabled mods (empty on servers without mods).
 pub async fn sources(ctx: &Ctx) -> Vec<Arc<ZipSource>> {
-    if let Some((at, s)) = SOURCES.lock().get(&ctx.uuid())
-        && at.elapsed() < TTL
-    {
-        return s.clone();
+    let fresh = || SOURCES.lock().get(&ctx.uuid()).filter(|(at, _)| at.elapsed() < TTL).map(|(_, s)| s.clone());
+    if let Some(s) = fresh() {
+        return s;
+    }
+    // one listing and hashing per server at a time: a page asks for many textures at once
+    static LOADING: LazyLock<Mutex<HashMap<uuid::Uuid, Arc<tokio::sync::Mutex<()>>>>> = LazyLock::new(Default::default);
+    let lock = LOADING.lock().entry(ctx.uuid()).or_default().clone();
+    let _guard = lock.lock().await;
+    if let Some(s) = fresh() {
+        return s;
     }
     let sources = load(ctx).await.unwrap_or_else(|e| {
         tracing::debug!("mod assets: {e:#}");
@@ -53,7 +59,9 @@ async fn load(ctx: &Ctx) -> anyhow::Result<Vec<Arc<ZipSource>>> {
     }
     let target = super::target(ctx, false).await?;
     let Some(kt) = target.kinds.iter().find(|k| k.kind == super::Kind::Mod) else { return Ok(Vec::new()) };
-    let fs: &dyn ServerFs = &ctx.fs;
+    // kept per server for every user, and only textures and models leave it
+    let shared = ctx.shared_fs();
+    let fs: &dyn ServerFs = &shared;
     let mut entries: Vec<_> =
         fs.list(&kt.folder).await?.unwrap_or_default().into_iter().filter(|e| !e.directory && e.name.to_lowercase().ends_with(".jar")).collect();
     entries.sort_by(|a, b| a.name.cmp(&b.name));
@@ -61,7 +69,7 @@ async fn load(ctx: &Ctx) -> anyhow::Result<Vec<Arc<ZipSource>>> {
     let hashes = fs.fingerprints(&paths, "sha256").await?;
 
     let cache = dir(ctx);
-    let manager = AssetManager::global(&ctx.settings.cache_dir(), &ctx.state.client);
+    let manager = AssetManager::global(&ctx.settings.cache_dir(), &ctx.state.client, &ctx.state.env);
     let mut out = Vec::new();
     let mut missing = Vec::new();
     for path in &paths {
@@ -108,7 +116,7 @@ fn fetch_in_background(ctx: &Ctx, missing: Vec<(String, String)>, cache: PathBuf
         let mut fetched = false;
         // one at a time: modpacks have hundreds of jars and the node serves the game too
         for (path, sha) in missing {
-            let result = crate::ctx::download_file(&state, &server, &path, MAX_JAR).await;
+            let result = crate::ctx::download_file(&state, &server, &[], &path, MAX_JAR).await;
             match result {
                 Ok(Some(bytes)) => {
                     let has_assets = tokio::task::spawn_blocking(move || {

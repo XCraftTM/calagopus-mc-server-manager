@@ -25,7 +25,7 @@ import { useKeyboardShortcut } from '@/plugins/quick-actions/useKeyboardShortcut
 import { useServerStore } from '@/stores/server.ts';
 import { viewFromSpec } from '../../components/ItemBuilder.tsx';
 import ItemIcon from '../../components/ItemIcon.tsx';
-import NumberInput from '../../components/NumberField.tsx';
+import NumberInput, { type NumberValue, numberInRange, toNumber } from '../../components/NumberField.tsx';
 import { PlayerModel } from '../../components/Skin.tsx';
 import StatBars from '../../components/StatBars.tsx';
 import { assetUrl } from '../../lib/api.ts';
@@ -101,8 +101,13 @@ function Effects({
   const { t } = useExtTranslations();
   const names = useLangFns();
   const [id, setId] = useState<string | null>(null);
-  const [level, setLevel] = useState(1);
-  const [seconds, setSeconds] = useState<number | ''>(60);
+  // as typed: an emptied field stays empty (and blocks Add) instead of turning into a number
+  const [level, setLevel] = useState<NumberValue>(1);
+  const [seconds, setSeconds] = useState<NumberValue>(60);
+  const levelValue = toNumber(level);
+  const secondsValue = toNumber(seconds);
+  // no duration means "until removed"
+  const valid = numberInRange(level, 1, 256) && (seconds === '' || numberInRange(seconds, 1));
   const options = useMemo(
     () =>
       names.lang
@@ -159,27 +164,29 @@ function Effects({
             min={1}
             max={256}
             value={level}
-            onChange={(v) => setLevel(Number(v) || 1)}
+            error={!numberInRange(level, 1, 256)}
+            onChange={setLevel}
           />
           <NumberInput
             label={t('builder.seconds', {})}
             min={1}
             placeholder='∞'
             value={seconds}
-            onChange={(v) => setSeconds(v === '' ? '' : Number(v))}
+            error={seconds !== '' && !numberInRange(seconds, 1)}
+            onChange={setSeconds}
           />
           <Button
             variant='light'
-            disabled={!id}
+            disabled={!id || !valid}
             leftSection={<FontAwesomeIcon icon={faPlus} />}
             onClick={() => {
-              if (!id) return;
+              if (!id || !valid || levelValue === null) return;
               onChange([
                 ...effects.filter((e) => e.id !== id),
                 {
                   id,
-                  amplifier: level - 1,
-                  duration: seconds === '' ? -1 : seconds * 20,
+                  amplifier: Math.round(levelValue) - 1,
+                  duration: secondsValue === null ? -1 : Math.round(secondsValue * 20),
                   show_particles: true,
                   show_icon: true,
                 },
@@ -209,6 +216,10 @@ function HelpLabel({ label, help }: { label: string; help: string }) {
 
 const BOOL = z.boolean();
 
+/** The number fields of the "Vitals" card. */
+const VITALS = ['health', 'food', 'saturation', 'xp_level', 'fire', 'air'] as const;
+type Vital = (typeof VITALS)[number];
+
 export default function OverviewTab({ detail }: { detail: PlayerDetail }) {
   const { t } = useExtTranslations();
   const [showEquipment, setShowEquipment] = useUserSetting('dev.xcrafttm.mcmanager::model_show_equipment', BOOL, true);
@@ -219,7 +230,8 @@ export default function OverviewTab({ detail }: { detail: PlayerDetail }) {
   const editable = can.edit && detail.editable;
   const patch = (p: PlayerPatch) => m.update(p).catch(() => undefined);
 
-  const [form, setForm] = useState({
+  // the fields hold what is typed (a number, or text like '' and '-' on the way to one)
+  const [form, setForm] = useState<Record<Vital, NumberValue>>({
     health: view.health,
     food: view.food,
     saturation: view.saturation,
@@ -228,7 +240,14 @@ export default function OverviewTab({ detail }: { detail: PlayerDetail }) {
     air: view.air,
   });
   // live data refreshes every second: take new values only for fields the user hasn't changed
-  const shown = useRef(form);
+  const shown = useRef<Record<Vital, number>>({
+    health: view.health,
+    food: view.food,
+    saturation: view.saturation,
+    xp_level: view.xp_level,
+    fire: view.fire,
+    air: view.air,
+  });
   useEffect(() => {
     const next = {
       health: view.health,
@@ -242,7 +261,7 @@ export default function OverviewTab({ detail }: { detail: PlayerDetail }) {
     const before = shown.current;
     setForm((f) => {
       const merged = { ...f };
-      for (const k of Object.keys(next) as (keyof typeof next)[]) {
+      for (const k of VITALS) {
         if (f[k] === before[k]) merged[k] = next[k];
       }
       return merged;
@@ -256,14 +275,26 @@ export default function OverviewTab({ detail }: { detail: PlayerDetail }) {
 
   // compared with the values the form took over, not the newest live ones: those arrive a render before the form
   // follows them, which flashed the Apply/Reset buttons (and moved the cards below) on every live update
-  const changed = (Object.keys(form) as (keyof typeof form)[]).filter((k) => form[k] !== shown.current[k]);
+  const changed = VITALS.filter((k) => form[k] !== shown.current[k]);
+  // what each field accepts; an empty or half-typed field is not a 0 and is never sent
+  const limits: Record<Vital, [number, number]> = {
+    health: [0, view.max_health],
+    food: [0, 20],
+    saturation: [0, Math.max(0, toNumber(form.food) ?? shown.current.food)],
+    xp_level: [0, 21863],
+    fire: [-20, 32767],
+    air: [-20, 300],
+  };
+  const invalid = changed.filter((k) => !numberInRange(form[k], ...limits[k]));
+  const canApply = changed.length > 0 && invalid.length === 0;
   const latest = useRef(view);
   latest.current = view;
   const applyVitals = () => {
+    if (!canApply) return Promise.resolve();
     const sent = { ...form };
     const keys = [...changed];
     return m
-      .update(Object.fromEntries(keys.map((k) => [k, sent[k]])) as PlayerPatch)
+      .update(Object.fromEntries(keys.map((k) => [k, toNumber(sent[k])])) as PlayerPatch)
       .then(() => {
         // applied: follow the live values again (the game keeps changing hunger and saturation, and
         // caps saturation at the hunger level), instead of holding on to what was typed
@@ -285,7 +316,7 @@ export default function OverviewTab({ detail }: { detail: PlayerDetail }) {
   // Ctrl+S like the rest of the panel
   useKeyboardShortcut('s', () => void applyRef.current(), {
     id: 'general.save',
-    enabled: editable && changed.length > 0,
+    enabled: editable && canApply,
   });
 
   return (
@@ -332,7 +363,7 @@ export default function OverviewTab({ detail }: { detail: PlayerDetail }) {
                 [t('overview.totalXp', {}), String(view.xp_total)],
                 [t('overview.score', {}), String(view.score)],
                 [t('overview.recipes', {}), String(view.recipe_count)],
-                ['DataVersion', String(view.data_version)],
+                [t('overview.dataVersion', {}), String(view.data_version)],
               ] as [string, string][]
             ).map(([k, v]) => (
               <Group key={k} justify='space-between' wrap='nowrap'>
@@ -358,7 +389,8 @@ export default function OverviewTab({ detail }: { detail: PlayerDetail }) {
                 decimalScale={1}
                 value={form.health}
                 disabled={!editable}
-                onChange={(v) => setForm({ ...form, health: Number(v) })}
+                error={invalid.includes('health')}
+                onChange={(v) => setForm({ ...form, health: v })}
               />
               <NumberInput
                 label={t('overview.food', {})}
@@ -366,17 +398,19 @@ export default function OverviewTab({ detail }: { detail: PlayerDetail }) {
                 max={20}
                 value={form.food}
                 disabled={!editable}
-                onChange={(v) => setForm({ ...form, food: Number(v) })}
+                error={invalid.includes('food')}
+                onChange={(v) => setForm({ ...form, food: v })}
               />
               <NumberInput
                 label={<HelpLabel label={t('overview.saturation', {})} help={t('overview.saturationHelp', {})} />}
                 min={0}
-                max={Math.max(0, form.food)}
+                max={limits.saturation[1]}
                 step={0.5}
                 decimalScale={1}
                 value={form.saturation}
                 disabled={!editable}
-                onChange={(v) => setForm({ ...form, saturation: Number(v) })}
+                error={invalid.includes('saturation')}
+                onChange={(v) => setForm({ ...form, saturation: v })}
               />
               <NumberInput
                 label={t('overview.level', {})}
@@ -384,7 +418,8 @@ export default function OverviewTab({ detail }: { detail: PlayerDetail }) {
                 max={21863}
                 value={form.xp_level}
                 disabled={!editable}
-                onChange={(v) => setForm({ ...form, xp_level: Number(v) })}
+                error={invalid.includes('xp_level')}
+                onChange={(v) => setForm({ ...form, xp_level: v })}
               />
               <NumberInput
                 label={t('overview.fireTicks', {})}
@@ -392,7 +427,8 @@ export default function OverviewTab({ detail }: { detail: PlayerDetail }) {
                 max={32767}
                 value={form.fire}
                 disabled={!editable}
-                onChange={(v) => setForm({ ...form, fire: Number(v) })}
+                error={invalid.includes('fire')}
+                onChange={(v) => setForm({ ...form, fire: v })}
               />
               <NumberInput
                 label={t('overview.air', {})}
@@ -400,12 +436,15 @@ export default function OverviewTab({ detail }: { detail: PlayerDetail }) {
                 max={300}
                 value={form.air}
                 disabled={!editable}
-                onChange={(v) => setForm({ ...form, air: Number(v) })}
+                error={invalid.includes('air')}
+                onChange={(v) => setForm({ ...form, air: v })}
               />
             </div>
             {editable && changed.length > 0 && (
               <Group justify='flex-start'>
-                <Button onClick={() => void applyVitals()}>{t('common.apply', {})}</Button>
+                <Button disabled={!canApply} onClick={() => void applyVitals()}>
+                  {t('common.apply', {})}
+                </Button>
                 <Button variant='default' onClick={() => setForm({ ...shown.current })}>
                   {t('common.reset', {})}
                 </Button>

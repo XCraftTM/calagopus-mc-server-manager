@@ -42,6 +42,7 @@ const SOFTWARE: Record<string, { fork?: string; tags?: SoftwareTag[] }> = {
   PLUTO: { fork: 'Pufferfish', tags: ['performance'] },
   LOOHPLIMBO: { tags: ['lightweight'] },
   NANOLIMBO: { tags: ['lightweight'] },
+  PUMPKIN: { tags: ['performance', 'multithreaded'] },
 };
 
 // Sponge is listed as modded, but runs Sponge plugins
@@ -58,6 +59,7 @@ const NAMES: Record<string, string> = {
   folia: 'Folia',
   velocity: 'Velocity',
   bungeecord: 'BungeeCord',
+  pumpkin: 'Pumpkin',
 };
 
 export interface SoftwareInfo {

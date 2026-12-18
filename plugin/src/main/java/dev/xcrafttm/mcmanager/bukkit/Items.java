@@ -23,7 +23,9 @@ import java.util.Base64;
  */
 final class Items {
     private static final boolean PAPER_BYTES = hasMethod(ItemStack.class, "serializeAsBytes");
-    private static volatile boolean nbtApi = true;
+    /** null until the first use; false only when Item-NBT-API itself doesn't work on this server. */
+    private static volatile Boolean nbtApi;
+    private static volatile boolean failureLogged;
     private static final Method COMPONENT_STRING = method(ItemMeta.class, "getAsComponentString");
     private static final Method META_STRING = method(ItemMeta.class, "getAsString");
     private static final Method CREATE_FROM_STRING = method(Bukkit.getItemFactory().getClass(), "createItemStack", String.class);
@@ -43,6 +45,34 @@ final class Items {
         }
     }
 
+    /**
+     * Whether Item-NBT-API works here at all, tried once with a plain item. One item it can't read
+     * later says nothing about the API: that item falls back to its id, the others keep their NBT.
+     */
+    private static boolean nbtApi() {
+        Boolean known = nbtApi;
+        if (known != null) return known;
+        synchronized (Items.class) {
+            if (nbtApi != null) return nbtApi;
+            boolean works;
+            try {
+                works = NBT.itemStackToNBT(new ItemStack(Material.STONE)) != null;
+            } catch (Throwable e) {
+                works = false;
+                Bukkit.getLogger().log(java.util.logging.Level.WARNING, "[CalagopusMcManager] Item-NBT-API does not work on this server; items are described by their id only.", e);
+            }
+            nbtApi = works;
+            return works;
+        }
+    }
+
+    private static void logFailure(String what, ItemStack item, Throwable e) {
+        if (failureLogged) return;
+        failureLogged = true;
+        Bukkit.getLogger().log(java.util.logging.Level.WARNING, "[CalagopusMcManager] Could not " + what + " the NBT of an item"
+                + (item != null ? " (" + item.getType() + ")" : "") + "; it is handled by its id instead. Further failures are not logged.", e);
+    }
+
     static boolean isEmpty(ItemStack item) {
         return item == null || item.getType() == Material.AIR || item.getAmount() <= 0 || item.getType().name().endsWith("_AIR");
     }
@@ -59,14 +89,14 @@ final class Items {
             } catch (Throwable ignored) {
             }
         }
-        if (nbt == null && nbtApi) {
+        if (nbt == null && nbtApi()) {
             try {
                 ReadWriteNBT tag = NBT.itemStackToNBT(item);
                 ByteArrayOutputStream out = new ByteArrayOutputStream();
                 tag.writeCompound(out);
                 nbt = out.toByteArray();
             } catch (Throwable e) {
-                nbtApi = false;
+                logFailure("read", item, e);
             }
         }
         if (nbt != null) {
@@ -106,12 +136,13 @@ final class Items {
                     // try the next way
                 }
             }
-            if (nbtApi) {
+            if (nbtApi()) {
                 try {
                     ItemStack stack = NBT.itemStackFromNBT(NBT.readNBT(new ByteArrayInputStream(bytes)));
                     if (stack != null) return stack;
-                } catch (Throwable ignored) {
+                } catch (Throwable e) {
                     // fall back to the command string
+                    logFailure("apply", null, e);
                 }
             }
         }

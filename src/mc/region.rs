@@ -1,4 +1,5 @@
-//! Anvil region files (`r.<x>.<z>.mca`) → top-down map tiles (512×512 px, one pixel per block).
+//! Region files → top-down map tiles (512×512 px, one pixel per block): Anvil (`r.<x>.<z>.mca`) and
+//! Pumpkin's own format (`r.<x>.<z>.pump`, see [`pump`]).
 //!
 //! Supports chunk formats from 1.8 up to 26.x: numeric `Blocks`/`Add`/`Data` arrays of 1.8–1.12
 //! (turned into 1.13.2 block states with the game's own table), the `Level` wrapper and
@@ -6,7 +7,10 @@
 //! 1.18+, packed arrays with (pre-1.16) and without (1.16+) values spanning longs.
 
 use crate::{
-    mc::colors::{BlockColor, ColorTable},
+    mc::{
+        colors::{BlockColor, ColorTable},
+        pump,
+    },
     nbt::{self, Compound, CompoundExt, Tag},
 };
 
@@ -20,6 +24,8 @@ enum Indices<'a> {
     /// so unpacking all of them up front was most of a render's time.
     Packed { data: &'a [i64], bits: usize, spanning: bool },
     Unpacked(Vec<u16>),
+    /// One byte per block (Pumpkin's format).
+    Bytes(&'a [u8]),
 }
 
 impl Indices<'_> {
@@ -27,6 +33,7 @@ impl Indices<'_> {
         match self {
             Indices::Single => 0,
             Indices::Unpacked(v) => v.get(i).copied().unwrap_or(0) as usize,
+            Indices::Bytes(b) => b.get(i).copied().unwrap_or(0) as usize,
             &Indices::Packed { data, bits, spanning } => {
                 let (word, offset) = if spanning {
                     (i * bits / 64, i * bits % 64)
@@ -127,8 +134,11 @@ fn parse_sections(chunk: &Compound, data_version: i32) -> Vec<Section<'_>> {
     let spanning = data_version < 2527; // 20w17a: values no longer span longs
     let mut out = Vec::new();
     let list = chunk.get_list("sections").or_else(|| chunk.get_list("Sections"));
-    for s in list.into_iter().flatten().filter_map(Tag::as_compound) {
-        let y = s.get_i64("Y").unwrap_or(0) as i32;
+    for s in list.into_iter().flatten().filter_map(Tag::as_compound).take(256) {
+        let Some(y) = s.get_i64("Y").or(Some(0)).filter(|y| (-128..=127).contains(y)) else {
+            continue;
+        };
+        let y = y as i32;
         if let Some(Tag::ByteArray(blocks)) = s.get("Blocks") {
             out.push(legacy_section(y, blocks, s));
             continue;
@@ -164,6 +174,54 @@ fn parse_sections(chunk: &Compound, data_version: i32) -> Vec<Section<'_>> {
         };
         out.push(Section { y, palette, indices, biome_palette, biome_indices });
     }
+    out.sort_by_key(|s| std::cmp::Reverse(s.y));
+    out
+}
+
+/// The sections of a chunk in Pumpkin's format, highest first.
+fn pump_sections<'p>(chunk: &pump::Chunk<'p>) -> Vec<Section<'p>> {
+    let mut out: Vec<Section<'p>> = chunk
+        .sections
+        .iter()
+        .map(|s| {
+            let (palette, indices) = match &s.blocks {
+                pump::Blocks::Single(entry) => (vec![chunk.block(*entry)], Indices::Single),
+                pump::Blocks::Indexed { palette, indices } => (palette.iter().map(|e| chunk.block(*e)).collect(), Indices::Bytes(indices)),
+                pump::Blocks::Dense(raw) => {
+                    let mut palette = Vec::new();
+                    let mut seen: std::collections::HashMap<u16, u16> = std::collections::HashMap::new();
+                    let indices = raw
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .map(|b| {
+                            let entry = u16::from_be_bytes(*b);
+                            *seen.entry(entry).or_insert_with(|| {
+                                palette.push(chunk.block(entry));
+                                (palette.len() - 1) as u16
+                            })
+                        })
+                        .collect();
+                    (palette, Indices::Unpacked(indices))
+                }
+            };
+            let mut biome_palette = Vec::new();
+            let mut biome_indices = Vec::new();
+            if let [one] = s.biomes.as_slice() {
+                biome_palette.push(chunk.biome(*one));
+            } else {
+                let mut seen: std::collections::HashMap<u16, u16> = std::collections::HashMap::new();
+                for entry in &s.biomes {
+                    biome_indices.push(*seen.entry(*entry).or_insert_with(|| {
+                        biome_palette.push(chunk.biome(*entry));
+                        (biome_palette.len() - 1) as u16
+                    }));
+                }
+                biome_indices.resize(64, 0);
+            }
+            Section { y: s.y, palette, indices, biome_palette, biome_indices }
+        })
+        .collect();
     out.sort_by_key(|s| std::cmp::Reverse(s.y));
     out
 }
@@ -368,23 +426,30 @@ fn chunk_at_index(region: &[u8], i: usize) -> Option<Compound> {
     }
     let body = &region[offset + 5..offset + 4 + len];
     let raw = match kind {
-        1 | 2 => nbt::decompress(body, 64 * 1024 * 1024).ok()?,
-        3 => body.to_vec(),
+        1 | 2 => nbt::decompress(body, 16 * 1024 * 1024).ok()?,
+        3 if body.len() <= 16 * 1024 * 1024 => body.to_vec(),
         _ => return None,
     };
-    nbt::read_root(&raw).ok().map(|(_, c)| c)
+    nbt::read_root_with_limit(&raw, 16 * 1024 * 1024, 64 * 1024 * 1024).ok().map(|(_, c)| c)
 }
 
 /// Where a player can stand at block x/z: on the highest block (surface), or on the first floor
 /// with two free blocks above it below the ceiling (nether). `None` when the chunk isn't generated.
 pub fn standing_y(region: &[u8], x: i32, z: i32, mode: Mode) -> Option<i32> {
-    let chunk = chunk_at(region, ((x >> 4) & 31) as usize, ((z >> 4) & 31) as usize)?;
-    let chunk = match chunk.get_compound("Level") {
-        Some(level) => level.clone(),
-        None => chunk,
-    };
-    let dv = chunk.get_i64("DataVersion").unwrap_or(3000) as i32;
-    let sections = parse_sections(&chunk, dv);
+    let (cx, cz) = (((x >> 4) & 31) as usize, ((z >> 4) & 31) as usize);
+    if pump::is_pump(region) {
+        let payload = pump::payload(region, cz * 32 + cx)?;
+        let chunk = pump::parse(&payload)?;
+        return standing_in(&pump_sections(&chunk), x, z, mode);
+    }
+    let root = chunk_at(region, cx, cz)?;
+    // DataVersion sits on the root compound in 1.13–1.17 (next to `Level`), not inside `Level`
+    let dv = root.get_i64("DataVersion").unwrap_or(3000) as i32;
+    let chunk = root.get_compound("Level").unwrap_or(&root);
+    standing_in(&parse_sections(chunk, dv), x, z, mode)
+}
+
+fn standing_in(sections: &[Section], x: i32, z: i32, mode: Mode) -> Option<i32> {
     let (lx, lz) = ((x & 15) as usize, (z & 15) as usize);
     let top = sections.first().map(|s| s.y * 16 + 15)?;
     let bottom = sections.last().map(|s| s.y * 16)?;
@@ -407,7 +472,8 @@ pub fn standing_y(region: &[u8], x: i32, z: i32, mode: Mode) -> Option<i32> {
 }
 
 fn chunk_is_complete(chunk: &Compound) -> bool {
-    match chunk.get_str("Status") {
+    // `status` since 26.4
+    match chunk.get_str("Status").or_else(|| chunk.get_str("status")) {
         Some(s) => matches!(s, "minecraft:full" | "full" | "postprocessed" | "minecraft:postprocessed" | "fullchunk"),
         None => true,
     }
@@ -425,20 +491,12 @@ pub fn render(region: &[u8], mode: Mode, colors: &ColorTable) -> (Vec<u8>, usize
         return (vec![0u8; size * size * 4], 0);
     }
     let water = colors.block("minecraft:water");
-    // one chunk at a time: holding all 1024 parsed chunks took hundreds of megabytes
-    for i in 0..1024 {
-        let Some(root) = chunk_at_index(region, i) else { continue };
-        let (cx, cz) = (i % 32, i / 32);
-        let dv = root.get_i64("DataVersion").unwrap_or(0) as i32;
-        let chunk = root.get_compound("Level").unwrap_or(&root);
-        if !chunk_is_complete(chunk) {
-            continue;
-        }
-        let sections = parse_sections(chunk, dv);
+    let mut draw = |i: usize, sections: &[Section]| {
         if sections.is_empty() {
-            continue;
+            return;
         }
-        let sections = prepare(&sections, colors, water.is_some());
+        let (cx, cz) = (i % 32, i / 32);
+        let sections = prepare(sections, colors, water.is_some());
         rendered += 1;
         for z in 0..16 {
             for x in 0..16 {
@@ -450,6 +508,23 @@ pub fn render(region: &[u8], mode: Mode, colors: &ColorTable) -> (Vec<u8>, usize
                 depth[idx] = col.water_depth;
                 base[idx] = col.color;
             }
+        }
+    };
+    let is_pump = pump::is_pump(region);
+    // one chunk at a time: holding all 1024 parsed chunks took hundreds of megabytes
+    for i in 0..1024 {
+        if is_pump {
+            let Some(payload) = pump::payload(region, i) else { continue };
+            if let Some(chunk) = pump::parse(&payload).filter(|c| c.full) {
+                draw(i, &pump_sections(&chunk));
+            }
+            continue;
+        }
+        let Some(root) = chunk_at_index(region, i) else { continue };
+        let dv = root.get_i64("DataVersion").unwrap_or(0) as i32;
+        let chunk = root.get_compound("Level").unwrap_or(&root);
+        if chunk_is_complete(chunk) {
+            draw(i, &parse_sections(chunk, dv));
         }
     }
 
@@ -533,9 +608,15 @@ pub fn downscale(pixels: &[u8], width: u32, height: u32, factor: u32) -> (Vec<u8
     (out, w, h)
 }
 
-/// `r.-1.2.mca` → (-1, 2)
+/// The file names a region may have: Anvil, or Pumpkin's format.
+pub fn region_names(x: i32, z: i32) -> [String; 2] {
+    [format!("r.{x}.{z}.mca"), format!("r.{x}.{z}.pump")]
+}
+
+/// `r.-1.2.mca` or `r.-1.2.pump` → (-1, 2)
 pub fn parse_region_name(name: &str) -> Option<(i32, i32)> {
-    let rest = name.strip_prefix("r.")?.strip_suffix(".mca")?;
+    let rest = name.strip_prefix("r.")?;
+    let rest = rest.strip_suffix(".mca").or_else(|| rest.strip_suffix(".pump"))?;
     let (x, z) = rest.split_once('.')?;
     Some((x.parse().ok()?, z.parse().ok()?))
 }
@@ -543,6 +624,45 @@ pub fn parse_region_name(name: &str) -> Option<(i32, i32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn renders_pumpkin_regions() {
+        let mut colors = ColorTable::default();
+        for (name, rgb) in [("minecraft:stone", [125, 125, 125, 255]), ("minecraft:grass_block", [100, 180, 80, 255]), ("minecraft:water", [60, 70, 220, 255])] {
+            colors.blocks.insert(name.to_string(), BlockColor { rgba: rgb, tint: crate::mc::colors::Tint::None });
+        }
+        for named in [true, false] {
+            let region = pump::tests::sample_region(named);
+            let (pixels, chunks) = render(&region, Mode::Surface, &colors);
+            assert_eq!(chunks, 1);
+            let at = |x: usize, z: usize| &pixels[(z * TILE as usize + x) * 4..][..4];
+            // grass on the western half, water over the eastern one, nothing in the next chunk
+            assert!(at(2, 5)[1] > at(2, 5)[2] && at(2, 5)[3] == 255);
+            assert!(at(12, 5)[2] > at(12, 5)[1] && at(12, 5)[3] == 255);
+            assert_eq!(at(20, 5), [0, 0, 0, 0]);
+            // on the grass block at y 64, and on the stone below the water at 63
+            assert_eq!(standing_y(&region, 2, 5, Mode::Surface), Some(65));
+            assert_eq!(standing_y(&region, 12, 5, Mode::Surface), Some(67));
+            assert_eq!(standing_y(&region, 40, 5, Mode::Surface), None);
+        }
+        assert_eq!(parse_region_name("r.3.-4.pump"), Some((3, -4)));
+    }
+
+    #[test]
+    fn chunk_status_names() {
+        let chunk = |key: &str, value: &str| {
+            let mut c = Compound::new();
+            c.insert(key.into(), Tag::String(value.into()));
+            c
+        };
+        assert!(chunk_is_complete(&chunk("Status", "minecraft:full")));
+        assert!(!chunk_is_complete(&chunk("Status", "minecraft:features")));
+        // 26.4 writes the key in lower case
+        assert!(chunk_is_complete(&chunk("status", "minecraft:full")));
+        assert!(!chunk_is_complete(&chunk("status", "minecraft:noise_biomes")));
+        // before 1.13 there is none
+        assert!(chunk_is_complete(&Compound::new()));
+    }
 
     #[test]
     fn unpack_modes() {
@@ -594,5 +714,27 @@ mod tests {
     fn region_names() {
         assert_eq!(parse_region_name("r.-1.2.mca"), Some((-1, 2)));
         assert_eq!(parse_region_name("r.0.0.mcc"), None);
+    }
+
+    #[test]
+    fn ignores_out_of_range_section_y() {
+        // S7e: a hostile section with extreme Y must not cause huge allocations or bogus heights
+        let mut s_bad = Compound::new();
+        s_bad.insert("Y".into(), Tag::Int(999_999));
+        let mut s_good = Compound::new();
+        s_good.insert("Y".into(), Tag::Byte(4));
+        let mut bs = Compound::new();
+        let mut stone = Compound::new();
+        stone.insert("Name".into(), Tag::String("minecraft:stone".into()));
+        bs.insert("palette".into(), Tag::List(vec![Tag::Compound(stone)]));
+        s_good.insert("block_states".into(), Tag::Compound(bs));
+
+        let mut chunk = Compound::new();
+        chunk.insert("DataVersion".into(), Tag::Int(4790));
+        chunk.insert("sections".into(), Tag::List(vec![Tag::Compound(s_bad), Tag::Compound(s_good)]));
+
+        let secs = parse_sections(&chunk, 4790);
+        assert_eq!(secs.len(), 1);
+        assert_eq!(secs[0].y, 4);
     }
 }

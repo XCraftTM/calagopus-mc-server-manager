@@ -46,8 +46,7 @@ public final class ModerationState {
             JsonObject m = new JsonObject();
             muted.forEach((u, until) -> m.addProperty(u.toString(), until));
             o.add("muted", m);
-            Files.createDirectories(file.getParent());
-            Files.write(file, o.toString().getBytes(StandardCharsets.UTF_8));
+            AtomicFile.write(file, o.toString().getBytes(StandardCharsets.UTF_8));
         } catch (IOException e) {
             logger.log(Level.WARNING, "could not write state.json", e);
         }

@@ -81,6 +81,11 @@ export interface ItemView {
   /** What the item's model selection reads from the stack (custom model data, damage, …); opaque here. */
   model_state?: ModelState | null;
   raw: string;
+  /**
+   * Fingerprint of the complete item, sent back as the precondition of an inventory change (see
+   * `expectFor`). Missing from backends that don't check preconditions.
+   */
+  fp?: string;
 }
 
 export interface ItemSpec {
@@ -97,6 +102,7 @@ export interface ItemSpec {
   dyed_color?: number | null;
   potion?: PotionInfo | null;
   trim?: TrimInfo | null;
+  hidden_components?: string[];
   extra?: Record<string, string>;
   container?: { slot: number; item: ItemSpec }[] | null;
 }
@@ -587,6 +593,8 @@ export interface ServerInfo {
   jar_sha256: string | null;
   mcjars: McjarsBuild | null;
   software: string | null;
+  /** The software's own version where mcjars.app doesn't know it (Pumpkin). */
+  software_version: string | null;
   minecraft_version: string | null;
   detected_software: string | null;
   detected_minecraft_version: string | null;
@@ -599,6 +607,8 @@ export interface ServerInfo {
   plugin_installed: boolean;
   plugin: Hello | null;
   plugin_error: string | null;
+  /** The folder of the player lists: empty (the server folder) or `data` (Pumpkin). */
+  lists_dir: string;
   properties: Record<string, string>;
 }
 
@@ -651,6 +661,20 @@ export interface Note {
   author_uuid: string | null;
   author_name: string;
   content: string;
+  created: string;
+}
+
+/** A copy of a player's inventory, armor, off hand and ender chest from before a change. */
+export interface InventorySnapshot {
+  uuid: string;
+  user_uuid: string | null;
+  user_name: string;
+  /** What followed: an inventory edit, a kill or a restore. */
+  reason: 'inventory' | 'kill' | 'restore' | string;
+  /** `live` (the helper) or `saved` (the player file, maybe minutes old for online players). */
+  source: 'live' | 'saved' | string;
+  /** Occupied slots. */
+  count: number;
   created: string;
 }
 

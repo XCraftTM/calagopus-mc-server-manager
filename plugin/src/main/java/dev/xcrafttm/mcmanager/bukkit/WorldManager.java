@@ -7,6 +7,9 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import dev.xcrafttm.mcmanager.bukkit.modern.Modern;
+import dev.xcrafttm.mcmanager.common.AtomicFile;
+import dev.xcrafttm.mcmanager.common.BridgeError;
+import dev.xcrafttm.mcmanager.common.Budget;
 import org.bukkit.Bukkit;
 import org.bukkit.World;
 import org.bukkit.WorldCreator;
@@ -17,8 +20,11 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.Locale;
+import java.util.Set;
 import java.util.logging.Level;
 import java.util.stream.Stream;
 
@@ -54,8 +60,7 @@ final class WorldManager {
 
     private synchronized void save(JsonObject worlds) {
         try {
-            Files.createDirectories(file.getParent());
-            Files.write(file, GSON.toJson(worlds).getBytes(StandardCharsets.UTF_8));
+            AtomicFile.write(file, GSON.toJson(worlds).getBytes(StandardCharsets.UTF_8));
         } catch (IOException e) {
             plugin.getLogger().log(Level.WARNING, "Could not write worlds.json", e);
         }
@@ -110,19 +115,114 @@ final class WorldManager {
         Path root = Bukkit.getWorldContainer().toPath().toAbsolutePath().normalize();
         World main = Bukkit.getWorlds().get(0);
         Path mainFolder = main.getWorldFolder().toPath().toAbsolutePath().normalize();
+        Path level = levelFolder();
         Path f = w.getWorldFolder().toPath().toAbsolutePath().normalize();
-        if (!w.equals(main) && (f.equals(mainFolder) || f.equals(root))) {
-            f = Modern.dimensionFolder(mainFolder, w);
+        if (!w.equals(main) && (f.equals(mainFolder) || f.equals(level) || f.equals(root))) {
+            f = Modern.dimensionFolder(level, w);
         }
         return f;
+    }
+
+    /**
+     * Folders of the server itself. A world with one of these names would live in that folder, and
+     * deleting the world would delete the folder.
+     */
+    private static final Set<String> RESERVED = new HashSet<>(Arrays.asList(
+            "plugins", "logs", "config", "configs", "libraries", "cache", "versions", "mods", "crash-reports", "bundler",
+            "debug", "dumps", "backups", "bin", "lib", "tmp", "temp", "scripts", "datapacks", "resourcepacks", "dimensions"));
+
+    static boolean reserved(String name) {
+        String n = name.toLowerCase(Locale.ROOT);
+        if (n.isEmpty() || n.startsWith(".") || RESERVED.contains(n)) return true;
+        // the folder all worlds live in (`settings.world-container` in bukkit.yml)
+        Path container = Bukkit.getWorldContainer().toPath().toAbsolutePath().normalize();
+        return container.getFileName() != null && container.getFileName().toString().equalsIgnoreCase(n);
+    }
+
+    private static Path mainFolder() {
+        return Bukkit.getWorlds().get(0).getWorldFolder().toPath().toAbsolutePath().normalize();
+    }
+
+    /**
+     * The folder with the main level's {@code level.dat}. Up to Paper 26.3 that is the main world's
+     * folder; since 26.4 the main world reports its own dimension folder below it
+     * ({@code <level>/dimensions/minecraft/overworld}).
+     */
+    private static Path levelFolder() {
+        Path main = mainFolder();
+        Path root = Bukkit.getWorldContainer().toPath().toAbsolutePath().normalize();
+        for (Path f = main; f != null && f.startsWith(root) && !f.equals(root); f = f.getParent()) {
+            if (Files.isRegularFile(f.resolve("level.dat"))) return f;
+        }
+        return main;
+    }
+
+    /**
+     * True when the folder holds a world: its {@code level.dat}, or, for a dimension of the 26.x
+     * layout ({@code <level>/dimensions/<ns>/<key>}, which has no level.dat of its own), the
+     * world's own files.
+     */
+    static boolean isWorldFolder(Path f) {
+        if (Files.isRegularFile(f.resolve("level.dat"))) return true;
+        Path dimensions = levelFolder().resolve("dimensions");
+        if (f.startsWith(dimensions) && f.getNameCount() >= dimensions.getNameCount() + 2) {
+            for (String marker : new String[] {"region", "paper-world.yml", "entities", "poi", "data"}) {
+                if (Files.exists(f.resolve(marker))) return true;
+            }
+        }
+        return false;
     }
 
     /** Refuses anything that isn't one world's own folder inside the server directory. */
     private static void checkDeletable(Path f) {
         Path root = Bukkit.getWorldContainer().toPath().toAbsolutePath().normalize();
-        Path mainFolder = Bukkit.getWorlds().get(0).getWorldFolder().toPath().toAbsolutePath().normalize();
+        Path mainFolder = mainFolder();
         if (!f.startsWith(root) || f.equals(root) || mainFolder.startsWith(f) || f.getNameCount() <= root.getNameCount()) {
             throw new IllegalStateException("refusing to delete " + f);
+        }
+        // a world whose name is a server folder (made by hand or by an older helper): its "world
+        // folder" is that folder, with everything else in it
+        Path relative = root.relativize(f);
+        if (relative.getNameCount() == 1 && reserved(relative.toString())) {
+            throw new IllegalStateException("refusing to delete " + f + ": that is a folder of the server");
+        }
+    }
+
+    /**
+     * What may be deleted as the folder of {@code w}: a folder that passes {@link #checkDeletable}
+     * and holds a world.
+     */
+    private Path deletableFolder(World w) throws Exception {
+        Path f = folder(w);
+        checkDeletable(f);
+        if (Files.exists(f) && !isWorldFolder(f)) {
+            // old servers write level.dat with the first save of a world
+            Sync.global(plugin, () -> {
+                w.save();
+                return null;
+            });
+            if (!isWorldFolder(f)) throw new IllegalStateException("refusing to delete " + f + ": there is no world in it (no level.dat)");
+        }
+        return f;
+    }
+
+    private static boolean isEmptyFolder(Path f) {
+        try (Stream<Path> entries = Files.list(f)) {
+            return !entries.findAny().isPresent();
+        } catch (IOException | java.io.UncheckedIOException e) {
+            return false;
+        }
+    }
+
+    /** Refuses to make a world in a folder that exists and is something else. */
+    private static void checkCreatable(String name) {
+        Path root = Bukkit.getWorldContainer().toPath().toAbsolutePath().normalize();
+        // where the server keeps a world of that name: its own folder, or (26.x) a dimension of the main level
+        for (Path f : new Path[] {root.resolve(name), levelFolder().resolve("dimensions").resolve("minecraft").resolve(name)}) {
+            if (!Files.exists(f)) continue;
+            if (!Files.isDirectory(f) || !(isWorldFolder(f) || isEmptyFolder(f))) {
+                throw new IllegalArgumentException("a folder named " + name + " exists and is not a world (no level.dat)");
+            }
         }
     }
 
@@ -156,7 +256,7 @@ final class WorldManager {
     }
 
     private static void noFolia() {
-        if (Sync.FOLIA) throw new IllegalStateException("Folia can't create or unload worlds while it runs");
+        if (Sync.FOLIA) throw BridgeError.unsupported("Folia can't create or unload worlds while it runs");
     }
 
     // ---------------------------------------------------------------- requests
@@ -192,9 +292,11 @@ final class WorldManager {
         noFolia();
         String name = req.get("name").getAsString();
         if (!name.matches("[a-z0-9_-]{1,32}")) throw new IllegalArgumentException("world names: a-z, 0-9, _ and -, up to 32 characters");
+        if (reserved(name)) throw new IllegalArgumentException(name + " is a folder of the server, not a name for a world");
         JsonObject spec = req.getAsJsonObject("spec");
         return Sync.global(plugin, () -> {
             if (Bukkit.getWorld(name) != null) throw new IllegalArgumentException("a world named " + name + " exists");
+            checkCreatable(name);
             World w = Bukkit.createWorld(creator(name, spec));
             if (w == null) throw new IllegalStateException("the server didn't create the world");
             // writes level.dat now (old versions only do on the next save; the panel finds worlds by it)
@@ -229,8 +331,7 @@ final class WorldManager {
         noFolia();
         World w = world(req);
         String name = w.getName();
-        Path folder = folder(w);
-        checkDeletable(folder);
+        Path folder = deletableFolder(w);
         unload(w, message(req, "This world is being deleted."), false);
         deleteTree(folder);
         forget(name);
@@ -244,10 +345,12 @@ final class WorldManager {
         String name = w.getName();
         JsonObject spec = req.getAsJsonObject("spec").deepCopy();
         if (!spec.has("environment")) spec.addProperty("environment", w.getEnvironment().name());
-        Path folder = folder(w);
-        checkDeletable(folder);
+        Path folder = deletableFolder(w);
         unload(w, message(req, "This world is being recreated."), false);
         deleteTree(folder);
+        // the old world is gone: making the new one gets the request's whole time again, so slow
+        // deleting can't leave the server without the world
+        Budget.renew();
         return Sync.global(plugin, () -> {
             World made = Bukkit.createWorld(creator(name, spec));
             if (made == null) throw new IllegalStateException("the server didn't create the world again");

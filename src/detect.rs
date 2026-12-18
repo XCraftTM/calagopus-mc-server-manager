@@ -36,8 +36,19 @@ pub enum PluginPlatform {
     Forge,
     #[serde(rename = "neoforge")]
     NeoForge,
-    /// Vanilla, ... (offline data only)
+    /// Vanilla, Pumpkin, ... (no helper: the files and console commands only)
     None,
+}
+
+impl ServerInfo {
+    pub fn is_pumpkin(&self) -> bool {
+        self.software.as_deref() == Some(crate::pumpkin::SOFTWARE)
+    }
+
+    /// Where a player list file is (`ops.json`, or `data/ops.json` on Pumpkin).
+    pub fn list_path(&self, file: &str) -> String {
+        crate::mc::fs::join(&[&self.lists_dir, file])
+    }
 }
 
 impl PluginPlatform {
@@ -63,8 +74,10 @@ pub struct ServerInfo {
     pub jar: Option<String>,
     pub jar_sha256: Option<String>,
     pub mcjars: Option<McjarsBuild>,
-    /// Upper-case software name (PAPER, PURPUR, VELOCITY, VANILLA, FABRIC, ...)
+    /// Upper-case software name (PAPER, PURPUR, VELOCITY, VANILLA, FABRIC, PUMPKIN, ...)
     pub software: Option<String>,
+    /// The software's own version where it isn't a jar mcjars knows (Pumpkin: `0.3.0+26.4-26.70`).
+    pub software_version: Option<String>,
     pub minecraft_version: Option<String>,
     /// What detection found, before the server's overrides.
     pub detected_software: Option<String>,
@@ -78,6 +91,9 @@ pub struct ServerInfo {
     pub plugin_installed: bool,
     pub plugin: Option<bridge::Hello>,
     pub plugin_error: Option<String>,
+    /// The folder of `ops.json`, `whitelist.json`, the ban lists and `usercache.json`: empty (the
+    /// server folder), or `data` on Pumpkin.
+    pub lists_dir: String,
     /// Only non-sensitive keys are sent to the browser (see [`PUBLIC_PROPERTIES`]).
     #[serde(serialize_with = "public_properties")]
     pub properties: indexmap::IndexMap<String, String>,
@@ -207,7 +223,7 @@ pub struct LevelInfo {
 pub async fn read_level(fs: &dyn ServerFs, level: &str) -> LevelInfo {
     let mut info = LevelInfo { version: None, data_version: None };
     if let Ok(Some(bytes)) = fs.read(&fs::join(&[level, "level.dat"]), 16 * 1024 * 1024).await
-        && let Ok((_, root)) = nbt::read_root(&bytes)
+        && let Ok(Ok((_, root))) = tokio::task::spawn_blocking(move || nbt::read_root_with_limit(&bytes, 16 * 1024 * 1024, 64 * 1024 * 1024)).await
     {
         let data = root.get_compound("Data").unwrap_or(&root);
         info.data_version = data.get_i64("DataVersion").map(|v| v as i32);

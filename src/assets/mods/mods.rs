@@ -19,6 +19,7 @@ pub static MODS: &[ModJar] = &[
     ModJar { platform: "fabric", minecraft: "26.1.2", min: "26.1", max: "26.1.99", bytes: include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/assets/mods/fabric-26.1.2.jar")) },
     ModJar { platform: "fabric", minecraft: "26.2", min: "26.2", max: "26.2.99", bytes: include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/assets/mods/fabric-26.2.jar")) },
     ModJar { platform: "fabric", minecraft: "26.3", min: "26.3", max: "26.3.99", bytes: include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/assets/mods/fabric-26.3.jar")) },
+    ModJar { platform: "fabric", minecraft: "26.4.1", min: "26.4", max: "26.4.99", bytes: include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/assets/mods/fabric-26.4.1.jar")) },
     ModJar { platform: "neoforge", minecraft: "1.20.2", min: "1.20.2", max: "1.20.2", bytes: include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/assets/mods/neoforge-1.20.2.jar")) },
     ModJar { platform: "neoforge", minecraft: "1.20.4", min: "1.20.3", max: "1.20.4", bytes: include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/assets/mods/neoforge-1.20.4.jar")) },
     ModJar { platform: "neoforge", minecraft: "1.20.6", min: "1.20.5", max: "1.20.6", bytes: include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/assets/mods/neoforge-1.20.6.jar")) },
@@ -32,6 +33,7 @@ pub static MODS: &[ModJar] = &[
     ModJar { platform: "neoforge", minecraft: "26.1.2", min: "26.1", max: "26.1.99", bytes: include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/assets/mods/neoforge-26.1.2.jar")) },
     ModJar { platform: "neoforge", minecraft: "26.2", min: "26.2", max: "26.2.99", bytes: include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/assets/mods/neoforge-26.2.jar")) },
     ModJar { platform: "neoforge", minecraft: "26.3", min: "26.3", max: "26.3.99", bytes: include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/assets/mods/neoforge-26.3.jar")) },
+    ModJar { platform: "neoforge", minecraft: "26.4.1", min: "26.4", max: "26.4.99", bytes: include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/assets/mods/neoforge-26.4.1.jar")) },
     ModJar { platform: "forge", minecraft: "1.16.5", min: "1.16.5", max: "1.16.5", bytes: include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/assets/mods/forge-1.16.5.jar")) },
     ModJar { platform: "forge", minecraft: "1.18.2", min: "1.18.2", max: "1.18.2", bytes: include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/assets/mods/forge-1.18.2.jar")) },
     ModJar { platform: "forge", minecraft: "1.19.2", min: "1.19.2", max: "1.19.2", bytes: include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/assets/mods/forge-1.19.2.jar")) },
@@ -53,4 +55,5 @@ pub static MODS: &[ModJar] = &[
     ModJar { platform: "forge", minecraft: "26.1.2", min: "26.1.2", max: "26.1.2", bytes: include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/assets/mods/forge-26.1.2.jar")) },
     ModJar { platform: "forge", minecraft: "26.2", min: "26.2", max: "26.2.99", bytes: include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/assets/mods/forge-26.2.jar")) },
     ModJar { platform: "forge", minecraft: "26.3", min: "26.3", max: "26.3.99", bytes: include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/assets/mods/forge-26.3.jar")) },
+    ModJar { platform: "forge", minecraft: "26.4.1", min: "26.4", max: "26.4.99", bytes: include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/assets/mods/forge-26.4.1.jar")) },
 ];

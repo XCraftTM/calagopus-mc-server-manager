@@ -2,7 +2,7 @@
 // `&x&R&R&G&G&B&B`) and, where enabled, MiniMessage tags (`<red>`, `<bold>`, `<#ff8800>`,
 // `<gradient:red:blue>`, `<rainbow>`, `</red>`, `<reset>`, `<newline>`). Parsed here into the game's
 // text components; click and hover events are deliberately not supported.
-import { flatten, NAMED_COLORS, type Segment } from './text.ts';
+import { flatten, MAX_DEPTH, NAMED_COLORS, type Segment } from './text.ts';
 import type { TextComponent, TextComponentObject } from './types.ts';
 
 export interface Style {
@@ -300,13 +300,17 @@ const SIMPLE_KEYS = new Set([
 ]);
 
 /** Whether a component is only styled text (no translations, click/hover events, fonts, …). */
-export function isSimpleComponent(c: TextComponent | null | undefined): boolean {
+export function isSimpleComponent(c: TextComponent | null | undefined, depth = 0): boolean {
   if (c === null || c === undefined || typeof c === 'string') return true;
-  if (Array.isArray(c)) return c.every(isSimpleComponent);
+  // anything else (numbers, absurd nesting, `extra` that is no list) is kept as it is, not rewritten
+  if (typeof c !== 'object' || depth > MAX_DEPTH) return false;
+  if (Array.isArray(c)) return c.every((e) => isSimpleComponent(e, depth + 1));
   const o = c as Record<string, unknown>;
   if (!Object.keys(o).every((k) => SIMPLE_KEYS.has(k))) return false;
   if (o.type !== undefined && o.type !== 'text') return false;
-  return isSimpleComponent((o.extra as TextComponent) ?? null);
+  if (o.text !== undefined && typeof o.text !== 'string') return false;
+  if (o.extra === undefined || o.extra === null) return true;
+  return Array.isArray(o.extra) && isSimpleComponent(o.extra as TextComponent[], depth + 1);
 }
 
 /**

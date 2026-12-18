@@ -41,6 +41,18 @@ pub async fn read_json<T: serde::de::DeserializeOwned>(fs: &dyn ServerFs, path: 
     serde_json::from_slice(&bytes).ok()
 }
 
+/// Like [`read_json`], but only a missing (or blank) file returns `Ok(None)`. I/O errors and
+/// corrupt JSON fail instead of silently looking empty.
+pub async fn read_json_strict<T: serde::de::DeserializeOwned>(fs: &dyn ServerFs, path: &str) -> anyhow::Result<Option<T>> {
+    let Some(bytes) = fs.read(path, 32 * 1024 * 1024).await? else {
+        return Ok(None);
+    };
+    if bytes.iter().all(|b| b.is_ascii_whitespace()) {
+        return Ok(None);
+    }
+    Ok(Some(serde_json::from_slice(&bytes).map_err(|e| anyhow::anyhow!("{path}: invalid JSON ({e})"))?))
+}
+
 pub async fn exists_dir(fs: &dyn ServerFs, path: &str) -> bool {
     matches!(fs.list(path).await, Ok(Some(_)))
 }

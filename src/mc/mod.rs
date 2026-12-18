@@ -8,6 +8,7 @@ pub mod legacy;
 pub mod model_state;
 pub mod models;
 pub mod player;
+pub mod pump;
 pub mod region;
 pub mod sprites;
 pub mod text;

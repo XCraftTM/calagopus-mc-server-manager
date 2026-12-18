@@ -53,20 +53,35 @@ pub fn json_to_nbt(value: &Value) -> Tag {
     }
 }
 
-/// Reads a text component from either representation. Plain strings that are not valid JSON are
-/// treated as literal text.
+/// Reads a text component from either representation. `stored_as_json`: the version keeps text as
+/// a JSON string (before 1.21.5); a string that is no JSON is literal text then. Where text is NBT, a
+/// string is always the text itself, also one that looks like JSON (an item named `1` or `{}`).
 pub fn read_any(tag: &Tag, stored_as_json: bool) -> Value {
-    match tag {
+    let value = match tag {
         Tag::String(s) if stored_as_json => serde_json::from_str(s).unwrap_or_else(|_| Value::String(s.clone())),
         other => nbt_to_json(other),
+    };
+    // a component is a string, a list or an object; old versions also took `1` or `true` for the text
+    match value {
+        Value::Number(_) | Value::Bool(_) | Value::Null => Value::String(scalar_text(&value)),
+        value => value,
+    }
+}
+
+fn scalar_text(value: &Value) -> String {
+    match value {
+        Value::Null => String::new(),
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
     }
 }
 
 pub fn write_any(value: &Value, as_json: bool) -> Tag {
-    if as_json {
-        Tag::String(serde_json::to_string(value).unwrap_or_default())
-    } else {
-        json_to_nbt(value)
+    match value {
+        // a bare number or boolean is no text component: the game would drop the whole item
+        Value::Number(_) | Value::Bool(_) | Value::Null => write_any(&Value::String(scalar_text(value)), as_json),
+        _ if as_json => Tag::String(serde_json::to_string(value).unwrap_or_default()),
+        _ => json_to_nbt(value),
     }
 }
 

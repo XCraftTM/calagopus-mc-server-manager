@@ -56,7 +56,7 @@ function equipmentAsset(server: string, id: string) {
   const key = `${server}|${id}`;
   let p = assets.get(key);
   if (!p) {
-    const [ns, path] = id.split(':');
+    const [ns, path] = id.includes(':') ? id.split(':') : ['minecraft', id];
     p = api
       .json<EquipmentAsset>(server, `assets/${ns}/equipment/${path}.json`)
       .catch(() => api.json<EquipmentAsset>(server, `assets/${ns}/models/equipment/${path}.json`))
@@ -298,7 +298,7 @@ export function glintTextures(worn: Worn, keys: string[], now: number): Map<stri
 type M = number[];
 const I: M = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0];
 function mul(a: M, b: M): M {
-  const r = new Array(12).fill(0);
+  const r: M = Array.from({ length: 12 }, () => 0);
   for (let i = 0; i < 3; i++) {
     for (let j = 0; j < 4; j++) {
       r[i * 4 + j] = a[i * 4] * b[j] + a[i * 4 + 1] * b[4 + j] + a[i * 4 + 2] * b[8 + j] + (j === 3 ? a[i * 4 + 3] : 0);

@@ -12,11 +12,17 @@ use std::{
 
 const VERSION_MANIFEST: &str = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json";
 const MAX_FILE: u64 = 32 * 1024 * 1024;
+const PACK_CACHE_MAX: usize = 128;
+const JAR_CACHE_MAX: usize = 32;
+/// How long a server resource pack without a declared SHA-1 is cached before checking again.
+const UNHASHED_PACK_TTL: std::time::Duration = std::time::Duration::from_secs(3600);
 
 pub struct ZipSource {
-    archive: Mutex<zip::ZipArchive<std::fs::File>>,
+    path: PathBuf,
+    pool: Mutex<Vec<zip::ZipArchive<std::fs::File>>>,
     /// Entry names (for listings such as "all item models").
     names: Vec<String>,
+    name_set: std::collections::HashSet<String>,
     prefix: String,
 }
 
@@ -24,19 +30,31 @@ impl ZipSource {
     pub fn open(path: &Path) -> anyhow::Result<Self> {
         let archive = zip::ZipArchive::new(std::fs::File::open(path)?)?;
         let names: Vec<String> = archive.file_names().map(str::to_string).collect();
+        let name_set: std::collections::HashSet<String> = names.iter().cloned().collect();
         let prefix = find_prefix(&names);
-        Ok(Self { archive: Mutex::new(archive), names, prefix })
+        Ok(Self { path: path.to_path_buf(), pool: Mutex::new(vec![archive]), names, name_set, prefix })
     }
 
     pub fn read(&self, name: &str) -> Option<Vec<u8>> {
-        let mut archive = self.archive.lock();
-        let mut f = archive.by_name(name).ok()?;
-        if f.size() > MAX_FILE {
+        if !self.name_set.contains(name) {
             return None;
         }
-        let mut buf = Vec::with_capacity(f.size() as usize);
-        f.read_to_end(&mut buf).ok()?;
-        Some(buf)
+        let mut archive = match self.pool.lock().pop() {
+            Some(a) => a,
+            None => zip::ZipArchive::new(std::fs::File::open(&self.path).ok()?).ok()?,
+        };
+        let out = {
+            let f = archive.by_name(name).ok()?;
+            let cap = (f.size() as usize).min(1024 * 1024);
+            let mut buf = Vec::with_capacity(cap);
+            f.take(MAX_FILE + 1).read_to_end(&mut buf).ok()?;
+            if buf.len() as u64 > MAX_FILE { None } else { Some(buf) }
+        };
+        let mut pool = self.pool.lock();
+        if pool.len() < 8 {
+            pool.push(archive);
+        }
+        out
     }
 
     pub fn names(&self) -> &[String] {
@@ -151,6 +169,7 @@ impl AssetStack {
 pub struct AssetManager {
     pub cache_dir: PathBuf,
     client: reqwest::Client,
+    env: Arc<shared::env::Env>,
     jars: Mutex<HashMap<String, Arc<ZipSource>>>,
     packs: Mutex<HashMap<String, Arc<ZipSource>>>,
     download_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
@@ -159,10 +178,11 @@ pub struct AssetManager {
 static MANAGER: LazyLock<Mutex<Option<Arc<AssetManager>>>> = LazyLock::new(|| Mutex::new(None));
 
 impl AssetManager {
-    pub fn new(cache_dir: PathBuf, client: reqwest::Client) -> Self {
+    pub fn new(cache_dir: PathBuf, client: reqwest::Client, env: Arc<shared::env::Env>) -> Self {
         Self {
             cache_dir,
             client,
+            env,
             jars: Mutex::new(HashMap::new()),
             packs: Mutex::new(HashMap::new()),
             download_locks: Mutex::new(HashMap::new()),
@@ -170,53 +190,93 @@ impl AssetManager {
     }
 
     /// The process-wide manager (created on first use).
-    pub fn global(cache_dir: &Path, client: &reqwest::Client) -> Arc<AssetManager> {
+    pub fn global(cache_dir: &Path, client: &reqwest::Client, env: &Arc<shared::env::Env>) -> Arc<AssetManager> {
         let mut m = MANAGER.lock();
         if let Some(existing) = m.as_ref()
             && existing.cache_dir == cache_dir
         {
             return existing.clone();
         }
-        let created = Arc::new(AssetManager::new(cache_dir.to_path_buf(), client.clone()));
+        let created = Arc::new(AssetManager::new(cache_dir.to_path_buf(), client.clone(), Arc::clone(env)));
         *m = Some(created.clone());
         created
     }
 
     fn lock_for(&self, key: &str) -> Arc<tokio::sync::Mutex<()>> {
-        self.download_locks.lock().entry(key.to_string()).or_default().clone()
+        let mut locks = self.download_locks.lock();
+        if locks.len() > 256 {
+            locks.retain(|_, v| Arc::strong_count(v) > 1);
+        }
+        locks.entry(key.to_string()).or_default().clone()
     }
 
-    async fn download(&self, url: &str, dest: &Path, max_size: u64) -> anyhow::Result<()> {
+    async fn download_req(&self, req: reqwest::RequestBuilder, dest: &Path, max_size: u64, verify_zip: bool, timeout: std::time::Duration) -> anyhow::Result<()> {
         use futures_util::StreamExt;
         use tokio::io::AsyncWriteExt;
 
         if let Some(parent) = dest.parent() {
             tokio::fs::create_dir_all(parent).await?;
         }
-        let resp = self.client.get(url).send().await?.error_for_status()?;
-        if let Some(len) = resp.content_length()
-            && len > max_size
-        {
-            anyhow::bail!("download is larger than {} MiB", max_size / 1024 / 1024);
-        }
         let tmp = dest.with_extension(format!("part-{}", rand::random::<u32>()));
-        let mut file = tokio::fs::File::create(&tmp).await?;
-        let mut stream = resp.bytes_stream();
-        let mut total = 0u64;
-        while let Some(chunk) = stream.next().await {
-            let chunk = chunk?;
-            total += chunk.len() as u64;
-            if total > max_size {
-                drop(file);
-                let _ = tokio::fs::remove_file(&tmp).await;
+        let work = async {
+            let resp = req.send().await?.error_for_status().map_err(|e| e.without_url())?;
+            if let Some(len) = resp.content_length()
+                && len > max_size
+            {
                 anyhow::bail!("download is larger than {} MiB", max_size / 1024 / 1024);
             }
-            file.write_all(&chunk).await?;
+            let mut file = tokio::fs::File::create(&tmp).await?;
+            let mut stream = resp.bytes_stream();
+            let mut total = 0u64;
+            let mut magic = [0u8; 4];
+            let mut magic_len = 0usize;
+            while let Some(chunk) = stream.next().await {
+                let chunk = chunk?;
+                if magic_len < 4 {
+                    let take = (4 - magic_len).min(chunk.len());
+                    magic[magic_len..magic_len + take].copy_from_slice(&chunk[..take]);
+                    magic_len += take;
+                }
+                total += chunk.len() as u64;
+                if total > max_size {
+                    anyhow::bail!("download is larger than {} MiB", max_size / 1024 / 1024);
+                }
+                file.write_all(&chunk).await?;
+            }
+            if verify_zip && (magic_len < 4 || !matches!(&magic, b"PK\x03\x04" | b"PK\x05\x06")) {
+                anyhow::bail!("downloaded file is not a zip archive");
+            }
+            file.flush().await?;
+            drop(file);
+            if verify_zip {
+                let p = tmp.clone();
+                tokio::task::spawn_blocking(move || ZipSource::open(&p)).await??;
+            }
+            tokio::fs::rename(&tmp, dest).await?;
+            anyhow::Ok(())
+        };
+        let res = match tokio::time::timeout(timeout, work).await {
+            Ok(r) => r,
+            Err(_) => Err(anyhow::anyhow!("download timed out")),
+        };
+        if res.is_err() {
+            let _ = tokio::fs::remove_file(&tmp).await;
         }
-        file.flush().await?;
-        drop(file);
-        tokio::fs::rename(&tmp, dest).await?;
-        Ok(())
+        res
+    }
+
+    async fn download(&self, url: &str, dest: &Path, max_size: u64) -> anyhow::Result<()> {
+        let req = self.client.get(url);
+        self.download_req(req, dest, max_size, true, std::time::Duration::from_secs(180)).await
+    }
+
+    async fn download_outbound(&self, url: &str, dest: &Path, max_size: u64) -> anyhow::Result<()> {
+        let parsed = reqwest::Url::parse(url).map_err(|_| anyhow::anyhow!("invalid url"))?;
+        if !matches!(parsed.scheme(), "http" | "https") {
+            anyhow::bail!("url must be http(s)");
+        }
+        let req = shared::net::outbound_request(&self.env, reqwest::Method::GET, parsed)?;
+        self.download_req(req, dest, max_size, true, std::time::Duration::from_secs(60)).await
     }
 
     /// Path of the vanilla client jar for `version`, downloading it on first use.
@@ -250,7 +310,11 @@ impl AssetManager {
         }
         let p = path.clone();
         let source = Arc::new(tokio::task::spawn_blocking(move || ZipSource::open(&p)).await??);
-        self.jars.lock().insert(version.to_string(), source.clone());
+        let mut jars = self.jars.lock();
+        if jars.len() >= JAR_CACHE_MAX {
+            jars.clear();
+        }
+        jars.insert(version.to_string(), source.clone());
         Ok(source)
     }
 
@@ -261,7 +325,7 @@ impl AssetManager {
             return Ok(p.clone());
         }
         let source = Arc::new(tokio::task::spawn_blocking(move || ZipSource::open(&path)).await??);
-        self.packs.lock().insert(key, source.clone());
+        self.cache_pack(&key, source.clone());
         Ok(source)
     }
 
@@ -275,9 +339,22 @@ impl AssetManager {
         let path = self.cache_dir.join("packs").join(format!("{key}.zip"));
         let lock = self.lock_for(&format!("pack:{key}"));
         let _guard = lock.lock().await;
-        if tokio::fs::metadata(&path).await.is_err() {
+        let stale = match tokio::fs::metadata(&path).await {
+            Err(_) => true,
+            Ok(meta) => sha1.is_none() && meta.modified().ok().and_then(|m| m.elapsed().ok()).is_some_and(|age| age > UNHASHED_PACK_TTL),
+        };
+        if stale {
             tracing::info!(url, "downloading server resource pack");
-            self.download(url, &path, max_mb * 1024 * 1024).await?;
+            let had_file = tokio::fs::metadata(&path).await.is_ok();
+            match self.download_outbound(url, &path, max_mb * 1024 * 1024).await {
+                Ok(()) => {
+                    self.packs.lock().remove(&key);
+                }
+                Err(e) if had_file => {
+                    tracing::warn!(url, "refreshing server resource pack failed, keeping cached copy: {e:#}");
+                }
+                Err(e) => return Err(e),
+            }
         }
         Ok((key, path))
     }
@@ -310,7 +387,16 @@ impl AssetManager {
     }
 
     pub fn cache_pack(&self, key: &str, source: Arc<ZipSource>) {
-        self.packs.lock().insert(key.to_string(), source);
+        let mut packs = self.packs.lock();
+        if packs.len() >= PACK_CACHE_MAX && !packs.contains_key(key) {
+            packs.clear();
+        }
+        packs.insert(key.to_string(), source);
+    }
+
+    pub fn clear_cached_packs(&self) {
+        self.packs.lock().clear();
+        self.jars.lock().clear();
     }
 
     pub fn forget_pack(&self, key: &str) {

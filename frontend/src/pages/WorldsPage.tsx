@@ -217,11 +217,40 @@ function GameRules({ world, group, syncOn }: { world: WorldEntry; group: WorldGr
   const [search, setSearch] = useState('');
   const [modifiedOnly, setModifiedOnly] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [stale, setStale] = useState(false);
+  const loadedBase = useRef<{ values: Record<string, string>; sig: string } | null>(null);
   const saveRef = useRef<() => Promise<void>>(async () => undefined);
 
+  const baseValues = loadedBase.current?.values ?? {};
+  const changed = Object.fromEntries(
+    (data?.rules ?? [])
+      .filter((r) => values[r.key] !== undefined && values[r.key] !== (baseValues[r.key] ?? r.value))
+      .map((r) => [r.key, values[r.key]]),
+  );
+  const dirty = Object.keys(changed).length > 0;
+  const dirtyRef = useRef(false);
+  dirtyRef.current = dirty;
+
   useEffect(() => {
-    if (data) setValues(Object.fromEntries(data.rules.map((r) => [r.key, r.value])));
+    if (!data) return;
+    const next = Object.fromEntries(data.rules.map((r) => [r.key, r.value]));
+    const sig = JSON.stringify(next);
+    if (loadedBase.current !== null && dirtyRef.current) {
+      if (sig !== loadedBase.current.sig) setStale(true);
+      return;
+    }
+    loadedBase.current = { values: next, sig };
+    setValues(next);
+    setStale(false);
   }, [data]);
+
+  const reloadFromServer = () => {
+    if (!data) return;
+    const next = Object.fromEntries(data.rules.map((r) => [r.key, r.value]));
+    loadedBase.current = { values: next, sig: JSON.stringify(next) };
+    setValues(next);
+    setStale(false);
+  };
 
   const nameOf = (r: WorldRule) => {
     for (const k of r.lang) if (lang?.[k]) return lang[k];
@@ -234,12 +263,6 @@ function GameRules({ world, group, syncOn }: { world: WorldEntry; group: WorldGr
     return own.startsWith('worlds.rules.') ? null : own;
   };
 
-  const changed = Object.fromEntries(
-    (data?.rules ?? [])
-      .filter((r) => values[r.key] !== undefined && values[r.key] !== r.value)
-      .map((r) => [r.key, values[r.key]]),
-  );
-  const dirty = Object.keys(changed).length > 0;
   useKeyboardShortcut('s', () => void saveRef.current(), { id: 'general.save', enabled: dirty && !saving });
 
   const sync = syncOn && !group.shared_rules && group.worlds.length > 1;
@@ -257,6 +280,8 @@ function GameRules({ world, group, syncOn }: { world: WorldEntry; group: WorldGr
             : t('worlds.savedFiles', { count: String(r.worlds.length) }),
         'success',
       );
+      loadedBase.current = null;
+      setStale(false);
       for (const w of group.worlds) await client.invalidateQueries({ queryKey: qk(server, 'world-rules', w.id) });
     } catch (e) {
       addToast(httpErrorToHuman(e), 'error');
@@ -288,6 +313,16 @@ function GameRules({ world, group, syncOn }: { world: WorldEntry; group: WorldGr
 
   return (
     <Stack>
+      {stale && (
+        <Alert color='yellow'>
+          <Group justify='space-between' gap='sm'>
+            <Text size='sm'>{t('common.changedOnDisk', {})}</Text>
+            <Button size='xs' variant='light' color='yellow' onClick={reloadFromServer}>
+              {t('common.reload', {})}
+            </Button>
+          </Group>
+        </Alert>
+      )}
       <Group justify='space-between' wrap='wrap'>
         <Group gap='sm'>
           <TextInput
@@ -383,11 +418,7 @@ function GameRules({ world, group, syncOn }: { world: WorldEntry; group: WorldGr
           >
             {sync ? t('worlds.saveSync', { count: String(group.worlds.length) }) : t('common.save', {})}
           </Button>
-          <Button
-            variant='default'
-            disabled={!dirty || saving}
-            onClick={() => setValues(Object.fromEntries(data.rules.map((r) => [r.key, r.value])))}
-          >
+          <Button variant='default' disabled={!dirty || saving} onClick={reloadFromServer}>
             {t('common.reset', {})}
           </Button>
           <Text size='xs' c='dimmed'>
@@ -475,7 +506,7 @@ function DatapackList() {
               </div>
             </Group>
             <Group gap={6} wrap='nowrap'>
-              {p.kind === 'file' && (
+              {p.kind === 'file' && can.filesDelete && (
                 <Tooltip label={t('worlds.packs.remove', {})}>
                   <ActionIcon
                     variant='subtle'
@@ -520,6 +551,7 @@ function OtherWorldDatapacks({ group }: { group: WorldGroup }) {
   const server = useServerUuid();
   const client = useQueryClient();
   const { addToast } = useToast();
+  const can = useCan();
   const key = qk(server, 'datapacks', group.id);
   const { data, isLoading, error } = useQuery({ queryKey: key, queryFn: () => api.groupDatapacks(server, group.id) });
   const [busy, setBusy] = useState<string | null>(null);
@@ -572,17 +604,19 @@ function OtherWorldDatapacks({ group }: { group: WorldGroup }) {
               <Button size='xs' variant='light' loading={busy === p.id} onClick={() => void act(p.id, 'move_to_main')}>
                 {t('worlds.packs.moveToMain', {})}
               </Button>
-              <Tooltip label={t('worlds.packs.remove', {})}>
-                <ActionIcon
-                  variant='subtle'
-                  color='red'
-                  aria-label={t('worlds.packs.remove', {})}
-                  disabled={busy === p.id}
-                  onClick={() => void act(p.id, 'remove')}
-                >
-                  <FontAwesomeIcon icon={faTrash} />
-                </ActionIcon>
-              </Tooltip>
+              {can.filesDelete && (
+                <Tooltip label={t('worlds.packs.remove', {})}>
+                  <ActionIcon
+                    variant='subtle'
+                    color='red'
+                    aria-label={t('worlds.packs.remove', {})}
+                    disabled={busy === p.id}
+                    onClick={() => void act(p.id, 'remove')}
+                  >
+                    <FontAwesomeIcon icon={faTrash} />
+                  </ActionIcon>
+                </Tooltip>
+              )}
             </Group>
           </div>
         ))}
@@ -595,8 +629,9 @@ function OtherWorldDatapacks({ group }: { group: WorldGroup }) {
 export default function WorldsPage() {
   const { t } = useExtTranslations();
   const server = useServerUuid();
+  const can = useCan();
   // time and weather of the main world over the live stream
-  useLiveStream(server, useCan().settings ? ['world'] : []);
+  useLiveStream(server, can.settings ? ['world'] : []);
   const names = useLangFns();
   const { data: overview } = useOverview();
   const wide = usePageBreakpoint('lg');
@@ -745,7 +780,7 @@ export default function WorldsPage() {
                   <Tabs.Tab value='rules' leftSection={<FontAwesomeIcon icon={faGavel} />}>
                     {t('worlds.tabs.rules', {})}
                   </Tabs.Tab>
-                  {isMainOverworld && (
+                  {isMainOverworld && can.settings && (
                     <Tabs.Tab value='world' leftSection={<FontAwesomeIcon icon={faEarthEurope} />}>
                       {t('worlds.tabs.world', {})}
                     </Tabs.Tab>
@@ -758,7 +793,7 @@ export default function WorldsPage() {
                   <GameRules key={current.w.id} world={current.w} group={current.g} syncOn={sync.isOn(current.g.id)} />
                 </Tabs.Panel>
                 <Tabs.Panel value='world' pt='md'>
-                  {isMainOverworld && <WorldControls />}
+                  {isMainOverworld && can.settings && <WorldControls />}
                 </Tabs.Panel>
                 <Tabs.Panel value='datapacks' pt='md'>
                   {current.g.main ? <DatapackList /> : <OtherWorldDatapacks key={current.g.id} group={current.g} />}

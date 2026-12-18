@@ -677,7 +677,9 @@ export default function Browse({ target, onSettings }: { target: ContentTarget; 
   const sentinel = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const el = sentinel.current;
-    if (!el || !results.hasNextPage) return;
+    // after a failed page the list waits for "try again": the end of the list staying in view would
+    // otherwise ask the store again and again
+    if (!el || !results.hasNextPage || results.isFetchNextPageError) return;
     const observer = new IntersectionObserver(
       ([e]) => {
         if (e.isIntersecting && !results.isFetchingNextPage) void results.fetchNextPage();
@@ -686,7 +688,13 @@ export default function Browse({ target, onSettings }: { target: ContentTarget; 
     );
     observer.observe(el);
     return () => observer.disconnect();
-  }, [results.hasNextPage, results.isFetchingNextPage, results.fetchNextPage, hits.length]);
+  }, [
+    results.hasNextPage,
+    results.isFetchingNextPage,
+    results.isFetchNextPageError,
+    results.fetchNextPage,
+    hits.length,
+  ]);
 
   return (
     <Stack>
@@ -762,10 +770,15 @@ export default function Browse({ target, onSettings }: { target: ContentTarget; 
                 </div>
                 <div ref={sentinel} />
                 {results.isFetchingNextPage && <Spinner.Centered />}
-                {results.isFetchNextPageError && (
-                  <Button className='w-fit!' variant='default' onClick={() => void results.fetchNextPage()}>
-                    {t('content.loadMoreFailed', {})}
-                  </Button>
+                {results.isFetchNextPageError && !results.isFetchingNextPage && (
+                  <Alert color='red'>
+                    <Group gap='sm' justify='space-between'>
+                      <Text size='sm'>{t('content.loadFailed', { error: httpErrorToHuman(results.error) })}</Text>
+                      <Button size='xs' variant='default' onClick={() => void results.fetchNextPage()}>
+                        {t('content.loadMoreFailed', {})}
+                      </Button>
+                    </Group>
+                  </Alert>
                 )}
               </>
             ) : (

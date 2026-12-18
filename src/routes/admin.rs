@@ -50,9 +50,10 @@ async fn put_settings(
 async fn clear_cache(state: GetState, permissions: GetPermissionManager, logger: GetAdminActivityLogger) -> ApiResponseResult {
     permissions.has_admin_permission("extensions.manage")?;
     let dir = crate::settings::get(&state).await.cache_dir();
-    for sub in ["maps", "skins", "packs"] {
+    for sub in ["maps", "skins", "packs", "mod-assets", "content-meta", "client"] {
         let _ = tokio::fs::remove_dir_all(dir.join(sub)).await;
     }
+    crate::mc::assets::AssetManager::global(&dir, &state.client, &state.env).clear_cached_packs();
     logger
         .log("settings:extensions:update", json!({ "extension": "dev.xcrafttm.mcmanager", "action": "clear-cache" }))
         .await;

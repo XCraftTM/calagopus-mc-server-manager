@@ -78,6 +78,7 @@ pub struct DirEntry {
 /// Config files the server software writes (shown first).
 const KNOWN: &[&str] = &[
     "server.properties",
+    "pumpkin.toml",
     "bukkit.yml",
     "spigot.yml",
     "config/paper-global.yml",
@@ -98,6 +99,11 @@ const KNOWN: &[&str] = &[
     "banned-players.json",
     "banned-ips.json",
     "usercache.json",
+    "data/ops.json",
+    "data/whitelist.json",
+    "data/banned-players.json",
+    "data/banned-ips.json",
+    "data/usercache.json",
 ];
 
 /// Folders the browser starts with: the server root (config files), plugins, mod configs, worlds.
@@ -231,13 +237,40 @@ fn flatten(v: &Value, prefix: &mut Vec<String>, out: &mut Vec<(Vec<String>, Valu
     }
 }
 
+/// Highest integer JavaScript numbers represent without rounding (2^53 - 1).
+const MAX_SAFE_INT: i64 = (1i64 << 53) - 1;
+
 /// Properties keep every value as text: typed by the default (or the value) for the editor.
 fn typed_property(v: &str) -> Value {
     match v {
         "true" => Value::Bool(true),
         "false" => Value::Bool(false),
-        _ => v.parse::<i64>().map(Value::from).unwrap_or_else(|_| Value::String(v.to_string())),
+        _ => v
+            .parse::<i64>()
+            .ok()
+            .filter(|n| n.abs() <= MAX_SAFE_INT)
+            .map(Value::from)
+            .unwrap_or_else(|| Value::String(v.to_string())),
     }
+}
+
+fn is_unsafe_js_int(v: &Value) -> bool {
+    match v {
+        Value::Number(n) => n.as_i64().is_some_and(|i| i.abs() > MAX_SAFE_INT) || n.as_u64().is_some_and(|u| u > MAX_SAFE_INT as u64),
+        Value::Array(a) => a.iter().any(is_unsafe_js_int),
+        _ => false,
+    }
+}
+
+/// Decodes a config file's bytes without corrupting non-UTF-8 characters: Java `.properties`
+/// accepts ISO-8859-1; all other formats require valid UTF-8.
+fn decode_config(format: Format, bytes: &[u8]) -> anyhow::Result<String> {
+    if format == Format::Properties {
+        return Ok(crate::mc::world::decode_properties(bytes));
+    }
+    std::str::from_utf8(bytes)
+        .map(str::to_string)
+        .map_err(|_| anyhow::anyhow!("this file is not valid UTF-8; convert it to UTF-8 before editing"))
 }
 
 /// The docs entry of a key: the file's own list, then the generic spigot/purpur world sections.
@@ -297,7 +330,7 @@ pub async fn read(ctx: &Ctx, path: &str) -> anyhow::Result<ConfigFile> {
     }
     let fs: &dyn ServerFs = &ctx.fs;
     let bytes = fs.read(&path, MAX_TEXT).await?.ok_or_else(|| anyhow::anyhow!("{path} not found"))?;
-    let text = String::from_utf8_lossy(&bytes).into_owned();
+    let text = decode_config(format, &bytes)?;
     let defaults_text = defaults(ctx).await.shift_remove(&path);
     let (tree, parse_error) = match parse(format, &text) {
         Ok(t) => (t, None),
@@ -335,13 +368,14 @@ pub async fn read(ctx: &Ctx, path: &str) -> anyhow::Result<ConfigFile> {
             _ => None,
         };
         let editable = !missing
-            && !props
-            && match &value {
-                Value::Array(_) => item_kind.is_some(),
-                Value::Object(_) => false,
-                _ => matches!(kind, "bool" | "int" | "float" | "string" | "null"),
-            }
-            || (props && !missing);
+            && !is_unsafe_js_int(&value)
+            && (!props
+                && match &value {
+                    Value::Array(_) => item_kind.is_some(),
+                    Value::Object(_) => false,
+                    _ => matches!(kind, "bool" | "int" | "float" | "string" | "null"),
+                }
+                || props);
         entries.push(Entry {
             item_kind,
             min: doc.and_then(|d| d["min"].as_f64()),
@@ -437,10 +471,11 @@ pub async fn write_text(ctx: &Ctx, path: &str, text: &str, base: Option<&str>) -
     parse(format, text).map_err(|e| anyhow::anyhow!("not saved, the file has a syntax error: {e:#}"))?;
     let fs: &dyn ServerFs = &ctx.fs;
     if let Some(current) = fs.read(&path, MAX_TEXT).await? {
-        check_base(&String::from_utf8_lossy(&current), base)?;
+        let current_text = decode_config(format, &current)?;
+        check_base(&current_text, base)?;
     }
     fs.write(&path, text.as_bytes().to_vec()).await?;
-    if path == "server.properties" {
+    if path == "server.properties" || path == crate::pumpkin::CONFIG {
         ctx.invalidate();
     }
     Ok(sha256_hex(text.as_bytes()))
@@ -514,7 +549,7 @@ pub async fn write_changes(ctx: &Ctx, path: &str, changes: &[Change], base: Opti
     let format = format_of(&path).ok_or_else(|| anyhow::anyhow!("not a config file"))?;
     let fs: &dyn ServerFs = &ctx.fs;
     let current = fs.read(&path, MAX_TEXT).await?.ok_or_else(|| anyhow::anyhow!("{path} not found"))?;
-    let current = String::from_utf8_lossy(&current).into_owned();
+    let current = decode_config(format, &current)?;
     check_base(&current, base)?;
     // the documented limits
     for c in changes {
@@ -538,7 +573,7 @@ pub async fn write_changes(ctx: &Ctx, path: &str, changes: &[Change], base: Opti
     }
     let text = apply(format, &current, changes)?;
     fs.write(&path, text.as_bytes().to_vec()).await?;
-    if path == "server.properties" {
+    if path == "server.properties" || path == crate::pumpkin::CONFIG {
         ctx.invalidate();
     }
     Ok(sha256_hex(text.as_bytes()))
@@ -560,18 +595,34 @@ fn yaml_scalar(v: &Value) -> anyhow::Result<String> {
 }
 
 /// A string as YAML for SnakeYAML (YAML 1.1, which Bukkit uses): quoted when it would read as
-/// something else (`yes`, `off`, `~`, numbers) or holds YAML syntax.
+/// something else (`yes`, `off`, `~`, numbers, `1_000`, `20:00`, `.inf`, ISO dates) or holds YAML syntax.
 fn yaml_quote(s: &str) -> String {
     let lower = s.to_lowercase();
-    let special = ["y", "n", "yes", "no", "on", "off", "true", "false", "null", "~"].contains(&lower.as_str());
-    let numeric = s.parse::<f64>().is_ok() || s.starts_with("0x") || s.starts_with("0o");
+    let special = [
+        "y", "n", "yes", "no", "on", "off", "true", "false", "null", "~", ".inf", "+.inf", "-.inf", ".nan",
+    ]
+    .contains(&lower.as_str());
+    let no_underscores = s.replace('_', "");
+    let numeric = s.parse::<f64>().is_ok()
+        || (s.contains('_') && !no_underscores.is_empty() && no_underscores.parse::<f64>().is_ok())
+        || lower.starts_with("0x")
+        || lower.starts_with("0o")
+        || lower.starts_with("0b");
+    // YAML 1.1 sexagesimal (`20:00`, `1:2:3`) and ISO dates (`2026-12-18`)
+    let sexagesimal = s.contains(':') && s.split(':').all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit() || c == '.'));
+    let iso_date = s.len() >= 10
+        && s.as_bytes()[4] == b'-'
+        && s.as_bytes()[7] == b'-'
+        && s[..4].bytes().all(|b| b.is_ascii_digit())
+        && s[5..7].bytes().all(|b| b.is_ascii_digit())
+        && s[8..10].bytes().all(|b| b.is_ascii_digit());
     let syntax = s.is_empty()
-        || s.starts_with([' ', '-', '?', ':', ',', '[', ']', '{', '}', '#', '&', '*', '!', '|', '>', '\'', '"', '%', '@', '`'])
+        || s.starts_with([' ', '-', '+', '?', ':', ',', '[', ']', '{', '}', '#', '&', '*', '!', '|', '>', '\'', '"', '%', '@', '`'])
         || s.ends_with(' ')
         || s.contains(": ")
         || s.contains(" #")
         || s.ends_with(':');
-    if special || numeric || syntax {
+    if special || numeric || sexagesimal || iso_date || syntax {
         format!("'{}'", s.replace('\'', "''"))
     } else {
         s.to_string()
@@ -675,9 +726,24 @@ pub fn yaml_set(text: &str, path: &[String], value: &str) -> anyhow::Result<Stri
     let line = &lines[n];
     let trimmed = &line[indent..];
     let rest = &trimmed[colon + 1..];
-    let value_part = rest.trim();
+    let value_part = rest[..comment_start(rest).unwrap_or(rest.len())].trim();
     if value_part.is_empty() || value_part.starts_with('|') || value_part.starts_with('>') || value_part.starts_with('&') {
         anyhow::bail!("{} is a block value; edit it as text", path.join("."));
+    }
+    // refuse scalars folded onto continuation lines: replacing only line `n` would leave the tail behind
+    let unclosed_quote = (value_part.starts_with('\'') && (value_part.len() < 2 || !value_part.ends_with('\'')))
+        || (value_part.starts_with('"') && (value_part.len() < 2 || !value_part.ends_with('"')));
+    let has_continuation = lines.iter().skip(n + 1).find_map(|next| {
+        let t = next.trim_start();
+        if t.is_empty() || t.starts_with('#') {
+            None
+        } else {
+            let next_indent = next.len() - t.len();
+            Some(next_indent > indent)
+        }
+    }) == Some(true);
+    if unclosed_quote || has_continuation {
+        anyhow::bail!("{} spans several lines; edit it as text", path.join("."));
     }
     lines[n] = format!("{}{}: {}{}", &line[..indent], &trimmed[..colon], value, trailing_comment(rest));
     Ok(join_lines(&lines, text))
@@ -854,7 +920,7 @@ pub fn tag_to_typed(tag: &Tag) -> Value {
 }
 
 pub fn typed_to_tag(v: &Value, depth: usize) -> anyhow::Result<Tag> {
-    if depth > 512 {
+    if depth > 128 {
         anyhow::bail!("nested too deep");
     }
     let t = v["type"].as_str().ok_or_else(|| anyhow::anyhow!("tag without a type"))?;
@@ -886,10 +952,8 @@ pub fn typed_to_tag(v: &Value, depth: usize) -> anyhow::Result<Tag> {
                 .ok_or_else(|| anyhow::anyhow!("long_array: numbers only"))?,
         ),
         "list" => {
+            // 1.21.5+ allows heterogeneous lists (wrapped as `{"": value}` on binary write)
             let tags: Vec<Tag> = items()?.iter().map(|i| typed_to_tag(i, depth + 1)).collect::<anyhow::Result<_>>()?;
-            if tags.windows(2).any(|w| w[0].id() != w[1].id()) {
-                anyhow::bail!("a list holds tags of one type");
-            }
             Tag::List(tags)
         }
         "compound" => {
@@ -917,7 +981,12 @@ pub struct NbtFile {
 }
 
 fn needs_stop(path: &str) -> bool {
-    path.ends_with("level.dat")
+    let lower = path.to_ascii_lowercase();
+    lower.ends_with("level.dat")
+        || lower.ends_with("level.dat_old")
+        || lower.contains("/playerdata/")
+        || lower.contains("/players/data/")
+        || (lower.contains("/data/") && lower.ends_with(".dat"))
 }
 
 pub async fn read_nbt(ctx: &Ctx, path: &str) -> anyhow::Result<NbtFile> {
@@ -926,11 +995,16 @@ pub async fn read_nbt(ctx: &Ctx, path: &str) -> anyhow::Result<NbtFile> {
         anyhow::bail!("not an NBT file");
     }
     let bytes = ctx.fs.read(&path, MAX_NBT).await?.ok_or_else(|| anyhow::anyhow!("{path} not found"))?;
-    let (name, root) = nbt::read_root(&bytes)?;
+    let (sha256, root_name, root) = tokio::task::spawn_blocking(move || -> anyhow::Result<(String, String, Value)> {
+        let sha = sha256_hex(&bytes);
+        let (name, root) = nbt::read_root_with_limit(&bytes, MAX_NBT, 64 * 1024 * 1024)?;
+        Ok((sha, name, tag_to_typed(&Tag::Compound(root))))
+    })
+    .await??;
     Ok(NbtFile {
-        sha256: sha256_hex(&bytes),
-        root: tag_to_typed(&Tag::Compound(root)),
-        root_name: name,
+        sha256,
+        root,
+        root_name,
         running: crate::quick_settings::running(ctx).await,
         needs_stop: needs_stop(&path),
         path,
@@ -943,21 +1017,28 @@ pub async fn write_nbt(ctx: &Ctx, path: &str, root: &Value, base: Option<&str>) 
         anyhow::bail!("not an NBT file");
     }
     if needs_stop(&path) && crate::quick_settings::running(ctx).await {
-        anyhow::bail!("the server writes level.dat itself while it runs; stop it to edit this file");
+        anyhow::bail!("the server rewrites this file while it runs; stop it to edit this file");
     }
     let fs: &dyn ServerFs = &ctx.fs;
     let current = fs.read(&path, MAX_NBT).await?.ok_or_else(|| anyhow::anyhow!("{path} not found"))?;
-    if let Some(b) = base
-        && sha256_hex(&current) != b
-    {
-        anyhow::bail!("the file changed on the server since it was opened; reload it");
-    }
-    let compression = nbt::detect_compression(&current);
-    let (name, _) = nbt::read_root(&current)?;
-    let Tag::Compound(root) = typed_to_tag(root, 0)? else { anyhow::bail!("the root must be a compound") };
-    let bytes = nbt::write_root(&name, &root, compression)?;
-    fs.write(&path, bytes.clone()).await?;
-    Ok(sha256_hex(&bytes))
+    let base_owned = base.map(str::to_string);
+    let root_owned = root.clone();
+    let (bytes, sha) = tokio::task::spawn_blocking(move || -> anyhow::Result<(Vec<u8>, String)> {
+        if let Some(b) = &base_owned
+            && sha256_hex(&current) != *b
+        {
+            anyhow::bail!("the file changed on the server since it was opened; reload it");
+        }
+        let compression = nbt::detect_compression(&current);
+        let (name, _) = nbt::read_root_with_limit(&current, MAX_NBT, 64 * 1024 * 1024)?;
+        let Tag::Compound(root) = typed_to_tag(&root_owned, 0)? else { anyhow::bail!("the root must be a compound") };
+        let bytes = nbt::write_root(&name, &root, compression)?;
+        let sha = sha256_hex(&bytes);
+        Ok((bytes, sha))
+    })
+    .await??;
+    fs.write(&path, bytes).await?;
+    Ok(sha)
 }
 
 #[cfg(test)]
@@ -1043,7 +1124,9 @@ last:
         let typed = tag_to_typed(&Tag::Compound(c.clone()));
         assert_eq!(typed_to_tag(&typed, 0).unwrap(), Tag::Compound(c));
         assert!(typed_to_tag(&json!({ "type": "byte", "value": 300 }), 0).is_err());
-        assert!(typed_to_tag(&json!({ "type": "list", "value": [{ "type": "int", "value": 1 }, { "type": "string", "value": "x" }] }), 0).is_err());
+        // 1.21.5+ heterogeneous lists are preserved cleanly
+        let mixed = typed_to_tag(&json!({ "type": "list", "value": [{ "type": "int", "value": 1 }, { "type": "string", "value": "x" }] }), 0).unwrap();
+        assert_eq!(mixed, Tag::List(vec![Tag::Int(1), Tag::String("x".into())]));
     }
 
     #[test]
@@ -1053,5 +1136,29 @@ last:
         assert_eq!(safe_path("plugins/X/config.yml").unwrap(), "plugins/X/config.yml");
         assert_eq!(format_of("world/level.dat"), Some(Format::Nbt));
         assert_eq!(format_of("server.jar"), None);
+        // D12: playerdata and world data/*.dat require stopping the server
+        assert!(needs_stop("world/playerdata/abc.dat"));
+        assert!(needs_stop("world/data/raids.dat"));
+        assert!(!needs_stop("plugins/MyPlugin/cache.dat"));
+    }
+
+    #[test]
+    fn yaml_quoting_and_folded_and_large_ints() {
+        // D11: YAML 1.1 scalars that would parse as sexagesimal/float/date/int must be quoted
+        for val in ["20:00", "1_000", ".inf", ".nan", "2026-12-18"] {
+            let formatted = yaml_scalar(&json!(val)).unwrap();
+            assert!(formatted.starts_with('\''), "{val} -> {formatted}");
+        }
+        // D11: folded multi-line scalar edit is refused rather than leaving orphaned continuation lines
+        let folded = "motd: first line\n  continuation line\nother: 1\n";
+        assert!(yaml_set(folded, &["motd".into()], "new").is_err());
+        // D12: integers beyond JS safe range (>2^53) stay strings in properties and flagged unsafe for JS editing
+        let huge = "9007199254740993";
+        assert_eq!(typed_property(huge), json!(huge));
+        assert!(is_unsafe_js_int(&json!(9_007_199_254_740_993i64)));
+        assert!(!is_unsafe_js_int(&json!(42i64)));
+        // D11: non-UTF-8 rejected for YAML, decoded as ISO-8859-1 for .properties
+        assert!(decode_config(Format::Yaml, b"motd: \xff").is_err());
+        assert_eq!(decode_config(Format::Properties, b"motd=\xa7aHi").unwrap(), "motd=§aHi");
     }
 }

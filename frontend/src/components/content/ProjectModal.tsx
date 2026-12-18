@@ -67,7 +67,7 @@ export default function ProjectModal({
       {isLoading ? (
         <Spinner.Centered />
       ) : error || !data || !p ? (
-        <Alert color='red'>{error ? httpErrorToHuman(error) : ''}</Alert>
+        <Alert color='red'>{error ? httpErrorToHuman(error) : t('content.projectLoadFailed', {})}</Alert>
       ) : (
         <Stack>
           <Group wrap='nowrap' align='flex-start' gap='md'>

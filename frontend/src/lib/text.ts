@@ -69,6 +69,9 @@ export function parseLegacy(text: string, base: Style): Segment[] {
   return out;
 }
 
+/** Style flags as the game reads them: `true`, `1` and the strings "true" / "1" (old NBT) are on. */
+const isTrue = (v: unknown) => v === true || v === 1 || v === 'true' || v === '1';
+
 function format(template: string, args: string[]) {
   let i = 0;
   return template.replace(/%(?:(\d+)\$)?([sd%])/g, (_m, idx, kind) => {
@@ -78,16 +81,33 @@ function format(template: string, args: string[]) {
   });
 }
 
-/** Flattens a text component into styled segments (styles inherit to children). */
+/** Components nested deeper than this are cut off (the game itself stops far earlier). */
+export const MAX_DEPTH = 64;
+
+/** A list of children, whatever the data holds there (`extra: 5` and the like count as none). */
+const children = (v: unknown): TextComponent[] => (Array.isArray(v) ? (v as TextComponent[]) : []);
+
+/**
+ * Flattens a text component into styled segments (styles inherit to children). The component comes
+ * from player data, plugins and files: anything that isn't a valid component is skipped or shown as
+ * plain text, it never throws.
+ */
 export function flatten(component: TextComponent | null | undefined, lang: Lang | null, base: Style = {}): Segment[] {
-  if (component === null || component === undefined) return [];
+  return walk(component, lang, base, 0);
+}
+
+function walk(component: unknown, lang: Lang | null, base: Style, depth: number): Segment[] {
+  if (component === null || component === undefined || depth > MAX_DEPTH) return [];
   if (typeof component === 'string') return parseLegacy(component, base);
+  if (typeof component === 'number' || typeof component === 'boolean' || typeof component === 'bigint')
+    return [{ ...base, text: String(component) }];
+  if (typeof component !== 'object') return [];
   if (Array.isArray(component)) {
     if (component.length === 0) return [];
     // first element is the parent of the rest
-    const [first, ...rest] = component;
-    const firstStyle = typeof first === 'object' && !Array.isArray(first) ? inherit(base, first) : base;
-    return [...flatten(first, lang, base), ...rest.flatMap((c) => flatten(c, lang, firstStyle))];
+    const [first, ...rest] = component as unknown[];
+    const firstStyle = isObject(first) ? inherit(base, first) : base;
+    return [...walk(first, lang, base, depth + 1), ...rest.flatMap((c) => walk(c, lang, firstStyle, depth + 1))];
   }
   const c = component as TextComponentObject;
   const style = inherit(base, c);
@@ -95,26 +115,31 @@ export function flatten(component: TextComponent | null | undefined, lang: Lang 
   if (typeof c.text === 'string' || typeof c.text === 'number') {
     own = parseLegacy(String(c.text), style);
   } else if (typeof c.translate === 'string') {
-    const args = (c.with ?? []).map((w) =>
-      flatten(w, lang)
+    const args = children(c.with).map((w) =>
+      walk(w, lang, {}, depth + 1)
         .map((s) => s.text)
         .join(''),
     );
-    const template = lang?.[c.translate] ?? c.fallback ?? c.translate;
+    const known = lang?.[c.translate];
+    const template =
+      typeof known === 'string' ? known : typeof c.fallback === 'string' ? c.fallback : c.translate;
     own = parseLegacy(format(template, args), style);
   } else if (typeof c.keybind === 'string') {
     own = [{ ...style, text: String(c.keybind) }];
   } else if (typeof c.selector === 'string') {
     own = [{ ...style, text: String(c.selector) }];
-  } else if (c.score && typeof c.score === 'object') {
-    own = [{ ...style, text: String((c.score as { value?: unknown }).value ?? '') }];
+  } else if (isObject(c.score)) {
+    const value = (c.score as { value?: unknown }).value;
+    own = [{ ...style, text: typeof value === 'string' || typeof value === 'number' ? String(value) : '' }];
   }
-  const extra = (c.extra ?? []).flatMap((e) => flatten(e, lang, style));
+  const extra = children(c.extra).flatMap((e) => walk(e, lang, style, depth + 1));
   return [...own, ...extra];
 }
 
+const isObject = (v: unknown): v is TextComponentObject => typeof v === 'object' && v !== null && !Array.isArray(v);
+
 function inherit(base: Style, c: TextComponentObject): Style {
-  const pick = (k: keyof Style) => (c[k] !== undefined ? Boolean(c[k]) : base[k]);
+  const pick = (k: keyof Style) => (c[k] !== undefined && c[k] !== null ? isTrue(c[k]) : base[k]);
   return {
     color: typeof c.color === 'string' ? c.color : base.color,
     bold: pick('bold') as boolean | undefined,

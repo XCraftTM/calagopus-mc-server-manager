@@ -24,15 +24,31 @@ use wings_api::client::WingsClient;
 
 static INFO_CACHE: LazyLock<Mutex<HashMap<uuid::Uuid, (Instant, ServerInfo)>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 const INFO_TTL: Duration = Duration::from_secs(120);
+const MAX_INFO_CACHE: usize = 1024;
 /// One detection per server at a time (a map view fires many requests at once).
 static DETECTING: LazyLock<Mutex<HashMap<uuid::Uuid, std::sync::Arc<tokio::sync::Mutex<()>>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
+/// Drops expired server-detection entries and idle per-server detection locks.
+pub fn reap_caches() {
+    INFO_CACHE.lock().retain(|_, (at, _)| at.elapsed() < INFO_TTL);
+    DETECTING.lock().retain(|_, lock| std::sync::Arc::strong_count(lock) > 1);
+}
+
 pub struct Ctx {
     pub state: State,
     pub server: Server,
+    /// Wings as the user behind this request may use it: for a subuser with ignored files every file
+    /// request carries the list, so Wings hides those paths and refuses to change them.
     pub client: std::sync::Arc<WingsClient>,
+    /// The server's files, with the same limits.
     pub fs: WingsFs,
+    /// Wings without the list, for what is the same for every user and kept per server: detecting the
+    /// server and talking to the helper.
+    shared: std::sync::Arc<WingsClient>,
+    /// A copy of the server for [`Self::hidden`] (the check compiles the list into it). `None`: this
+    /// user sees every file.
+    restricted: Option<Mutex<Server>>,
     pub settings: ExtensionSettingsData,
     /// The node's host name (for reaching the game server directly, e.g. Query).
     pub node_host: Option<String>,
@@ -42,9 +58,34 @@ impl Ctx {
     pub async fn new(state: &State, server: Server) -> anyhow::Result<Self> {
         let node = server.node.fetch_cached(&state.database).await?;
         let node_host = node.public_url.as_ref().unwrap_or(&node.url).host_str().map(str::to_string);
-        let client = std::sync::Arc::new(node.api_client(&state.database).await?);
-        let fs = WingsFs { client: client.clone(), server: server.uuid };
-        Ok(Self { state: state.clone(), settings: settings::get(state).await, server, client, fs, node_host })
+        let shared = std::sync::Arc::new(node.api_client(&state.database).await?);
+        let ignored = server.subuser_ignored_files.clone().unwrap_or_default();
+        let (client, restricted) = if ignored.is_empty() {
+            (shared.clone(), None)
+        } else {
+            (std::sync::Arc::new(node.api_client(&state.database).await?.ignoring(ignored.clone())), Some(Mutex::new(server.clone())))
+        };
+        let fs = WingsFs { client: client.clone(), server: server.uuid, ignored };
+        Ok(Self { state: state.clone(), settings: settings::get(state).await, server, client, fs, shared, restricted, node_host })
+    }
+
+    /// Whether the owner hid `path` from this user (a subuser's ignored files). Wings refuses such
+    /// paths by itself for everything that goes through [`Self::fs`] and [`Self::client`]; this is for
+    /// what the panel keeps on its own (rendered map tiles, hosted packs).
+    pub fn hidden(&self, path: &str, is_dir: bool) -> bool {
+        self.restricted.as_ref().is_some_and(|s| s.lock().is_ignored(format!("/{}", path.trim_start_matches('/')), is_dir))
+    }
+
+    /// Whether this user sees only a part of the server's files. What is kept per server and built
+    /// from files must not be shared between such a user and the others.
+    pub fn restricted(&self) -> bool {
+        self.restricted.is_some()
+    }
+
+    /// The files without the user's limits. Only for what every user may know anyway and what is
+    /// cached per server (which software and version this is, the game's registries).
+    pub fn shared_fs(&self) -> WingsFs {
+        WingsFs { client: self.shared.clone(), server: self.server.uuid, ignored: Vec::new() }
     }
 
     pub fn uuid(&self) -> uuid::Uuid {
@@ -55,23 +96,31 @@ impl Ctx {
         Duration::from_secs(self.settings.bridge_timeout_seconds as u64)
     }
 
+    /// Asks the helper. Loading, unloading and deleting worlds takes a server far longer than
+    /// anything else, so those get more time than the administrator's timeout.
     pub async fn bridge(&self, kind: &str, params: Value) -> Result<Value, BridgeError> {
-        bridge::request(&self.client, self.server.uuid, kind, params, self.timeout()).await
+        let timeout = match kind {
+            "world.create" | "world.delete" | "world.recreate" => self.timeout().max(Duration::from_secs(60)),
+            "world.datapack" => self.timeout().max(Duration::from_secs(30)),
+            _ => self.timeout(),
+        };
+        bridge::request(&self.shared, self.server.uuid, kind, params, timeout).await
     }
 
-    /// The helper's answer, or `None` without a helper (or with an older one that doesn't know
-    /// `kind`): the caller then falls back to console commands. Errors the helper reports stay errors.
+    /// The helper's answer, or `None` when the helper certainly did nothing (there is none, it doesn't
+    /// know `kind`, or the server never got to it): the caller then does it another way, e.g. with
+    /// console commands. Everything else stays an error, also a request whose outcome is unknown:
+    /// doing that one again could do it twice.
     pub async fn bridge_optional(&self, kind: &str, params: Value) -> anyhow::Result<Option<Value>> {
         match self.bridge(kind, params).await {
             Ok(v) => Ok(Some(v)),
-            Err(BridgeError::Remote(m)) if m.contains("unknown request type") => Ok(None),
-            Err(BridgeError::Remote(m)) => Err(anyhow::anyhow!(m)),
-            Err(_) => Ok(None),
+            Err(e) if e.may_fall_back() => Ok(None),
+            Err(e) => Err(anyhow::anyhow!("{e}")),
         }
     }
 
     pub async fn hello(&self) -> Result<Hello, BridgeError> {
-        bridge::hello(&self.client, self.server.uuid, Duration::from_secs(4).min(self.timeout())).await
+        bridge::hello(&self.shared, self.server.uuid, Duration::from_secs(4).min(self.timeout())).await
     }
 
     /// Server detection, cached for two minutes (`refresh` bypasses the cache).
@@ -91,7 +140,16 @@ impl Ctx {
             return Ok(info.clone());
         }
         let info = self.detect().await?;
-        INFO_CACHE.lock().insert(self.server.uuid, (Instant::now(), info.clone()));
+        let mut cache = INFO_CACHE.lock();
+        if cache.len() >= MAX_INFO_CACHE {
+            cache.retain(|_, (at, _)| at.elapsed() < INFO_TTL);
+            if cache.len() >= MAX_INFO_CACHE
+                && let Some(oldest) = cache.iter().min_by_key(|(_, (at, _))| *at).map(|(k, _)| *k)
+            {
+                cache.remove(&oldest);
+            }
+        }
+        cache.insert(self.server.uuid, (Instant::now(), info.clone()));
         Ok(info)
     }
 
@@ -116,7 +174,9 @@ impl Ctx {
     }
 
     async fn detect(&self) -> anyhow::Result<ServerInfo> {
-        let fs: &dyn ServerFs = &self.fs;
+        // the result is cached for every user of the server
+        let shared_fs = self.shared_fs();
+        let fs: &dyn ServerFs = &shared_fs;
         let root = fs.list("").await?.unwrap_or_default();
         let root_jars: Vec<String> = root.iter().filter(|e| !e.directory && e.name.ends_with(".jar")).map(|e| e.name.clone()).collect();
         let vars = self.variables().await;
@@ -152,6 +212,8 @@ impl Ctx {
             // educated guesses from the files a server leaves behind
             software = if has("velocity.toml", false) {
                 Some("VELOCITY".into())
+            } else if has(crate::pumpkin::CONFIG, false) && !has("server.properties", false) {
+                Some(crate::pumpkin::SOFTWARE.into())
             } else if has("mods", true) && (has("bukkit.yml", false) || has("spigot.yml", false)) {
                 // Forge/NeoForge with Bukkit plugins (Magma, Mohist, Arclight, Youer, …)
                 let neoforge = fs.list("libraries/net/neoforged/neoforge").await.ok().flatten().is_some_and(|e| !e.is_empty());
@@ -211,6 +273,21 @@ impl Ctx {
             .or_else(|| level.version.clone())
             .or_else(|| mcjars.as_ref().filter(|_| !is_proxy).and_then(|b| b.version.clone()));
         let data_version = plugin.as_ref().and_then(|h| h.data_version).or(level.data_version);
+        // Pumpkin: its version is in the log's first line (and names the game version it speaks),
+        // or in the release the egg installs
+        let pumpkin = software.as_deref() == Some(crate::pumpkin::SOFTWARE);
+        let mut software_version = None;
+        let mut minecraft_version = minecraft_version;
+        if pumpkin {
+            software_version = match plugin.as_ref().map(|h| h.software_version.clone()).filter(|v| !v.is_empty()) {
+                Some(v) => Some(v),
+                None => crate::mc::fs::read_string(fs, "logs/latest.log", 4 * 1024 * 1024).await.ok().flatten().and_then(|log| crate::pumpkin::version_from_log(&log)),
+            };
+            let tag = software_version.clone().or_else(|| vars.iter().find(|(k, _)| k == "VERSION").map(|(_, v)| v.clone()));
+            if minecraft_version.is_none() {
+                minecraft_version = tag.as_deref().and_then(crate::pumpkin::minecraft_version);
+            }
+        }
         // last resort for modded servers: the vanilla jar the launcher unpacked (versions/<mc>/)
         let minecraft_version = match minecraft_version {
             Some(v) => Some(v),
@@ -219,7 +296,13 @@ impl Ctx {
                 .await
                 .ok()
                 .flatten()
-                .and_then(|e| e.into_iter().filter(|e| e.directory && e.name.chars().next().is_some_and(|c| c.is_ascii_digit())).map(|e| e.name).max()),
+                .and_then(|e| {
+                    // by number: 1.21.10 is newer than 1.21.9
+                    e.into_iter()
+                        .filter(|e| e.directory && e.name.chars().next().is_some_and(|c| c.is_ascii_digit()))
+                        .map(|e| e.name)
+                        .max_by_key(|name| crate::plugin_jar::version_key(name))
+                }),
             None => None,
         };
 
@@ -240,12 +323,15 @@ impl Ctx {
             }
         }
 
+        let pumpkin_now = software.as_deref() == Some(crate::pumpkin::SOFTWARE);
         Ok(ServerInfo {
             jar,
             jar_sha256,
             mcjars,
             software,
             minecraft_version,
+            software_version,
+            lists_dir: if pumpkin_now { crate::pumpkin::DATA_DIR.into() } else { String::new() },
             detected_software,
             detected_minecraft_version,
             software_overridden,
@@ -269,7 +355,7 @@ impl Ctx {
     }
 
     pub fn assets_manager(&self) -> std::sync::Arc<AssetManager> {
-        AssetManager::global(&self.settings.cache_dir(), &self.state.client)
+        AssetManager::global(&self.settings.cache_dir(), &self.state.client, &self.state.env)
     }
 
     /// Vanilla assets for the server's version, with the server resource pack on top (used for
@@ -323,7 +409,9 @@ impl Ctx {
         let bukkit = self.info(false).await.is_ok_and(|i| i.plugin_platform == PluginPlatform::Bukkit);
         let commands: Vec<String> = if bukkit { commands.iter().map(|c| namespaced(c)).collect() } else { commands };
         for c in &commands {
-            if c.contains('\n') || c.contains('\r') || c.len() > 1024 {
+            // the console is a terminal: a line break starts another command, and other control
+            // characters edit the line (erase it, interrupt the server)
+            if c.is_empty() || c.len() > 1024 || c.chars().any(char::is_control) {
                 anyhow::bail!("invalid console command");
             }
         }
@@ -350,7 +438,15 @@ impl Ctx {
     /// Reads a file through Wings' download endpoint with a short-lived token (like the panel's own
     /// downloads). The contents endpoint refuses archives, so jars and zips are read this way.
     pub async fn download(&self, path: &str, max: u64) -> anyhow::Result<Option<Vec<u8>>> {
-        download_file(&self.state, &self.server, path, max).await
+        if self.hidden(path, false) {
+            return Ok(None);
+        }
+        download_file(&self.state, &self.server, &self.fs.ignored, path, max).await
+    }
+
+    /// [`Self::download`] without the user's limits (see [`Self::shared_fs`]).
+    pub async fn download_shared(&self, path: &str, max: u64) -> anyhow::Result<Option<Vec<u8>>> {
+        download_file(&self.state, &self.server, &[], path, max).await
     }
 
     /// The game port of the primary allocation.
@@ -383,8 +479,15 @@ pub fn namespaced(command: &str) -> String {
     out.join(" ")
 }
 
-/// [`Ctx::download`] without a context (for background jobs).
-pub async fn download_file(state: &State, server: &Server, path: &str, max: u64) -> anyhow::Result<Option<Vec<u8>>> {
+/// [`Ctx::download`] without a context (for background jobs). `ignored`: the files hidden from the
+/// user this is for; Wings refuses those.
+pub async fn download_file(
+    state: &State,
+    server: &Server,
+    ignored: &[compact_str::CompactString],
+    path: &str,
+    max: u64,
+) -> anyhow::Result<Option<Vec<u8>>> {
     use futures_util::StreamExt;
     #[derive(serde::Serialize)]
     struct FileDownloadJwt<'a> {
@@ -413,7 +516,7 @@ pub async fn download_file(state: &State, server: &Server, path: &str, max: u64)
                     jwt_id: uuid::Uuid::new_v4().to_string().into(),
                 },
                 file_path: format!("/{}", path.trim_start_matches('/')),
-                ignored_files: &[],
+                ignored_files: ignored,
                 server_uuid: server.uuid,
                 unique_id: uuid::Uuid::new_v4(),
             },
@@ -421,18 +524,19 @@ pub async fn download_file(state: &State, server: &Server, path: &str, max: u64)
         .await?;
     let mut url = node.url("/download/file");
     url.set_query(Some(&format!("token={}&archive_format=tar", urlencoding::encode(&token))));
-    let resp = state.client.get(url).timeout(Duration::from_secs(120)).send().await?;
+    // the URL carries the token: it stays out of every error
+    let resp = state.client.get(url).timeout(Duration::from_secs(120)).send().await.map_err(reqwest::Error::without_url)?;
     if resp.status() == reqwest::StatusCode::NOT_FOUND {
         return Ok(None);
     }
-    let resp = resp.error_for_status()?;
+    let resp = resp.error_for_status().map_err(reqwest::Error::without_url)?;
     if resp.content_length().is_some_and(|l| l > max) {
         anyhow::bail!("{path} is larger than {} MiB", max / 1024 / 1024);
     }
     let mut out = Vec::new();
     let mut stream = resp.bytes_stream();
     while let Some(chunk) = stream.next().await {
-        let chunk = chunk?;
+        let chunk = chunk.map_err(reqwest::Error::without_url)?;
         if (out.len() + chunk.len()) as u64 > max {
             anyhow::bail!("{path} is larger than {} MiB", max / 1024 / 1024);
         }

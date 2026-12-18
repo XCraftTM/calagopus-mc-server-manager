@@ -13,7 +13,7 @@ The sidebar section **Minecraft** is built to grow. Done so far: **Players** (li
 - [x] Location tab with map, respawn point, last death, teleport (also for offline players)
 - [x] History (joins, quits, deaths, kills, advancements, …) and a 30-day activity chart
 - [x] Moderation: kick, (temp) ban, IP ban, op, whitelist, freeze, mute; staff notes
-- [ ] Inventory snapshots / rollback (store a copy before every edit, restore with one click)
+- [x] Inventory snapshots / rollback (a copy before every edit, kill and restore; preview and restore with one click)
 - [ ] "Compare" two players' stats, leaderboards per statistic
 - [ ] Offline player search by name history (Mojang name lookups)
 - [x] Bulk actions on the player list (whitelist several, kick all, message all, broadcast titles)
@@ -69,5 +69,7 @@ The sidebar section **Minecraft** is built to grow. Done so far: **Players** (li
 - [x] Helper mod for Fabric, Quilt, Forge and NeoForge (every version from 1.20.1, plus 1.16.5–1.19.x) with the same protocol
 - [x] Helper plugin for every Bukkit version from 1.8.8; panel support for 1.8–1.12 data
 - [ ] Helper mod: join history, freeze, mute, TPS/MSPT and memory like the plugin
+- [x] Pumpkin: settings, player lists, worlds, map and installing releases (like a vanilla server without a helper)
+- [ ] Pumpkin: a helper plugin for live data and in-game editing
 - [x] World Manager: grouped worlds, every game rule with descriptions, sync mode, datapacks
 - [x] Private messages with players, LuckPerms ranks, item templates and SNBT copy/paste

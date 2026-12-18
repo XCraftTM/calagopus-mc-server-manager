@@ -18,6 +18,7 @@ mod configs;
 pub mod content;
 mod ctx;
 mod detect;
+mod jobs;
 mod last_live;
 pub mod mc;
 mod media;
@@ -29,11 +30,13 @@ mod ping;
 mod players;
 mod plugin_jar;
 mod proxy_settings;
+mod pumpkin;
 mod quick_settings;
 mod routes;
 mod server_lists;
 mod server_pack;
 mod settings;
+mod snapshots;
 mod stream;
 mod templates;
 mod texture_packs;
@@ -87,6 +90,8 @@ impl Extension for ExtensionStruct {
                     ("plugin", "Allows installing the helper plugin into the server."),
                     ("chat", "Allows reading the in-game chat and sending messages under one's own name."),
                     ("settings", "Allows changing common server settings (server.properties, game rules, world spawn and border, server icon, the server resource pack)."),
+                    ("worlds", "Allows viewing, creating, importing, downloading, deleting and recreating worlds."),
+                    ("versions", "Allows browsing and installing server software versions."),
                     ("content", "Allows browsing, installing, updating, disabling and removing plugins, mods, datapacks, modpacks and worlds from the stores, and setting the server's content settings (CurseForge API key, version override)."),
                     ("configs", "Allows using the config editor (server, plugin and mod configs, NBT files). Reading also needs the panel's permission to read file contents, saving the one to update files."),
                 ]),
@@ -99,6 +104,8 @@ impl Extension for ExtensionStruct {
             .add_task("dev-xcrafttm-mcmanager-bridge-reaper", |state| async move {
                 tokio::time::sleep(std::time::Duration::from_secs(30)).await;
                 bridge::reap_idle();
+                ctx::reap_caches();
+                players::reap_caches();
                 texture_packs::expire_uploads();
                 // stored pack files of deleted users (their packs go with them) every few hours
                 static LAST_GC: parking_lot::Mutex<Option<std::time::Instant>> = parking_lot::Mutex::new(None);
@@ -115,6 +122,11 @@ impl Extension for ExtensionStruct {
                     if let Err(e) = texture_packs::collect_garbage(&state, &settings, None).await {
                         tracing::warn!("texture pack cleanup failed: {e:#}");
                     }
+                    if let Err(e) = last_live::prune(&state, 30, 180).await {
+                        tracing::warn!("player live cleanup failed: {e:#}");
+                    }
+                    let cache_dir = settings.cache_dir();
+                    let _ = tokio::task::spawn_blocking(move || prune_disk_caches(&cache_dir)).await;
                 }
                 Ok(())
             })
@@ -125,4 +137,27 @@ impl Extension for ExtensionStruct {
     async fn settings_deserializer(&self, _state: State) -> shared::extensions::settings::ExtensionSettingsDeserializer {
         Arc::new(settings::ExtensionSettingsDataDeserializer)
     }
+}
+
+/// Removes stale cached files on panel disk so `mod-assets`, downloaded server packs and leftover
+/// upload parts do not grow without bound.
+fn prune_disk_caches(cache_dir: &std::path::Path) {
+    let now = std::time::SystemTime::now();
+    let prune_dir = |sub: &str, max_age: std::time::Duration| {
+        let dir = cache_dir.join(sub);
+        let Ok(entries) = std::fs::read_dir(&dir) else { return };
+        for entry in entries.flatten() {
+            let Ok(meta) = entry.metadata() else { continue };
+            if !meta.is_file() {
+                continue;
+            }
+            let age = meta.modified().ok().and_then(|t| now.duration_since(t).ok()).unwrap_or_default();
+            if age > max_age {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    };
+    prune_dir("mod-assets", std::time::Duration::from_secs(30 * 86400));
+    prune_dir("packs", std::time::Duration::from_secs(30 * 86400));
+    prune_dir("uploads", std::time::Duration::from_secs(2 * 3600));
 }

@@ -142,7 +142,7 @@ pub async fn search(client: &reqwest::Client, state: &shared::State, p: &SearchP
                 Ok(Raw(serde_json::json!({ "hits": hits, "total": total.and_then(|t| t.parse::<u64>().ok()) })))
             }
             // Spiget answers a search without results with 404
-            Err(e) if e.to_string().contains("404") => Ok(Raw(serde_json::json!({ "hits": [], "total": 0 }))),
+            Err(e) if http::is_not_found(&e) => Ok(Raw(serde_json::json!({ "hits": [], "total": 0 }))),
             Err(e) => Err(e),
         }
     })

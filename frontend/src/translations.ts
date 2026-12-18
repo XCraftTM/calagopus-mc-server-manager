@@ -28,6 +28,13 @@ const translations = defineTranslations({
       search: 'Search…',
       copy: 'Copy',
       unknown: 'Unknown',
+      changedOnDisk: 'This file changed on the server while you were editing it. Your edits are kept.',
+      reload: 'Reload',
+    },
+    errors: {
+      renderTitle: 'Something went wrong',
+      renderText: 'This part of the page could not be displayed.',
+      retry: 'Try again',
     },
     toast: {
       appliedLive: 'Applied in game.',
@@ -142,6 +149,7 @@ const translations = defineTranslations({
       effects: 'Effects',
       effect: 'Effect',
       noEffects: 'No active effects.',
+      dataVersion: 'Data version',
     },
     players: {
       whitelistNames: 'Player names',
@@ -178,6 +186,8 @@ const translations = defineTranslations({
         op: 'Operators first',
         name: 'Name',
       },
+      level: 'Lvl {level}',
+      pingMs: '{ping} ms',
     },
     player: {
       back: 'All players',
@@ -192,6 +202,7 @@ const translations = defineTranslations({
       lastSession: 'Last online {time}:',
       lastSessionHelp: 'What the helper reported when the player was last online ({time}).',
       ping: 'Ping',
+      ip: 'IP',
       client: 'Client',
       locale: 'Language',
       backend: 'Server',
@@ -213,6 +224,7 @@ const translations = defineTranslations({
     },
     actions: {
       title: 'Actions',
+      titleFor: 'Actions for {name}',
       player: 'Player',
       moderation: 'Moderation',
       message: 'Send message',
@@ -238,6 +250,10 @@ const translations = defineTranslations({
       unmute: 'Unmute',
       op: 'Make operator',
       deop: 'Remove operator',
+      opTitle: 'Make operator?',
+      deopTitle: 'Remove operator?',
+      opConfirm: 'Give {name} operator permissions on this server?',
+      deopConfirm: 'Remove operator permissions from {name}?',
       whitelistAdd: 'Add to whitelist',
       whitelistRemove: 'Remove from whitelist',
       reason: 'Reason',
@@ -291,6 +307,8 @@ const translations = defineTranslations({
       done: 'Done for {count} players.',
       partial: '{ok} done, {failed} failed.',
       offlineSkipped: '{count} selected players are offline; this action only reaches online players.',
+      confirmTitle: 'Confirm bulk action',
+      confirmText: 'Run "{action}" for {count} selected players?',
       kinds: {
         message: 'Send message',
         title: 'Show title',
@@ -338,12 +356,42 @@ const translations = defineTranslations({
       templates: 'Templates',
       templatesHelp:
         'Your own slots on every server: drag items here to keep a copy, drag them into an inventory or right-click to paste.',
+      templatesReadOnly: 'Read only: saving templates requires inventory edit permission.',
       templateSaved: 'Kept in your templates.',
+      move: 'Move',
+      moveHere: 'Move here',
       full: 'The inventory is full.',
       noNesting: 'Shulker boxes can’t be put into other containers.',
+      intoItself: 'A container cannot be moved into itself.',
+      changed: 'The inventory changed in game before this edit was applied. Please try again.',
+      changedBuilder: 'That slot changed while you were editing it. Save again to overwrite it.',
+      removed: 'Removed {name}.',
+      undo: 'Undo',
       help: 'Drag items to move them, double-click to edit or open, right-click to copy, paste and more.',
       readOnly: 'Read only.',
       containerHelp: 'Changes are saved into the container item.',
+    },
+    snapshots: {
+      button: 'Snapshots',
+      title: 'Inventory snapshots',
+      help: 'Before every change from the panel (items edited, moved or cleared, the player killed, a snapshot restored) the inventory, armor, off hand and ender chest are kept. Edits that follow each other within two minutes share one snapshot; the newest {keep} are kept.',
+      emptyTitle: 'No snapshots yet',
+      empty: 'The first one is taken before the next change to this player’s items.',
+      meta: '{user} · {count} slots',
+      reasons: {
+        inventory: 'Before an edit',
+        kill: 'Before a kill',
+        restore: 'Before a restore',
+      },
+      fromFile:
+        'Taken from the player file while the player was online without the helper: it can be a few minutes older than the snapshot’s time.',
+      copyHint: 'Right-click an item to copy it.',
+      restore: 'Restore',
+      confirmTitle: 'Restore this snapshot?',
+      confirm:
+        'The inventory, armor, off hand and ender chest are set back to {when}. What the player carries now is kept as a snapshot first, so this can be undone.',
+      restored: 'Restored ({count} slots changed).',
+      unchanged: 'The player already carries exactly these items.',
     },
     builder: {
       createTitle: 'Create item',
@@ -449,6 +497,9 @@ const translations = defineTranslations({
       pickHelp: 'Click on the map to pick X and Z. Leave Y empty to land on the highest block there.',
       noSurface: 'That spot has not been generated yet. Enter a Y to teleport there anyway.',
       autoY: 'auto',
+      x: 'X',
+      y: 'Y',
+      z: 'Z',
       noMap: 'The map is not available for this dimension.',
       directions: {
         north: 'north',
@@ -480,6 +531,9 @@ const translations = defineTranslations({
       placeholder: 'Write a note about this player (only visible to staff)…',
       add: 'Add note',
       empty: 'No notes yet.',
+      loadFailed: 'Could not load notes.',
+      deleteTitle: 'Delete note?',
+      deleteText: 'Delete this note by {author}?',
     },
     map: {
       pageTitle: 'World Map',
@@ -561,6 +615,7 @@ const translations = defineTranslations({
         'This server has no world. Create one (the server starts and generates it) or import one from an archive.',
       generating: 'The server is starting and generating the world. It shows up here once it is saved.',
       failed: 'Could not load the world.',
+      needsDelete: 'This action requires the permission to delete files.',
       tabs: { rules: 'Game rules', world: 'World', datapacks: 'Datapacks' },
       lastPlayed: 'Played {time}',
       transfer: {
@@ -868,6 +923,7 @@ const translations = defineTranslations({
       },
     },
     content: {
+      embeddedVideo: 'Embedded video',
       pack: {
         current: 'What players get',
         none: 'The server has no resource pack.',
@@ -903,6 +959,7 @@ const translations = defineTranslations({
         unhosted: 'The hosted pack was removed.',
       },
       title: 'Content',
+      projectLoadFailed: 'Could not load this project.',
       settings: 'Settings',
       browse: 'Browse',
       installed: 'Installed',

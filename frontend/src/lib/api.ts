@@ -24,6 +24,7 @@ import type {
   InstalledContent,
   InstallPlan,
   InventoryOp,
+  InventorySnapshot,
   ItemView,
   MapIndex,
   McjarsBuild,
@@ -96,6 +97,10 @@ export const tileUrl = (server: string, dimension: string, x: number, z: number,
 
 const nameParam = (name?: string | null) => (name ? { params: { name } } : undefined);
 
+/** The HTTP status of a failed request (undefined for network errors and anything that is no response). */
+export const httpStatus = (e: unknown): number | undefined =>
+  (e as { response?: { status?: number } } | null | undefined)?.response?.status;
+
 export const api = {
   features: async (server: string) => (await axiosInstance.get<Features>(`${base(server)}/features`)).data,
   overview: async (server: string, refresh = false) =>
@@ -119,11 +124,41 @@ export const api = {
     (await axiosInstance.get<PlayerDetail>(`${base(server)}/players/${uuid}`)).data,
   updatePlayer: async (server: string, uuid: string, name: string | null | undefined, patch: PlayerPatch) =>
     (await axiosInstance.patch<{ channel: string }>(`${base(server)}/players/${uuid}`, patch, nameParam(name))).data,
-  inventory: async (server: string, uuid: string, name: string | null | undefined, ops: InventoryOp[]) =>
+  /**
+   * `expect`: per touched slot the fingerprint of what the client saw there ('' = empty). When a slot
+   * no longer matches, nothing is changed and the answer is 409.
+   */
+  inventory: async (
+    server: string,
+    uuid: string,
+    name: string | null | undefined,
+    ops: InventoryOp[],
+    expect?: Record<string, string>,
+  ) =>
     (
       await axiosInstance.post<{ channel: string }>(
         `${base(server)}/players/${uuid}/inventory`,
-        { ops },
+        expect ? { ops, expect } : { ops },
+        nameParam(name),
+      )
+    ).data,
+  snapshots: async (server: string, uuid: string) =>
+    (
+      await axiosInstance.get<{ snapshots: InventorySnapshot[]; keep: number }>(
+        `${base(server)}/players/${uuid}/inventory/snapshots`,
+      )
+    ).data,
+  snapshot: async (server: string, uuid: string, snapshot: string) =>
+    (
+      await axiosInstance.get<{ snapshot: InventorySnapshot; items: { slot: string; item: ItemView }[] }>(
+        `${base(server)}/players/${uuid}/inventory/snapshots/${snapshot}`,
+      )
+    ).data,
+  restoreSnapshot: async (server: string, uuid: string, name: string | null | undefined, snapshot: string) =>
+    (
+      await axiosInstance.post<{ channel: string; changed: number }>(
+        `${base(server)}/players/${uuid}/inventory/snapshots/${snapshot}/restore`,
+        {},
         nameParam(name),
       )
     ).data,

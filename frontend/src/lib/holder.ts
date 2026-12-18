@@ -30,19 +30,31 @@ export interface Holder {
 
 export const ItemHolderContext = createContext<HolderBase | null>(null);
 
-/** The holder for one item, rounded so small moves don't ask for new models. */
-export function useItemHolder(slot: number | null | undefined): Holder | null {
+/**
+ * The holder for one item, quantized to match Minecraft's compass (32 steps ≈ 11.25°) and clock
+ * (64 steps = 375 ticks) resolution so small moves or ticks don't fire new model requests.
+ */
+export function useItemHolder(
+  slot: number | null | undefined,
+  itemId?: string,
+  hasCustomModel = false,
+): Holder | null {
   const base = useContext(ItemHolderContext);
   if (!base) return null;
   const r = (v: number, step: number) => Math.round(v / step) * step;
+  const selected = base.selectedSlot !== null && slot === base.selectedSlot;
+  const isClock = !hasCustomModel && itemId === 'minecraft:clock';
+  const isCompass = !hasCustomModel && (itemId === 'minecraft:compass' || itemId === 'minecraft:recovery_compass');
   return {
     dimension: base.dimension,
-    pos: [r(base.pos[0], 0.5), r(base.pos[1], 1), r(base.pos[2], 0.5)],
-    yaw: r(base.yaw, 2),
-    selected: base.selectedSlot !== null && slot === base.selectedSlot,
-    day_time: base.dayTime === null ? null : r(base.dayTime, 100),
-    day: base.day,
-    spawn: base.spawn,
-    last_death: base.lastDeath,
+    // clocks don't depend on position or facing
+    pos: isClock ? [0, 0, 0] : [r(base.pos[0], 2), r(base.pos[1], 4), r(base.pos[2], 2)],
+    yaw: isClock ? 0 : r(base.yaw, 12),
+    selected,
+    // compasses don't depend on time of day
+    day_time: isCompass || base.dayTime === null ? null : r(base.dayTime, 375),
+    day: isCompass ? null : base.day,
+    spawn: isClock ? null : base.spawn,
+    last_death: isClock ? null : base.lastDeath,
   };
 }

@@ -6,6 +6,7 @@ import com.google.gson.JsonNull;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import dev.xcrafttm.mcmanager.bukkit.modern.Modern;
+import dev.xcrafttm.mcmanager.common.BridgeError;
 import dev.xcrafttm.mcmanager.common.BridgeServer;
 import org.bukkit.BanList;
 import org.bukkit.Bukkit;
@@ -27,17 +28,29 @@ import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.Callable;
+import java.util.concurrent.ConcurrentHashMap;
 
 final class BukkitHandler implements BridgeServer.Handler {
     private final McManagerBukkit plugin;
     private final Control control;
-    private volatile long lastSave;
+    /** When each player was last saved for a read (see {@link #save}). */
+    private final Map<UUID, Long> lastSave = new ConcurrentHashMap<>();
+    /** A player's respawn point, kept for a moment: asking the server can load a chunk. {time, location or null} */
+    private final Map<UUID, Object[]> bedSpawns = new ConcurrentHashMap<>();
+    private static final long BED_SPAWN_MS = 15_000;
 
     BukkitHandler(McManagerBukkit plugin) {
         this.plugin = plugin;
         this.control = new Control(plugin);
+    }
+
+    /** A player left: nothing kept about them here is needed any more. */
+    void forget(UUID player) {
+        lastSave.remove(player);
+        bedSpawns.remove(player);
     }
 
     @Override
@@ -48,7 +61,7 @@ final class BukkitHandler implements BridgeServer.Handler {
             case "info":
                 return Sync.global(plugin, this::info);
             case "players":
-                return Sync.global(plugin, this::players);
+                return Sync.global(plugin, () -> players(req.has("minimal") && req.get("minimal").getAsBoolean()));
             case "player":
                 return withPlayer(req, this::player);
             case "player.update":
@@ -102,7 +115,7 @@ final class BukkitHandler implements BridgeServer.Handler {
             case "registry.enchantments":
                 return Sync.global(plugin, this::enchantments);
             default:
-                throw new IllegalArgumentException("unknown request type " + type);
+                throw BridgeError.unsupported("unknown request type " + type);
         }
     }
 
@@ -219,8 +232,11 @@ final class BukkitHandler implements BridgeServer.Handler {
             j.addProperty("storm", w.hasStorm());
             j.addProperty("thunder", w.isThundering());
             j.addProperty("difficulty", w.getDifficulty().name().toLowerCase(Locale.ROOT));
-            j.addProperty("loaded_chunks", w.getLoadedChunks().length);
-            j.addProperty("entities", w.getEntities().size());
+            // Folia: a world's chunks and entities belong to its regions, not to the thread that answers here
+            if (!Sync.FOLIA) {
+                j.addProperty("loaded_chunks", w.getLoadedChunks().length);
+                j.addProperty("entities", w.getEntities().size());
+            }
             Location spawn = w.getSpawnLocation();
             j.add("spawn", pos(spawn));
             try {
@@ -317,9 +333,24 @@ final class BukkitHandler implements BridgeServer.Handler {
         return o;
     }
 
-    private JsonObject players() {
+    private JsonObject positionSummary(Player p) {
+        JsonObject o = new JsonObject();
+        o.addProperty("uuid", p.getUniqueId().toString());
+        o.addProperty("dimension", dimension(p.getWorld()));
+        Location l = p.getLocation();
+        o.add("pos", pos(l));
+        o.addProperty("yaw", l.getYaw());
+        return o;
+    }
+
+    private JsonObject players(boolean minimal) {
         JsonObject o = new JsonObject();
         JsonArray list = new JsonArray();
+        if (minimal) {
+            for (Player p : Bukkit.getOnlinePlayers()) list.add(positionSummary(p));
+            o.add("players", list);
+            return o;
+        }
         for (Player p : Bukkit.getOnlinePlayers()) list.add(summary(p));
         o.add("players", list);
         o.add("server", serverInfo());
@@ -379,11 +410,7 @@ final class BukkitHandler implements BridgeServer.Handler {
         o.add("effects", effects);
         o.add("attributes", attributes(p));
 
-        Location bed = null;
-        try {
-            bed = p.getBedSpawnLocation();
-        } catch (Throwable ignored) {
-        }
+        Location bed = bedSpawn(p);
         o.add("respawn", bed == null ? JsonNull.INSTANCE : location(bed));
         Location death = optional(() -> Modern.lastDeath(p), null);
         o.add("last_death", death == null ? JsonNull.INSTANCE : location(death));
@@ -413,6 +440,21 @@ final class BukkitHandler implements BridgeServer.Handler {
         Integer recipes = optional(() -> Modern.recipeCount(p), null);
         if (recipes != null) o.addProperty("recipe_count", recipes);
         return o;
+    }
+
+    /** The panel polls a watched player every second; the respawn point changes a lot less often. */
+    @SuppressWarnings("deprecation")
+    private Location bedSpawn(Player p) {
+        long now = System.currentTimeMillis();
+        Object[] cached = bedSpawns.get(p.getUniqueId());
+        if (cached != null && now - (Long) cached[0] < BED_SPAWN_MS) return (Location) cached[1];
+        Location bed = null;
+        try {
+            bed = p.getBedSpawnLocation();
+        } catch (Throwable ignored) {
+        }
+        bedSpawns.put(p.getUniqueId(), new Object[] {now, bed});
+        return bed;
     }
 
     private static void put(JsonObject o, String key, ItemStack item) {
@@ -537,13 +579,25 @@ final class BukkitHandler implements BridgeServer.Handler {
         return type;
     }
 
+    /** A teleport the panel asked for: it also moves a frozen player (see {@link Events}). */
     private void teleport(Player p, Location target) {
-        if (Sync.FOLIA) Modern.teleportAsync(p, target);
-        else p.teleport(target);
+        UUID id = p.getUniqueId();
+        if (Sync.FOLIA) {
+            // happens later, on the target's region
+            plugin.ownTeleports.put(id, System.currentTimeMillis() + 5000);
+            Modern.teleportAsync(p, target);
+            return;
+        }
+        plugin.ownTeleports.put(id, System.currentTimeMillis() + 5000);
+        try {
+            p.teleport(target);
+        } finally {
+            plugin.ownTeleports.remove(id);
+        }
     }
 
     private static void requireOffhand() {
-        if (!Version.atLeast(1, 9)) throw new IllegalArgumentException("there is no off-hand before 1.9");
+        if (!Version.atLeast(1, 9)) throw BridgeError.unsupported("there is no off-hand before 1.9");
     }
 
     private void setSlot(Player p, String slot, ItemStack item) {
@@ -641,7 +695,7 @@ final class BukkitHandler implements BridgeServer.Handler {
                     break;
                 }
                 default:
-                    throw new IllegalArgumentException("unknown inventory op");
+                    throw BridgeError.unsupported("unknown inventory op");
             }
         }
         p.updateInventory();
@@ -663,9 +717,11 @@ final class BukkitHandler implements BridgeServer.Handler {
         Player p = Bukkit.getPlayer(uuid);
         if (p == null) return new JsonObject();
         boolean force = req.has("force") && req.get("force").getAsBoolean();
-        // reads save at most every 2 s; edits (force) always save
-        if (!force && System.currentTimeMillis() - lastSave < 2000) return new JsonObject();
-        lastSave = System.currentTimeMillis();
+        // reads save a player at most every 2 s; edits (force) always save
+        long now = System.currentTimeMillis();
+        Long last = lastSave.get(uuid);
+        if (!force && last != null && now - last < 2000) return new JsonObject();
+        lastSave.put(uuid, now);
         Sync.entity(plugin, p, () -> {
             p.saveData();
             saveStatsAndAdvancements(p);
@@ -743,6 +799,7 @@ final class BukkitHandler implements BridgeServer.Handler {
             return null;
         });
         plugin.getLogger().info("[Panel] " + name + " -> " + p.getName() + ": " + message);
+        if (plugin.privateChat != null) plugin.privateChat.contacted(uuid);
         plugin.chat.add("private_out", null, name, message, component, uuid, p.getName());
         return new JsonObject();
     }
@@ -870,27 +927,48 @@ final class BukkitHandler implements BridgeServer.Handler {
         pregenDone.set(0);
         pregenError = null;
         pregenRunning = true;
-        boolean paper = hasAsyncChunks(w);
-        if (paper) {
-            for (int i = 0; i < 8; i++) nextAsyncChunk(w, queue);
-        } else {
-            // Spigot: a few chunks per tick on the main thread
-            new BukkitRunnable() {
-                @Override
-                public void run() {
-                    for (int i = 0; i < 4 && !queue.isEmpty(); i++) {
-                        int[] c = queue.poll();
-                        w.loadChunk(c[0], c[1], true);
-                        pregenDone.incrementAndGet();
+        boolean started = false;
+        try {
+            if (hasAsyncChunks(w)) {
+                for (int i = 0; i < 8; i++) nextAsyncChunk(w, queue);
+            } else {
+                // Spigot: a few chunks per tick on the main thread
+                new BukkitRunnable() {
+                    @Override
+                    public void run() {
+                        try {
+                            for (int i = 0; i < 4 && !queue.isEmpty(); i++) {
+                                int[] c = queue.poll();
+                                w.loadChunk(c[0], c[1], true);
+                                pregenDone.incrementAndGet();
+                            }
+                        } catch (Throwable e) {
+                            cancel();
+                            abortPregen(queue, e);
+                            return;
+                        }
+                        if (queue.isEmpty()) {
+                            cancel();
+                            finishPregen(w);
+                        }
                     }
-                    if (queue.isEmpty()) {
-                        cancel();
-                        finishPregen(w);
-                    }
-                }
-            }.runTaskTimer(plugin, 1L, 1L);
+                }.runTaskTimer(plugin, 1L, 1L);
+            }
+            started = true;
+        } finally {
+            // nothing was scheduled: without this every later request would only see "running"
+            if (!started) pregenRunning = false;
         }
         return pregenStatus();
+    }
+
+    /** Stops a run that can't go on (the world was unloaded, the server is stopping). */
+    private void abortPregen(java.util.ArrayDeque<int[]> queue, Throwable e) {
+        synchronized (queue) {
+            queue.clear();
+        }
+        if (pregenError == null) pregenError = String.valueOf(e.getMessage() != null ? e.getMessage() : e);
+        pregenRunning = false;
     }
 
     private static boolean hasAsyncChunks(World w) {
@@ -911,26 +989,31 @@ final class BukkitHandler implements BridgeServer.Handler {
             if (pregenDone.get() >= pregenTotal && pregenRunning) finishPregen(w);
             return;
         }
-        Modern.chunkAsync(w, c[0], c[1]).whenComplete((chunk, err) -> {
-            if (err != null && pregenError == null) pregenError = String.valueOf(err.getMessage());
-            pregenDone.incrementAndGet();
-            nextAsyncChunk(w, queue);
-        });
+        try {
+            Modern.chunkAsync(w, c[0], c[1]).whenComplete((chunk, err) -> {
+                if (err != null && pregenError == null) pregenError = String.valueOf(err.getMessage());
+                pregenDone.incrementAndGet();
+                nextAsyncChunk(w, queue);
+            });
+        } catch (Throwable e) {
+            abortPregen(queue, e);
+        }
     }
 
     private synchronized void finishPregen(World w) {
         if (!pregenRunning) return;
-        pregenRunning = false;
-        // write the new chunks to the region files right away (Folia saves on its own schedule)
         try {
+            // write the new chunks to the region files right away (Folia saves on its own schedule)
             if (!Sync.FOLIA) Sync.global(plugin, () -> {
                 w.save();
                 return null;
             });
+            plugin.getLogger().info("Pre-generated " + pregenTotal + " chunks around the spawn of " + w.getName() + " for the panel map.");
         } catch (Throwable e) {
             plugin.getLogger().fine("could not save after pre-generating: " + e);
+        } finally {
+            pregenRunning = false;
         }
-        plugin.getLogger().info("Pre-generated " + pregenTotal + " chunks around the spawn of " + w.getName() + " for the panel map.");
     }
 
     // ---------------------------------------------------------------- actions
@@ -947,21 +1030,19 @@ final class BukkitHandler implements BridgeServer.Handler {
 
         switch (action) {
             case "ban": {
-                if (name == null) throw new IllegalArgumentException("player has no known name");
                 Date expires = has(a, "duration_minutes") ? new Date(System.currentTimeMillis() + a.get("duration_minutes").getAsLong() * 60_000L) : null;
                 final String n = name;
                 return Sync.global(plugin, () -> {
-                    Bukkit.getBanList(BanList.Type.NAME).addBan(n, reason == null ? "Banned by an operator." : reason, expires, "Panel");
+                    ban(uuid, n, reason == null ? "Banned by an operator." : reason, expires);
                     Player p = Bukkit.getPlayer(uuid);
                     if (p != null) kick(p, reason == null ? "You are banned from this server." : reason);
                     return new JsonObject();
                 });
             }
             case "unban": {
-                if (name == null) throw new IllegalArgumentException("player has no known name");
                 final String n = name;
                 return Sync.global(plugin, () -> {
-                    Bukkit.getBanList(BanList.Type.NAME).pardon(n);
+                    unban(uuid, n);
                     return new JsonObject();
                 });
             }
@@ -999,7 +1080,9 @@ final class BukkitHandler implements BridgeServer.Handler {
                     if (addr == null) throw new IllegalStateException("player has no address");
                     String ip = addr.getAddress().getHostAddress();
                     Sync.global(plugin, () -> {
-                        Bukkit.getBanList(BanList.Type.IP).addBan(ip, reason == null ? "Banned by an operator." : reason, null, "Panel");
+                        if (Bukkit.getBanList(BanList.Type.IP).addBan(ip, reason == null ? "Banned by an operator." : reason, null, "Panel") == null) {
+                            throw new IllegalStateException("the server did not create the ban");
+                        }
                         return null;
                     });
                     kick(online, reason == null ? "You are banned from this server." : reason);
@@ -1052,10 +1135,44 @@ final class BukkitHandler implements BridgeServer.Handler {
                     break;
                 }
                 default:
-                    throw new IllegalArgumentException("unsupported action " + action);
+                    throw BridgeError.unsupported("unsupported action " + action);
             }
             return new JsonObject();
         });
+    }
+
+    /**
+     * Bans by the profile's uuid where the API has profile bans (1.20.1+), by name before. Says so
+     * when the server made no ban (a name it can't resolve), instead of reporting success.
+     */
+    @SuppressWarnings("deprecation")
+    private static void ban(UUID uuid, String name, String reason, Date expires) {
+        if (Version.atLeast(1, 20, 1)) {
+            try {
+                if (!Modern.banProfile(uuid, name, reason, expires, "Panel")) throw new IllegalStateException("the server did not create the ban");
+                return;
+            } catch (LinkageError e) {
+                // a server without the profile ban list after all: by name
+            }
+        }
+        if (name == null) throw new IllegalArgumentException("player has no known name");
+        if (Bukkit.getBanList(BanList.Type.NAME).addBan(name, reason, expires, "Panel") == null) {
+            throw new IllegalStateException("the server did not create the ban (it doesn't know a player named " + name + ")");
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private static void unban(UUID uuid, String name) {
+        if (Version.atLeast(1, 20, 1)) {
+            try {
+                Modern.pardonProfile(uuid, name);
+                return;
+            } catch (LinkageError e) {
+                // by name
+            }
+        }
+        if (name == null) throw new IllegalArgumentException("player has no known name");
+        Bukkit.getBanList(BanList.Type.NAME).pardon(name);
     }
 
     @SuppressWarnings("deprecation")

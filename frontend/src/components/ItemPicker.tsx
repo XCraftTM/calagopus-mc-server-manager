@@ -3,11 +3,15 @@ import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import { Text } from '@mantine/core';
 import { useQuery } from '@tanstack/react-query';
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { httpErrorToHuman } from '@/api/axios.ts';
 import Button from '@/elements/buttons/Button.tsx';
+import Alert from '@/elements/feedback/Alert.tsx';
+import Spinner from '@/elements/feedback/Spinner.tsx';
 import TextInput from '@/elements/input/TextInput.tsx';
 import Group from '@/elements/layout/Group.tsx';
 import { Modal } from '@/elements/modals/Modal.tsx';
 import { api, qk } from '../lib/api.ts';
+import { isSubmitEnter } from '../lib/browser.ts';
 import { idPath, itemName, useGameLang } from '../lib/gameData.ts';
 import { useServerUuid } from '../lib/hooks.ts';
 import { useExtTranslations } from '../translations.ts';
@@ -73,10 +77,11 @@ export default function ItemPicker({
   const lang = useGameLang();
   const [query, setQuery] = useState('');
   const [hover, setHover] = useState<{ id: string; x: number; y: number } | null>(null);
+  const [limit, setLimit] = useState(180);
   const grid = useRef<HTMLDivElement>(null);
   const [observer, setObserver] = useState<IntersectionObserver | null>(null);
 
-  const { data: ids } = useQuery({
+  const { data: ids, isLoading, error } = useQuery({
     queryKey: qk(server, 'item-ids'),
     queryFn: () => api.itemIds(server),
     staleTime: Infinity,
@@ -89,7 +94,12 @@ export default function ItemPicker({
       return;
     }
     setQuery('');
+    setLimit(180);
   }, [opened]);
+
+  useEffect(() => {
+    setLimit(180);
+  }, [query]);
 
   // one observer for all cells, rooted in the scrolling grid
   useEffect(() => {
@@ -141,7 +151,7 @@ export default function ItemPicker({
         value={query}
         onChange={(e) => setQuery(e.currentTarget.value)}
         onKeyDown={(e) => {
-          if (e.key === 'Enter' && list.length > 0) pick(list[0].id);
+          if (isSubmitEnter(e) && list.length > 0) pick(list[0].id);
         }}
         data-autofocus
       />
@@ -155,11 +165,25 @@ export default function ItemPicker({
           </Button>
         )}
       </Group>
-      <div ref={grid} className='mcm-picker-grid' onScroll={() => setHover(null)}>
-        {list.map((o) => (
-          <Cell key={o.id} id={o.id} selected={o.id === value} observer={observer} onPick={pick} onHover={setHover} />
-        ))}
-        {ids && list.length === 0 && (
+      <div
+        ref={grid}
+        className='mcm-picker-grid'
+        onScroll={(e) => {
+          setHover(null);
+          const el = e.currentTarget;
+          if (limit < list.length && el.scrollTop + el.clientHeight >= el.scrollHeight - 240) {
+            setLimit((n) => Math.min(list.length, n + 180));
+          }
+        }}
+      >
+        {isLoading && <Spinner.Centered />}
+        {error && <Alert color='red'>{httpErrorToHuman(error)}</Alert>}
+        {!isLoading &&
+          !error &&
+          list.slice(0, limit).map((o) => (
+            <Cell key={o.id} id={o.id} selected={o.id === value} observer={observer} onPick={pick} onHover={setHover} />
+          ))}
+        {!isLoading && !error && ids && list.length === 0 && (
           <Text size='sm' c='dimmed' p='sm'>
             {t('builder.noItems', {})}
           </Text>

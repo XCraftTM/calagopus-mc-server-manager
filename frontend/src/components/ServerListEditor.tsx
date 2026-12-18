@@ -27,6 +27,7 @@ import Tooltip from '@/elements/overlays/Tooltip.tsx';
 import { useKeyboardShortcut } from '@/plugins/quick-actions/useKeyboardShortcuts.ts';
 import { useToast } from '@/providers/ToastProvider.tsx';
 import { configsApi, qk } from '../lib/api.ts';
+import { isSubmitEnter } from '../lib/browser.ts';
 import { useCan, useServerUuid } from '../lib/hooks.ts';
 import type { ServerListEntry, ServerListKind } from '../lib/types.ts';
 import { useExtTranslations } from '../translations.ts';
@@ -39,6 +40,12 @@ export const LIST_FILES: Record<string, ServerListKind> = {
   'banned-players.json': 'banned_players',
   'banned-ips.json': 'banned_ips',
   'usercache.json': 'usercache',
+  // Pumpkin keeps them in data/
+  'data/ops.json': 'ops',
+  'data/whitelist.json': 'whitelist',
+  'data/banned-players.json': 'banned_players',
+  'data/banned-ips.json': 'banned_ips',
+  'data/usercache.json': 'usercache',
 };
 
 /** `2026-10-15 14:03:00 +0200`, the date format of the game's ban lists (local time). */
@@ -123,7 +130,7 @@ function AddForm({
         placeholder={kind === 'banned_ips' ? '203.0.113.7' : 'Steve'}
         value={who}
         onChange={(e) => setWho(e.currentTarget.value)}
-        onKeyDown={(e) => e.key === 'Enter' && void add()}
+        onKeyDown={(e) => isSubmitEnter(e) && void add()}
       />
       {kind === 'ops' && (
         <>
@@ -191,10 +198,10 @@ export default function ServerListEditor({ path, onText }: { path: string; onTex
   const [entries, setEntries] = useState<ServerListEntry[]>([]);
   const [filter, setFilter] = useState('');
   const [saving, setSaving] = useState(false);
+  const [stale, setStale] = useState(false);
+  const loadedSha = useRef<string | null>(null);
+  const loadedEntries = useRef('[]');
   const saveRef = useRef<() => Promise<void>>(async () => undefined);
-  useEffect(() => {
-    if (data) setEntries(data.entries);
-  }, [data]);
 
   const kind = data?.kind ?? LIST_FILES[path];
   const moderation = kind !== 'usercache';
@@ -202,7 +209,29 @@ export default function ServerListEditor({ path, onText }: { path: string; onTex
   const running = !!data?.running;
   // a running game can't change an entry in place: only add and remove there
   const fieldsLocked = !writable || running;
-  const dirty = !!data && JSON.stringify(entries) !== JSON.stringify(data.entries);
+  const dirty = loadedSha.current !== null && JSON.stringify(entries) !== loadedEntries.current;
+  const dirtyRef = useRef(false);
+  dirtyRef.current = dirty;
+
+  useEffect(() => {
+    if (!data) return;
+    if (loadedSha.current !== null && dirtyRef.current) {
+      if (data.sha256 !== loadedSha.current) setStale(true);
+      return;
+    }
+    loadedSha.current = data.sha256;
+    loadedEntries.current = JSON.stringify(data.entries);
+    setEntries(data.entries);
+    setStale(false);
+  }, [data]);
+
+  const reloadFromServer = () => {
+    if (!data) return;
+    loadedSha.current = data.sha256;
+    loadedEntries.current = JSON.stringify(data.entries);
+    setEntries(data.entries);
+    setStale(false);
+  };
 
   const shown = useMemo(() => {
     const q = filter.trim().toLowerCase();
@@ -214,8 +243,10 @@ export default function ServerListEditor({ path, onText }: { path: string; onTex
     if (!data || !dirty) return;
     setSaving(true);
     try {
-      const r = await configsApi.saveList(server, path, entries, data.sha256);
+      const r = await configsApi.saveList(server, path, entries, loadedSha.current ?? data.sha256);
       addToast(r.channel === 'game' ? t('lists.appliedLive', {}) : t('lists.savedFile', {}), 'success');
+      loadedSha.current = null;
+      setStale(false);
       await client.invalidateQueries({ queryKey: key });
       client.invalidateQueries({ queryKey: qk(server, 'players') });
     } catch (e) {
@@ -250,6 +281,16 @@ export default function ServerListEditor({ path, onText }: { path: string; onTex
 
   return (
     <Stack>
+      {stale && (
+        <Alert color='yellow'>
+          <Group justify='space-between' gap='sm'>
+            <Text size='sm'>{t('common.changedOnDisk', {})}</Text>
+            <Button size='xs' variant='light' color='yellow' onClick={reloadFromServer}>
+              {t('common.reload', {})}
+            </Button>
+          </Group>
+        </Alert>
+      )}
       <Group justify='space-between'>
         <Group gap='xs' className='min-w-0'>
           <Text fw={700} ff='monospace' className='break-all'>
@@ -442,7 +483,7 @@ export default function ServerListEditor({ path, onText }: { path: string; onTex
             >
               {t('common.save', {})}
             </Button>
-            <Button variant='default' disabled={!dirty || saving} onClick={() => setEntries(data.entries)}>
+            <Button variant='default' disabled={!dirty || saving} onClick={reloadFromServer}>
               {t('common.reset', {})}
             </Button>
           </Group>

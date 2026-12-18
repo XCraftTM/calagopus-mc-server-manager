@@ -15,7 +15,7 @@ import ConfirmationModal from '@/elements/modals/ConfirmationModal.tsx';
 import { Modal } from '@/elements/modals/Modal.tsx';
 import { useServerCan } from '@/plugins/usePermissions.ts';
 import { useToast } from '@/providers/ToastProvider.tsx';
-import { contentApi, qk } from '../../lib/api.ts';
+import { contentApi, httpStatus, qk } from '../../lib/api.ts';
 import { useServerUuid } from '../../lib/hooks.ts';
 import { useExtTranslations } from '../../translations.ts';
 import { ChangelogButton } from './Changelog.tsx';
@@ -55,8 +55,8 @@ export function ModpackInstallModal({ target, onClose }: { target: InstallTarget
       onClose(true);
     } catch (e) {
       const msg = httpErrorToHuman(e);
-      // made for another version or loader: ask before installing anyway
-      if (/change the server's version/.test(msg)) setMismatch(msg);
+      // 412: made for another version or loader. Ask before installing anyway.
+      if (httpStatus(e) === 412) setMismatch(msg);
       else addToast(msg, 'error');
     } finally {
       setBusy(false);

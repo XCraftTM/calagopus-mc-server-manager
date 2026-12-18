@@ -12,18 +12,41 @@ import { useCan, useOverview, useServerUuid } from '../lib/hooks.ts';
 import type { Overview } from '../lib/types.ts';
 import { useExtTranslations } from '../translations.ts';
 
-/** Closed in this page load (also when cookies are blocked). */
+/** Closed in this page load (also when the browser's storage is blocked). */
 const hidden = new Set<string>();
-const COOKIE = 'mcm_plugin_banner';
+const STORE = 'mcm_plugin_banner';
+/** Where the closed banners were kept before: a cookie, sent along with every request to the panel. */
+const OLD_COOKIE = 'mcm_plugin_banner';
 
-/** Closed banners, in a cookie without expiry: it lasts until the browser closes, in every tab. */
-function dismissed(): string[] {
-  const raw = document.cookie
-    .split('; ')
-    .find((c) => c.startsWith(`${COOKIE}=`))
-    ?.slice(COOKIE.length + 1);
+/** Takes the closed banners of the old cookie over once and deletes the cookie. */
+function migrateCookie() {
+  let cookie: string | undefined;
   try {
-    return raw ? decodeURIComponent(raw).split(',') : [];
+    cookie = document.cookie.split('; ').find((c) => c.startsWith(`${OLD_COOKIE}=`));
+  } catch {
+    return;
+  }
+  if (cookie === undefined) return;
+  try {
+    const old = decodeURIComponent(cookie.slice(OLD_COOKIE.length + 1)).split(',').filter(Boolean);
+    if (old.length > 0 && localStorage.getItem(STORE) === null) localStorage.setItem(STORE, JSON.stringify(old));
+  } catch {
+    // unreadable, or no storage: the banners show again once
+  }
+  document.cookie = `${OLD_COOKIE}=; path=/; Max-Age=0; SameSite=Lax`;
+}
+
+let migrated = false;
+
+/** Closed banners, in the browser's local storage (never sent to the server). */
+function dismissed(): string[] {
+  if (!migrated) {
+    migrated = true;
+    migrateCookie();
+  }
+  try {
+    const list: unknown = JSON.parse(localStorage.getItem(STORE) ?? '[]');
+    return Array.isArray(list) ? list.filter((k): k is string => typeof k === 'string') : [];
   } catch {
     return [];
   }
@@ -49,7 +72,7 @@ function isOutdated(data: Overview) {
  * While the plugin is missing, not running or outdated, asks every few seconds whether it answers
  * now (installed and restarted, updated, server back up) and reloads the page's data when it does.
  */
-function usePluginWatch(server: string, data: Overview | undefined) {
+function usePluginWatch(server: string, data: Overview | undefined, allowed: boolean) {
   const client = useQueryClient();
   const info = data?.info;
   const outdated = !!data && isOutdated(data);
@@ -57,7 +80,8 @@ function usePluginWatch(server: string, data: Overview | undefined) {
   const { data: status } = useQuery({
     queryKey: qk(server, 'plugin-status'),
     queryFn: () => api.pluginStatus(server),
-    enabled: waiting,
+    // the status route needs the plugin permission: others would only collect refusals
+    enabled: waiting && allowed,
     refetchInterval: outdated ? 10_000 : 5_000,
     refetchIntervalInBackground: false,
     staleTime: 0,
@@ -88,7 +112,7 @@ function usePluginWatch(server: string, data: Overview | undefined) {
   }, [status]);
 }
 
-/** Explains what live data adds and offers to install the helper plugin; can be closed until the browser closes. */
+/** Explains what live data adds and offers to install the helper plugin; can be closed. */
 export default function PluginBanner({ compact = false }: { compact?: boolean }) {
   const { t } = useExtTranslations();
   const server = useServerUuid();
@@ -98,19 +122,23 @@ export default function PluginBanner({ compact = false }: { compact?: boolean })
   const { addToast } = useToast();
   const [installing, setInstalling] = useState(false);
   const [, rerender] = useState(0);
-  // closed banners stay closed until the browser closes (per server; a newer plugin version shows again)
+  // closed banners stay closed (per server; a newer plugin version shows again)
   const dismiss = (variant: string) => {
     const key = dismissKey(server, variant);
     hidden.add(key);
     const keys = [...new Set([...dismissed(), key])].slice(-50);
-    document.cookie = `${COOKIE}=${encodeURIComponent(keys.join(','))}; path=/; SameSite=Lax`;
+    try {
+      localStorage.setItem(STORE, JSON.stringify(keys));
+    } catch {
+      // storage blocked: closed for this page load
+    }
     rerender((n) => n + 1);
   };
   const closed = (variant: string) => {
     const key = dismissKey(server, variant);
     return hidden.has(key) || dismissed().includes(key);
   };
-  usePluginWatch(server, data);
+  usePluginWatch(server, data, can.plugin);
 
   if (!data) return null;
   const info = data.info;

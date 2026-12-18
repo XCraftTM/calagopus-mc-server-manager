@@ -30,7 +30,9 @@ import java.util.logging.Logger;
  *
  * <p>Protocol: one JSON object per line. The server greets with {@code {"hello": {...}}}, requests
  * carry {@code id} and {@code type}, responses echo the {@code id} with {@code ok} and either
- * {@code data} or {@code error}.
+ * {@code data} or {@code error} (with a {@code code} where the panel has to tell errors apart, see
+ * {@link BridgeError}). A request may say how long the panel waits for it ({@code timeout_ms}, see
+ * {@link Budget}).
  */
 public final class BridgeServer {
     public static final int PROTOCOL = 1;
@@ -209,7 +211,14 @@ public final class BridgeServer {
                         JsonObject request = Json.parse(raw).getAsJsonObject();
                         if (request.has("id")) response.add("id", request.get("id"));
                         String type = request.has("type") ? request.get("type").getAsString() : "";
-                        JsonElement data = handler.handle(type, request);
+                        JsonElement data;
+                        // how long this request may wait for the server thread (the panel's `timeout_ms`)
+                        Budget.begin(request);
+                        try {
+                            data = handler.handle(type, request);
+                        } finally {
+                            Budget.end();
+                        }
                         response.addProperty("ok", true);
                         if (data != null) response.add("data", data);
                     } catch (Throwable e) {
@@ -219,6 +228,7 @@ public final class BridgeServer {
                             logger.log(Level.WARNING, "bridge request failed", e);
                         }
                         response.addProperty("error", message);
+                        if (e instanceof BridgeError) response.addProperty("code", ((BridgeError) e).code);
                     }
                     try {
                         write(output, writeLock, response);

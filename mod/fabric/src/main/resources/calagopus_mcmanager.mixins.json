@@ -1,6 +1,7 @@
 {
-  "required": true,
+  "required": false,
   "package": "dev.xcrafttm.mcmanager.fabric.mixin",
+  "plugin": "dev.xcrafttm.mcmanager.fabric.HookCheck",
   "compatibilityLevel": "JAVA_${java}",
   "server": [
     "CommandsMixin",
@@ -9,6 +10,6 @@
     "PlayerListMixin"
   ],
   "injectors": {
-    "defaultRequire": 1
+    "defaultRequire": 0
   }
 }

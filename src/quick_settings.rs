@@ -1,4 +1,5 @@
-//! Quick settings: the commonly changed `server.properties` keys and game rules.
+//! Quick settings: the commonly changed `server.properties` keys and game rules. On Pumpkin the
+//! same keys are read from and written to `pumpkin.toml` (see [`crate::pumpkin`]).
 //!
 //! Properties are edited in place (comments and order stay). Game rules live in different places
 //! per version: `level.dat` `Data.GameRules` (strings, camelCase names) up to 1.21.10, `level.dat`
@@ -8,7 +9,7 @@
 
 use crate::{
     ctx::Ctx,
-    mc::{fs::ServerFs, world},
+    mc::fs::ServerFs,
     nbt::{self, Compound, CompoundExt, Tag},
 };
 use indexmap::IndexMap;
@@ -142,11 +143,11 @@ enum RuleStore {
     SavedData,
 }
 
-const MAX_PROPERTIES: u64 = 256 * 1024;
 const MAX_NBT: u64 = 16 * 1024 * 1024;
 
 pub(crate) async fn running(ctx: &Ctx) -> bool {
-    matches!(ctx.client.get_servers_server(ctx.uuid()).await, Ok(s) if matches!(s.state, wings_api::ServerState::Running | wings_api::ServerState::Starting))
+    // Stopping also counts as running so offline file edits aren't overwritten by the final save.
+    matches!(ctx.client.get_servers_server(ctx.uuid()).await, Ok(s) if !matches!(s.state, wings_api::ServerState::Offline))
 }
 
 fn level_dir(props: &IndexMap<String, String>) -> String {
@@ -155,9 +156,13 @@ fn level_dir(props: &IndexMap<String, String>) -> String {
 
 async fn read_nbt(fs: &dyn ServerFs, path: &str) -> anyhow::Result<Option<(Compound, nbt::Compression)>> {
     let Some(bytes) = fs.read(path, MAX_NBT).await? else { return Ok(None) };
-    let compression = nbt::detect_compression(&bytes);
-    let (_, root) = nbt::read_root(&bytes)?;
-    Ok(Some((root, compression)))
+    let res = tokio::task::spawn_blocking(move || -> anyhow::Result<(Compound, nbt::Compression)> {
+        let compression = nbt::detect_compression(&bytes);
+        let (_, root) = nbt::read_root_with_limit(&bytes, MAX_NBT, 64 * 1024 * 1024)?;
+        Ok((root, compression))
+    })
+    .await??;
+    Ok(Some(res))
 }
 
 /// Where this world keeps its game rules, and their current values by the world's names.
@@ -247,8 +252,8 @@ pub async fn read(ctx: &Ctx) -> anyhow::Result<QuickSettings> {
         return Ok(QuickSettings { running: running(ctx).await, live: None, properties, game_rules: Vec::new(), proxy: Some(proxy) });
     }
     let fs: &dyn ServerFs = &ctx.fs;
-    let text = crate::mc::fs::read_string(fs, "server.properties", MAX_PROPERTIES).await?.unwrap_or_default();
-    let props = world::parse_properties(&text);
+    let settings = crate::pumpkin::Settings::load(fs).await?;
+    let props = settings.map();
     let properties = PROPERTIES
         .iter()
         .filter_map(|(key, kind)| props.get(*key).map(|v| Property { key: key.to_string(), kind: *kind, value: by_name(key, v) }))
@@ -402,8 +407,8 @@ pub async fn write(ctx: &Ctx, patch: &QuickPatch) -> anyhow::Result<QuickResult>
     let mut result = QuickResult::default();
     let mut commands = Vec::new();
 
-    let text = crate::mc::fs::read_string(fs, "server.properties", MAX_PROPERTIES).await?.unwrap_or_default();
-    let props = world::parse_properties(&text);
+    let settings = crate::pumpkin::Settings::load(fs).await?;
+    let props = settings.map();
 
     if !patch.properties.is_empty() {
         let mut changes = IndexMap::new();
@@ -437,7 +442,8 @@ pub async fn write(ctx: &Ctx, patch: &QuickPatch) -> anyhow::Result<QuickResult>
         }
         if !changes.is_empty() {
             let file: IndexMap<String, String> = changes.iter().map(|(k, v)| (k.clone(), as_file_value(k, v, props.get(k)))).collect();
-            fs.write("server.properties", set_properties(&text, &file).into_bytes()).await?;
+            settings.save(fs, &file).await?;
+            ctx.invalidate();
         }
     }
 
@@ -541,7 +547,7 @@ mod tests {
             out,
             "#Minecraft server properties\nmotd=\\u00A7aH\\u00E4llo\\: world\ndifficulty=hard\npvp=true\nmax-players=50\n"
         );
-        let parsed = world::parse_properties(&out);
+        let parsed = crate::mc::world::parse_properties(&out);
         assert_eq!(parsed["motd"], "§aHällo: world");
     }
 }

@@ -87,7 +87,36 @@ pub async fn installed(fs: &dyn ServerFs) -> Option<Installed> {
     fs::read_json(fs, STATE).await
 }
 
-/// A relative path inside the server, without tricks.
+/// Returned when a modpack version does not match this server's Minecraft version or loader
+/// (mapped to HTTP 412 so the frontend prompts before retrying with `force: true`).
+#[derive(Debug)]
+pub struct IncompatibleVersionError(pub String);
+
+impl std::fmt::Display for IncompatibleVersionError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for IncompatibleVersionError {}
+
+/// Root-level server files a modpack must never overwrite.
+const PROTECTED_ROOT_FILES: &[&str] = &[
+    "server.properties",
+    "eula.txt",
+    "ops.json",
+    "whitelist.json",
+    "banned-players.json",
+    "banned-ips.json",
+    "usercache.json",
+    "bukkit.yml",
+    "spigot.yml",
+    "velocity.toml",
+    "waterfall.yml",
+    "bungee.yml",
+];
+
+/// A relative path inside the server, without tricks or server-critical files.
 fn safe_path(p: &str) -> Option<String> {
     let p = p.replace('\\', "/");
     if p.is_empty() || p.starts_with('/') || p.len() > 300 {
@@ -97,7 +126,25 @@ fn safe_path(p: &str) -> Option<String> {
     if parts.iter().any(|s| s.is_empty() || *s == "." || *s == ".." || s.contains('\0')) || parts[0] == ".mcmanager" {
         return None;
     }
-    Some(parts.join("/"))
+    let joined = parts.join("/");
+    if is_protected(&joined) {
+        return None;
+    }
+    Some(joined)
+}
+
+fn is_protected(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    if !lower.contains('/')
+        && (PROTECTED_ROOT_FILES.contains(&lower.as_str())
+            || lower.ends_with(".jar")
+            || lower.ends_with(".sh")
+            || lower.ends_with(".bat"))
+    {
+        return true;
+    }
+    let file = lower.rsplit('/').next().unwrap_or_default();
+    file.starts_with("calagopusmcmanager") && file.ends_with(".jar")
 }
 
 fn split(path: &str) -> (&str, &str) {
@@ -135,8 +182,8 @@ async fn unpack(ctx: &Ctx, dir: &str, file: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Moves everything in `from` into `to`, replacing files that exist (folders are merged).
-/// Returns the paths written (below `to`).
+/// Moves files in `from` into `to`, replacing files that exist and recursing into every folder so
+/// that only individual file paths are recorded (never whole folders like `config/`).
 fn merge<'a>(fs: &'a dyn ServerFs, from: String, to: String, rel: String) -> futures_util::future::BoxFuture<'a, anyhow::Result<Vec<String>>> {
     Box::pin(async move {
         let mut written = Vec::new();
@@ -149,21 +196,63 @@ fn merge<'a>(fs: &'a dyn ServerFs, from: String, to: String, rel: String) -> fut
             let src = fs::join(&[&from, &e.name]);
             let dst = fs::join(&[&to, &e.name]);
             let rel_path = fs::join(&[&rel, &e.name]);
-            match existing.get(&e.name) {
-                Some(true) if e.directory => written.extend(merge(fs, src, dst, rel_path).await?),
-                Some(_) => {
+            if e.directory {
+                if matches!(existing.get(&e.name), Some(false)) {
                     fs.delete(&to, std::slice::from_ref(&e.name)).await?;
-                    fs.rename("", &src, &dst).await?;
-                    written.push(rel_path);
                 }
-                None => {
-                    fs.rename("", &src, &dst).await?;
-                    written.push(rel_path);
-                }
+                written.extend(merge(fs, src, dst, rel_path).await?);
+                continue;
             }
+            if is_protected(&rel_path) {
+                continue;
+            }
+            if existing.contains_key(&e.name) {
+                fs.delete(&to, std::slice::from_ref(&e.name)).await?;
+            }
+            fs.rename("", &src, &dst).await?;
+            written.push(rel_path);
         }
         Ok(written)
     })
+}
+
+/// Deletes recorded modpack files (never deleting directories, so legacy manifests that recorded
+/// `config` as one entry cannot wipe user configs) and prunes empty parent directories afterwards.
+async fn delete_recorded_files(fs: &dyn ServerFs, files: &[String]) -> usize {
+    let mut by_dir: HashMap<String, Vec<String>> = HashMap::new();
+    let mut dirs_to_prune: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for f in files.iter().filter_map(|f| safe_path(f)) {
+        let (dir, name) = split(&f);
+        by_dir.entry(dir.to_string()).or_default().push(name.to_string());
+        let mut cur = dir;
+        while !cur.is_empty() {
+            dirs_to_prune.insert(cur.to_string());
+            cur = cur.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
+        }
+    }
+    let mut removed = 0usize;
+    for (dir, names) in by_dir {
+        let Ok(Some(entries)) = fs.list(&dir).await else { continue };
+        let file_names: Vec<String> = names
+            .into_iter()
+            .filter(|n| entries.iter().any(|e| !e.directory && &e.name == n))
+            .collect();
+        if !file_names.is_empty() && fs.delete(&dir, &file_names).await.is_ok() {
+            removed += file_names.len();
+        }
+    }
+    // prune empty directories deepest-first
+    let mut dirs: Vec<String> = dirs_to_prune.into_iter().collect();
+    dirs.sort_by(|a, b| b.matches('/').count().cmp(&a.matches('/').count()).then(b.len().cmp(&a.len())));
+    for dir in dirs {
+        if let Ok(Some(entries)) = fs.list(&dir).await
+            && entries.is_empty()
+        {
+            let (parent, name) = split(&dir);
+            let _ = fs.delete(parent, &[name.to_string()]).await;
+        }
+    }
+    removed
 }
 
 pub async fn start(ctx: &Ctx, req: ModpackInstall) -> anyhow::Result<()> {
@@ -176,41 +265,48 @@ pub async fn start(ctx: &Ctx, req: ModpackInstall) -> anyhow::Result<()> {
         .ok_or_else(|| anyhow::anyhow!("no version of this modpack is made for this server's Minecraft version and loader"))?;
     let v = detail.versions.iter().find(|v| v.version.id == version_id).ok_or_else(|| anyhow::anyhow!("unknown version"))?.clone();
     if !v.compatible && !req.force {
-        anyhow::bail!(
+        return Err(IncompatibleVersionError(format!(
             "this version is made for {} {}; change the server's version first (the panel's Versions page) or install anyway",
             v.version.loaders.join("/"),
             v.version.game_versions.join(", ")
-        );
+        ))
+        .into());
     }
     let download = v.version.download.clone().ok_or_else(|| anyhow::anyhow!("the author only allows downloading this modpack on the store's website"))?;
-    {
-        let mut jobs = JOBS.lock();
-        if jobs.get(&ctx.uuid()).is_some_and(|j| j.finished.is_none()) {
-            anyhow::bail!("a modpack is being installed already");
-        }
-        jobs.insert(
-            ctx.uuid(),
-            ModpackJob {
-                step: "downloading".into(),
-                title: detail.project.title.clone(),
-                version: v.version.name.clone(),
-                started: chrono::Utc::now().timestamp_millis(),
-                ..Default::default()
-            },
-        );
-    }
+    let server_uuid = ctx.uuid();
+    let guard = crate::jobs::acquire(server_uuid, "modpack")?.on_abort(move |msg| {
+        update(server_uuid, |j| {
+            if j.finished.is_none() {
+                j.finished = Some(chrono::Utc::now().timestamp_millis());
+                j.step = "failed".into();
+                j.error = Some(msg);
+            }
+        });
+    });
+    JOBS.lock().insert(
+        server_uuid,
+        ModpackJob {
+            step: "downloading".into(),
+            title: detail.project.title.clone(),
+            version: v.version.name.clone(),
+            started: chrono::Utc::now().timestamp_millis(),
+            ..Default::default()
+        },
+    );
     let state = ctx.state.clone();
     let server = ctx.server.clone();
     let title = detail.project.title.clone();
     tokio::spawn(async move {
-        let ctx = match Ctx::new(&state, server).await {
-            Ok(c) => c,
-            Err(e) => return tracing::warn!("modpack: {e:#}"),
-        };
-        let work = fs::join(&[WORK, &format!("modpack-{}", uuid::Uuid::new_v4().simple())]);
-        let result = run(&ctx, &req, &work, &download.url, &v.version.id, &v.version.name, &title).await;
-        let _ = ctx.fs.delete(WORK, &[work.rsplit('/').next().unwrap_or_default().to_string()]).await;
-        update(ctx.uuid(), |j| {
+        let result = tokio::time::timeout(crate::jobs::JOB_TIMEOUT, async {
+            let ctx = Ctx::new(&state, server).await?;
+            let work = fs::join(&[WORK, &format!("modpack-{}", uuid::Uuid::new_v4().simple())]);
+            let r = run(&ctx, &req, &work, &download.url, &v.version.id, &v.version.name, &title).await;
+            let _ = ctx.fs.delete(WORK, &[work.rsplit('/').next().unwrap_or_default().to_string()]).await;
+            r
+        })
+        .await
+        .unwrap_or_else(|_| Err(anyhow::anyhow!("modpack installation timed out")));
+        update(server_uuid, |j| {
             j.finished = Some(chrono::Utc::now().timestamp_millis());
             match result {
                 Ok(()) => j.step = "done".into(),
@@ -220,7 +316,22 @@ pub async fn start(ctx: &Ctx, req: ModpackInstall) -> anyhow::Result<()> {
                 }
             }
         });
+        guard.complete();
     });
+    Ok(())
+}
+
+/// Removes the previous pack's files (or backs up pre-existing `mods/` on first pack install).
+/// Only called after all downloads and checksum verifications have succeeded in staging.
+async fn clear_previous(fs: &dyn ServerFs) -> anyhow::Result<()> {
+    let previous = installed(fs).await;
+    if let Some(p) = &previous {
+        delete_recorded_files(fs, &p.files).await;
+    } else if fs.list("mods").await?.is_some_and(|l| !l.is_empty()) {
+        let backup = fs::join(&[".mcmanager/backups", &format!("mods-{}", chrono::Local::now().format("%Y-%m-%d_%H-%M-%S"))]);
+        fs.create_dir(".mcmanager/backups").await.ok();
+        fs.rename("", "mods", &backup).await?;
+    }
     Ok(())
 }
 
@@ -237,24 +348,10 @@ async fn run(ctx: &Ctx, req: &ModpackInstall, work: &str, url: &str, version_id:
     fs.rename("", &fs::join(&[work, pack_file]), &fs::join(&[&pack_dir, pack_file])).await?;
     unpack(ctx, &pack_dir, pack_file).await?;
 
-    // the previous pack's files go; the mods from before any pack are kept aside
-    let previous = installed(fs).await;
-    if let Some(p) = &previous {
-        for f in &p.files {
-            if let Some(f) = safe_path(f) {
-                let (dir, name) = split(&f);
-                let _ = fs.delete(dir, &[name.to_string()]).await;
-            }
-        }
-    } else if fs.list("mods").await?.is_some_and(|l| !l.is_empty()) {
-        let backup = fs::join(&[".mcmanager/backups", &format!("mods-{}", chrono::Local::now().format("%Y-%m-%d_%H-%M-%S"))]);
-        fs.create_dir(".mcmanager/backups").await.ok();
-        fs.rename("", "mods", &backup).await?;
-    }
-
+    let stage_dir = fs::join(&[work, "stage"]);
     let written = match req.store {
-        Store::Modrinth => mrpack(ctx, &pack_dir).await?,
-        Store::Curseforge => curseforge_pack(ctx, req, &pack_dir, version_id).await?,
+        Store::Modrinth => mrpack(ctx, &pack_dir, &stage_dir).await?,
+        Store::Curseforge => curseforge_pack(ctx, req, &pack_dir, &stage_dir, version_id).await?,
         _ => anyhow::bail!("modpacks come from Modrinth or CurseForge"),
     };
     let state = Installed {
@@ -270,8 +367,8 @@ async fn run(ctx: &Ctx, req: &ModpackInstall, work: &str, url: &str, version_id:
     Ok(())
 }
 
-/// Downloads `files` (path, url) with Wings, a few at a time, counting progress.
-async fn download_all(ctx: &Ctx, files: &[(String, String)]) -> anyhow::Result<()> {
+/// Downloads `files` (path, url) into `stage_root` with Wings, a few at a time, counting progress.
+async fn download_all(ctx: &Ctx, stage_root: &str, files: &[(String, String)]) -> anyhow::Result<()> {
     let server = ctx.uuid();
     update(server, |j| {
         j.step = "files".into();
@@ -279,7 +376,8 @@ async fn download_all(ctx: &Ctx, files: &[(String, String)]) -> anyhow::Result<(
     });
     let results: Vec<anyhow::Result<()>> = futures_util::stream::iter(files.to_vec())
         .map(|(path, url)| async move {
-            let (dir, name) = split(&path);
+            let staged = fs::join(&[stage_root, &path]);
+            let (dir, name) = split(&staged);
             let r = pull(ctx, dir, &url, name).await;
             update(server, |j| j.done += 1);
             r
@@ -290,7 +388,7 @@ async fn download_all(ctx: &Ctx, files: &[(String, String)]) -> anyhow::Result<(
     results.into_iter().collect()
 }
 
-async fn mrpack(ctx: &Ctx, pack: &str) -> anyhow::Result<Vec<String>> {
+async fn mrpack(ctx: &Ctx, pack: &str, stage: &str) -> anyhow::Result<Vec<String>> {
     let server = ctx.uuid();
     let fs: &dyn ServerFs = &ctx.fs;
     let index: Value = fs::read_json(fs, &fs::join(&[pack, "modrinth.index.json"])).await.ok_or_else(|| anyhow::anyhow!("the pack has no modrinth.index.json"))?;
@@ -310,7 +408,7 @@ async fn mrpack(ctx: &Ctx, pack: &str) -> anyhow::Result<Vec<String>> {
         match url {
             Some(u) => {
                 if let Some(sha1) = f["hashes"]["sha1"].as_str() {
-                    hashes.insert(path.clone(), sha1.to_lowercase());
+                    hashes.insert(fs::join(&[stage, &path]), sha1.to_lowercase());
                 }
                 todo.push((path, u.to_string()));
             }
@@ -321,20 +419,23 @@ async fn mrpack(ctx: &Ctx, pack: &str) -> anyhow::Result<Vec<String>> {
         j.skipped = skipped;
         j.manual = manual;
     });
-    download_all(ctx, &todo).await?;
-    // every file as the index says
-    let paths: Vec<String> = todo.iter().map(|(p, _)| p.clone()).collect();
-    let actual = fs.fingerprints(&paths, "sha1").await?;
-    for (path, want) in &hashes {
-        if actual.get(path).map(|h| h.to_lowercase()) != Some(want.clone()) {
-            anyhow::bail!("{path} doesn't match the pack's checksum");
+    fs.create_dir(stage).await?;
+    download_all(ctx, stage, &todo).await?;
+    // verify every staged file before touching the live server
+    let staged_paths: Vec<String> = todo.iter().map(|(p, _)| fs::join(&[stage, p])).collect();
+    let actual = fs.fingerprints(&staged_paths, "sha1").await?;
+    for (staged_path, want) in &hashes {
+        if actual.get(staged_path).map(|h| h.to_lowercase()) != Some(want.clone()) {
+            let rel = staged_path.strip_prefix(&format!("{stage}/")).unwrap_or(staged_path);
+            anyhow::bail!("{rel} doesn't match the pack's checksum");
         }
     }
+    clear_previous(fs).await?;
     update(server, |j| {
         j.step = "overrides".into();
         j.installed = todo.len();
     });
-    let mut written = paths;
+    let mut written = merge(fs, stage.to_string(), String::new(), String::new()).await?;
     for overrides in ["overrides", "server-overrides"] {
         written.extend(merge(fs, fs::join(&[pack, overrides]), String::new(), String::new()).await?);
     }
@@ -343,7 +444,7 @@ async fn mrpack(ctx: &Ctx, pack: &str) -> anyhow::Result<Vec<String>> {
     Ok(written)
 }
 
-async fn curseforge_pack(ctx: &Ctx, req: &ModpackInstall, pack: &str, file_id: &str) -> anyhow::Result<Vec<String>> {
+async fn curseforge_pack(ctx: &Ctx, req: &ModpackInstall, pack: &str, stage: &str, file_id: &str) -> anyhow::Result<Vec<String>> {
     let server = ctx.uuid();
     let fs: &dyn ServerFs = &ctx.fs;
     let key = super::curseforge_key(ctx).await.ok_or_else(|| anyhow::anyhow!("no CurseForge API key set"))?;
@@ -367,6 +468,7 @@ async fn curseforge_pack(ctx: &Ctx, req: &ModpackInstall, pack: &str, file_id: &
             {
                 root = fs::join(&[&dir, &only.name]);
             }
+            clear_previous(fs).await?;
             update(server, |j| j.step = "overrides".into());
             let mut written = Vec::new();
             for e in fs.list(&root).await?.unwrap_or_default() {
@@ -400,7 +502,7 @@ async fn curseforge_pack(ctx: &Ctx, req: &ModpackInstall, pack: &str, file_id: &
         match f["downloadUrl"].as_str() {
             Some(url) => {
                 if let Some(fp) = f["fileFingerprint"].as_u64() {
-                    fingerprints.insert(path.clone(), fp.to_string());
+                    fingerprints.insert(fs::join(&[stage, &path]), fp.to_string());
                 }
                 todo.push((path, url.to_string()));
             }
@@ -414,20 +516,23 @@ async fn curseforge_pack(ctx: &Ctx, req: &ModpackInstall, pack: &str, file_id: &
         j.skipped = skipped;
         j.manual = manual;
     });
-    download_all(ctx, &todo).await?;
-    let paths: Vec<String> = todo.iter().map(|(p, _)| p.clone()).collect();
-    let actual = fs.fingerprints(&paths, "curseforge").await?;
-    for (path, want) in &fingerprints {
-        if actual.get(path) != Some(want) {
-            anyhow::bail!("{path} doesn't match CurseForge's fingerprint");
+    fs.create_dir(stage).await?;
+    download_all(ctx, stage, &todo).await?;
+    let staged_paths: Vec<String> = todo.iter().map(|(p, _)| fs::join(&[stage, p])).collect();
+    let actual = fs.fingerprints(&staged_paths, "curseforge").await?;
+    for (staged_path, want) in &fingerprints {
+        if actual.get(staged_path) != Some(want) {
+            let rel = staged_path.strip_prefix(&format!("{stage}/")).unwrap_or(staged_path);
+            anyhow::bail!("{rel} doesn't match CurseForge's fingerprint");
         }
     }
+    clear_previous(fs).await?;
     update(server, |j| {
         j.step = "overrides".into();
         j.installed = todo.len();
     });
     let overrides = manifest["overrides"].as_str().and_then(safe_path).unwrap_or_else(|| "overrides".into());
-    let mut written = paths;
+    let mut written = merge(fs, stage.to_string(), String::new(), String::new()).await?;
     written.extend(merge(fs, fs::join(&[pack, &overrides]), String::new(), String::new()).await?);
     written.sort();
     written.dedup();
@@ -438,18 +543,11 @@ async fn curseforge_pack(ctx: &Ctx, req: &ModpackInstall, pack: &str, file_id: &
 pub async fn remove(ctx: &Ctx) -> anyhow::Result<usize> {
     let fs: &dyn ServerFs = &ctx.fs;
     let Some(current) = installed(fs).await else { anyhow::bail!("no modpack is installed") };
-    if JOBS.lock().get(&ctx.uuid()).is_some_and(|j| j.finished.is_none()) {
-        anyhow::bail!("a modpack is being installed");
-    }
-    let mut removed = 0;
-    for f in current.files.iter().filter_map(|f| safe_path(f)) {
-        let (dir, name) = split(&f);
-        if fs.delete(dir, &[name.to_string()]).await.is_ok() {
-            removed += 1;
-        }
-    }
+    let guard = crate::jobs::acquire(ctx.uuid(), "modpack")?;
+    let removed = delete_recorded_files(fs, &current.files).await;
     fs.delete(".mcmanager", &["modpack.json".to_string()]).await?;
     JOBS.lock().remove(&ctx.uuid());
+    guard.complete();
     Ok(removed)
 }
 
@@ -479,6 +577,10 @@ mod tests {
         assert!(safe_path("/abs").is_none());
         assert!(safe_path(".mcmanager/modpack.json").is_none());
         assert!(safe_path("mods//a").is_none());
+        // S4: root config/permission/executable files and helper jars are protected
+        for bad in ["server.properties", "ops.json", "whitelist.json", "server.jar", "start.sh", "mods/CalagopusMcManager-fabric.jar", "plugins/CalagopusMcManager.jar"] {
+            assert!(safe_path(bad).is_none(), "{bad}");
+        }
     }
 
     #[tokio::test]
@@ -492,9 +594,15 @@ mod tests {
         let fs = LocalFs(root.to_path_buf());
         let mut written = merge(&fs, "o".into(), String::new(), String::new()).await.unwrap();
         written.sort();
-        assert_eq!(written, vec!["config/a.toml", "config/sub", "kubejs"]);
+        assert_eq!(written, vec!["config/a.toml", "config/sub/b.toml", "kubejs/x.js"]);
         assert_eq!(std::fs::read_to_string(root.join("config/a.toml")).unwrap(), "new");
         assert_eq!(std::fs::read_to_string(root.join("config/keep.toml")).unwrap(), "k");
         assert!(root.join("kubejs/x.js").exists());
+        // removing the recorded files leaves untouched config/keep.toml intact and prunes empty folders
+        let removed = delete_recorded_files(&fs, &written).await;
+        assert_eq!(removed, 3);
+        assert!(root.join("config/keep.toml").exists());
+        assert!(!root.join("config/sub").exists());
+        assert!(!root.join("kubejs").exists());
     }
 }

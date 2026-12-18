@@ -5,7 +5,7 @@
   "name": "Calagopus Minecraft Server Manager",
   "description": "Live data and remote management for the Calagopus Minecraft Server Manager extension.",
   "authors": ["XCraftTM"],
-  "license": "All-Rights-Reserved",
+  "license": "GPL-3.0-only",
   "environment": "server",
   "entrypoints": { "server": ["dev.xcrafttm.mcmanager.fabric.FabricEntry"] },
   "mixins": ["calagopus_mcmanager.mixins.json"],

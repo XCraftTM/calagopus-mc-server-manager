@@ -417,9 +417,12 @@ pub(crate) fn find_world<'a>(worlds: &'a Worlds, id: &str) -> anyhow::Result<(&'
 
 pub(crate) async fn read_nbt(fs: &dyn ServerFs, path: &str) -> anyhow::Result<Option<(Compound, nbt::Compression)>> {
     let Some(bytes) = fs.read(path, MAX_NBT).await? else { return Ok(None) };
-    let compression = nbt::detect_compression(&bytes);
-    let (_, root) = nbt::read_root(&bytes)?;
-    Ok(Some((root, compression)))
+    tokio::task::spawn_blocking(move || {
+        let compression = nbt::detect_compression(&bytes);
+        let (_, root) = nbt::read_root_with_limit(&bytes, 16 * 1024 * 1024, 64 * 1024 * 1024)?;
+        Ok(Some((root, compression)))
+    })
+    .await?
 }
 
 fn typed_values(c: &Compound) -> IndexMap<String, String> {
@@ -655,7 +658,8 @@ async fn write(fs: &dyn ServerFs, source: &RuleSource, store: RuleStore, _saved:
                     target.insert(format!("minecraft:{name}"), typed(*kind, value));
                 }
             }
-            fs.write(&level_path, nbt::write_root("", &root, compression)?).await?;
+            let encoded = tokio::task::spawn_blocking(move || nbt::write_root("", &root, compression)).await??;
+            fs.write(&level_path, encoded).await?;
         }
         RuleStore::SavedData => {
             let path = source.saved.clone().unwrap_or_else(|| fs::join(&[&source.level, "data/minecraft/game_rules.dat"]));
@@ -682,7 +686,8 @@ async fn write(fs: &dyn ServerFs, source: &RuleSource, store: RuleStore, _saved:
             for (name, kind, value) in changes {
                 data.insert(format!("minecraft:{name}"), typed(*kind, value));
             }
-            fs.write(&path, nbt::write_root("", &root, compression)?).await?;
+            let encoded = tokio::task::spawn_blocking(move || nbt::write_root("", &root, compression)).await??;
+            fs.write(&path, encoded).await?;
         }
     }
     Ok(())
