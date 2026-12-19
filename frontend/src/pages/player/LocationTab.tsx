@@ -149,9 +149,9 @@ export default function LocationTab({ detail }: { detail: PlayerDetail }) {
             </Text>
             <Text size='xs' c='dimmed'>
               {t('location.facing', {
-                direction: t(`location.directions.${facing(here.yaw)}`, {}),
-                yaw: here.yaw.toFixed(0),
-                pitch: view.rotation[1].toFixed(0),
+                direction: t(`location.directions.${facing(here.yaw ?? 0)}`, {}),
+                yaw: Number(here.yaw ?? 0).toFixed(0),
+                pitch: Number(view.rotation?.[1] ?? 0).toFixed(0),
               })}
             </Text>
             <Text

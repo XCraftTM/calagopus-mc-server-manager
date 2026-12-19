@@ -17,6 +17,7 @@ import { useAuth } from '@/providers/AuthProvider.tsx';
 import { useToast } from '@/providers/ToastProvider.tsx';
 import { api, qk } from '../../lib/api.ts';
 import { relativeTime, useServerUuid } from '../../lib/hooks.ts';
+import { parseUtcMs } from '../../lib/locale.ts';
 import type { Note } from '../../lib/types.ts';
 import { useExtTranslations } from '../../translations.ts';
 
@@ -107,7 +108,7 @@ export default function NotesTab({ uuid }: { uuid: string }) {
                   {n.content}
                 </Text>
                 <Text size='xs' c='dimmed' mt={4}>
-                  {`${n.author_name} · ${relativeTime(new Date(`${n.created}Z`).getTime())}`}
+                  {`${n.author_name} · ${relativeTime(parseUtcMs(n.created))}`}
                 </Text>
               </div>
               <ActionIcon

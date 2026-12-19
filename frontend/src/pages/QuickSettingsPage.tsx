@@ -72,7 +72,8 @@ function Row({ label, children }: { label: string; children: React.ReactNode }) 
   );
 }
 
-const bytes = (n?: number) => (n === undefined ? '—' : `${(n / 1024 / 1024).toFixed(0)} MiB`);
+const bytes = (n?: number | null) =>
+  n === null || n === undefined || !Number.isFinite(n) ? '—' : `${(n / 1024 / 1024).toFixed(0)} MiB`;
 
 /**
  * Fields side by side line up when their explanation goes below them (like the switches'): above, a longer
@@ -783,20 +784,20 @@ export default function QuickSettingsPage() {
                 {live && (
                   <TitleCard title={t('overview.performance', {})} icon={<FontAwesomeIcon icon={faGaugeHigh} />}>
                     <Stack gap='xs'>
-                      {tps !== undefined && (
+                      {typeof tps === 'number' && Array.isArray(live.tps) && live.tps.length > 0 && (
                         <Row label='TPS'>
                           <Tooltip
-                            label={TPS_WINDOWS[live.tps!.length]?.join(' / ') ?? ''}
-                            disabled={!TPS_WINDOWS[live.tps!.length]}
+                            label={TPS_WINDOWS[live.tps.length]?.join(' / ') ?? ''}
+                            disabled={!TPS_WINDOWS[live.tps.length]}
                           >
                             <Badge color={tps >= 19 ? 'green' : tps >= 15 ? 'yellow' : 'red'}>
-                              {live.tps!.map((v) => v.toFixed(1)).join(' / ')}
+                              {live.tps.map((v) => v.toFixed(1)).join(' / ')}
                             </Badge>
                           </Tooltip>
                         </Row>
                       )}
-                      {live.mspt !== undefined && <Row label='MSPT'>{live.mspt.toFixed(1)} ms</Row>}
-                      {live.memory_max !== undefined && (
+                      {typeof live.mspt === 'number' && <Row label='MSPT'>{live.mspt.toFixed(1)} ms</Row>}
+                      {typeof live.memory_max === 'number' && (
                         <Row
                           label={t('overview.memory', {})}
                         >{`${bytes(live.memory_used)} / ${bytes(live.memory_max)}`}</Row>
@@ -804,10 +805,10 @@ export default function QuickSettingsPage() {
                       <Row
                         label={t('overview.players', {})}
                       >{`${players?.online_count ?? 0} / ${live.max_players ?? '?'}`}</Row>
-                      {live.uptime_ms !== undefined && (
+                      {typeof live.uptime_ms === 'number' && (
                         <Row label={t('overview.uptime', {})}>{formatDuration(live.uptime_ms)}</Row>
                       )}
-                      {live.plugins !== undefined && <Row label={t('overview.pluginCount', {})}>{live.plugins}</Row>}
+                      {typeof live.plugins === 'number' && <Row label={t('overview.pluginCount', {})}>{live.plugins}</Row>}
                     </Stack>
                   </TitleCard>
                 )}

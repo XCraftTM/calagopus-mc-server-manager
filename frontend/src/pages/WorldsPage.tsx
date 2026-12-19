@@ -60,7 +60,8 @@ function useSync(server: string) {
   const key = `mcm-world-sync-${server}`;
   const [off, setOff] = useState<string[]>(() => {
     try {
-      return JSON.parse(localStorage.getItem(key) ?? '[]') as string[];
+      const parsed: unknown = JSON.parse(localStorage.getItem(key) ?? '[]');
+      return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
     } catch {
       return [];
     }

@@ -5,6 +5,19 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-19
+
+### Fixed
+
+- Server Version: added the missing `versions.steps.downloading` translation key that crashed the page into the error
+  boundary immediately after starting any version installation (including Velocity).
+- Guarded `useExtTranslations()` and `getExtTranslations()` against throwing on missing keys so an unknown backend
+  step, external API category or partial locale falls back cleanly instead of crashing a page.
+- Hardened rendering against edge-case inputs across pages: `installed.build`/`latest` nullability, `per_page === 0`
+  and missing Java versions on Server Version, UTC date parsing and `Intl` formatting in snapshots/notes/content,
+  hex validation before `BigInt` in default skin hashing, numeric type checks on Quick Settings and Location, and
+  parsed storage validation in Worlds and Chat.
+
 ## [1.0.0] - 2026-12-18
 
 ### Added

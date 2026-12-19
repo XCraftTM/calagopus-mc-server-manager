@@ -532,7 +532,7 @@ export interface McjarsPage<T> {
 }
 
 export interface VersionJob {
-  step: 'stopping' | 'cleaning' | 'installing' | 'configuring' | 'starting' | 'done' | 'failed';
+  step: 'downloading' | 'stopping' | 'cleaning' | 'installing' | 'configuring' | 'starting' | 'done' | 'failed';
   software: string;
   version: string;
   build: string;

@@ -306,7 +306,8 @@ function usePinned(server: string) {
   const dismissedKey = `mcm-chat-dismissed-${server}`;
   const [pinned, setPinned] = useState<ChatPeer[]>(() => {
     try {
-      return JSON.parse(sessionStorage.getItem(key) ?? '[]') as ChatPeer[];
+      const parsed: unknown = JSON.parse(sessionStorage.getItem(key) ?? '[]');
+      return Array.isArray(parsed) ? (parsed as ChatPeer[]) : [];
     } catch {
       return [];
     }
@@ -314,7 +315,10 @@ function usePinned(server: string) {
   const dismissed = useRef<Record<string, number>>(
     (() => {
       try {
-        return JSON.parse(sessionStorage.getItem(dismissedKey) ?? '{}') as Record<string, number>;
+        const parsed: unknown = JSON.parse(sessionStorage.getItem(dismissedKey) ?? '{}');
+        return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+          ? (parsed as Record<string, number>)
+          : {};
       } catch {
         return {};
       }

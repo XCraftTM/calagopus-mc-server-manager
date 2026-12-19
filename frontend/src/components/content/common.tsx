@@ -39,8 +39,14 @@ export function ContentIcon({ url, size = 48 }: { url: string | null | undefined
   );
 }
 
-export const compact = (n: number) =>
-  new Intl.NumberFormat(panelLocale(), { notation: 'compact', maximumFractionDigits: 1 }).format(n);
+export const compact = (n: number) => {
+  if (!Number.isFinite(n)) return '0';
+  try {
+    return new Intl.NumberFormat(panelLocale(), { notation: 'compact', maximumFractionDigits: 1 }).format(n);
+  } catch {
+    return new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 }).format(n);
+  }
+};
 
 export const fileSize = (n: number | null | undefined) => {
   if (!n) return '';

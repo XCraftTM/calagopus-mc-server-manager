@@ -3,7 +3,7 @@ name = "dev_xcrafttm_mcmanager"
 description = "Minecraft: Java Edition server manager: players, inventories, live data via an optional helper plugin."
 authors = ["XCraftTM"]
 license = "GPL-3.0-only"
-version = "1.0.0"
+version = "1.0.1"
 edition = { workspace = true }
 
 [dependencies]

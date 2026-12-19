@@ -14,7 +14,7 @@ const DEFAULT_SKINS = ['steve', 'alex', 'ari', 'efe', 'kai', 'makena', 'noor', '
 /** Java's UUID#hashCode, used by the game to pick a default skin. */
 function uuidHash(uuid: string) {
   const hex = uuid.replace(/-/g, '');
-  if (hex.length !== 32) return 0;
+  if (!/^[0-9a-f]{32}$/i.test(hex)) return 0;
   const msb = BigInt(`0x${hex.slice(0, 16)}`);
   const lsb = BigInt(`0x${hex.slice(16)}`);
   const x = msb ^ lsb;

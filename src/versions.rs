@@ -149,8 +149,11 @@ pub async fn installed(ctx: &Ctx) -> anyhow::Result<Value> {
     }
     let Some(hash) = info.jar_sha256.clone().filter(|h| h.len() == 64) else { return Ok(Value::Null) };
     match get_json(ctx, &format!("/api/v3/builds/{hash}"), 900).await {
-        Ok(v) => Ok(json!({ "build": v["build"], "latest": v["latest"], "version": v["version"] })),
-        Err(_) => Ok(Value::Null),
+        Ok(v) if v["build"].is_object() => {
+            let latest = if v["latest"].is_object() { v["latest"].clone() } else { v["build"].clone() };
+            Ok(json!({ "build": v["build"], "latest": latest, "version": v["version"] }))
+        }
+        Ok(_) | Err(_) => Ok(Value::Null),
     }
 }
 

@@ -1555,6 +1555,7 @@ const translations = defineTranslations({
       jobTitle: 'Installing {name}',
       changed: 'Also changed: {list}',
       steps: {
+        downloading: 'Downloading server files…',
         stopping: 'Stopping the server…',
         cleaning: 'Removing old files…',
         installing: 'Installing ({done} / {total})…',
@@ -1658,11 +1659,79 @@ const translations = defineTranslations({
   },
 });
 
-export const useExtTranslations = translations.useTranslations.bind(translations);
-export const getExtTranslations = translations.getTranslations.bind(translations);
-export default translations;
+type ExtTranslationsHandle = ReturnType<typeof translations.useTranslations>;
+type Translate = ExtTranslationsHandle['t'];
 
-type Translate = ReturnType<typeof useExtTranslations>['t'];
+const warnedMissingKeys = new Set<string>();
+
+function interpolateFallback(template: string, values?: Record<string, unknown>): string {
+  if (!values) return template;
+  let out = template;
+  for (const [k, v] of Object.entries(values)) {
+    out = out.replaceAll(`{${k}}`, String(v));
+  }
+  return out;
+}
+
+function fallbackTranslation(key: string, values?: Record<string, unknown>): string {
+  const local = translations.mapping[key];
+  if (local !== undefined) return interpolateFallback(local, values);
+  if (!warnedMissingKeys.has(key)) {
+    warnedMissingKeys.add(key);
+    console.warn(`Minecraft Server Manager: missing translation key "${key}"`);
+  }
+  return key.split('.').pop() ?? key;
+}
+
+/**
+ * Wraps Calagopus's translation handle so a missing key (e.g. an unexpected backend step or
+ * external API category) falls back cleanly instead of throwing and white-screening the page.
+ */
+function wrapTranslations(raw: ExtTranslationsHandle): ExtTranslationsHandle {
+  const safeT = ((key: string, values: Record<string, string | number>) => {
+    try {
+      return (raw.t as (k: string, v: Record<string, string | number>) => string)(key, values);
+    } catch {
+      return fallbackTranslation(key, values);
+    }
+  }) as ExtTranslationsHandle['t'];
+
+  const safeTReact = ((key: string, values: Record<string, unknown>) => {
+    try {
+      return (raw.tReact as (k: string, v: Record<string, unknown>) => unknown)(key, values);
+    } catch {
+      return fallbackTranslation(key, values);
+    }
+  }) as ExtTranslationsHandle['tReact'];
+
+  return {
+    ...raw,
+    t: safeT,
+    tReact: safeTReact,
+  };
+}
+
+export function useExtTranslations(): ExtTranslationsHandle {
+  return wrapTranslations(translations.useTranslations());
+}
+
+export function getExtTranslations(): ExtTranslationsHandle {
+  try {
+    return wrapTranslations(translations.getTranslations());
+  } catch {
+    return {
+      language: 'en',
+      setLanguage: () => undefined,
+      t: ((key: string, values: Record<string, string | number>) =>
+        fallbackTranslation(key, values)) as ExtTranslationsHandle['t'],
+      tReact: ((key: string, values: Record<string, unknown>) =>
+        fallbackTranslation(key, values)) as ExtTranslationsHandle['tReact'],
+      tItem: ((key: string) => key) as ExtTranslationsHandle['tItem'],
+    };
+  }
+}
+
+export default translations;
 
 /** Translates a dynamically built key; returns `null` when no translation exists instead of throwing. */
 export function tryT(t: Translate, key: string, values: Record<string, string | number> = {}): string | null {

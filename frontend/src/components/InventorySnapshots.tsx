@@ -15,7 +15,7 @@ import { Modal } from '@/elements/modals/Modal.tsx';
 import { useToast } from '@/providers/ToastProvider.tsx';
 import { api, qk } from '../lib/api.ts';
 import { relativeTime, useServerUuid } from '../lib/hooks.ts';
-import { formatDateTime } from '../lib/locale.ts';
+import { formatDateTime, parseUtcMs } from '../lib/locale.ts';
 import type { Equipment, InventorySnapshot, ItemView } from '../lib/types.ts';
 import { useExtTranslations } from '../translations.ts';
 import { ContainerGrid, PlayerInventory } from './InventoryGrid.tsx';
@@ -150,7 +150,7 @@ export default function InventorySnapshots({
           <div className='mcm-snapshots'>
             <ul className='mcm-snapshot-list' aria-label={t('snapshots.title', {})}>
               {list.map((s) => {
-                const ms = new Date(`${s.created}Z`).getTime();
+                const ms = parseUtcMs(s.created);
                 const active = s.uuid === current?.uuid;
                 return (
                   <li key={s.uuid}>
@@ -161,7 +161,10 @@ export default function InventorySnapshots({
                       onClick={() => setSelected(s.uuid)}
                     >
                       <span className='mcm-snapshot-when'>
-                        <time dateTime={new Date(ms).toISOString()} title={formatDateTime(ms)}>
+                        <time
+                          dateTime={Number.isFinite(ms) ? new Date(ms).toISOString() : undefined}
+                          title={formatDateTime(ms)}
+                        >
                           {relativeTime(ms)}
                         </time>
                         <Badge
@@ -218,7 +221,7 @@ export default function InventorySnapshots({
           setConfirm(false);
         }}
       >
-        {t('snapshots.confirm', { when: current ? formatDateTime(new Date(`${current.created}Z`)) : '' })}
+        {t('snapshots.confirm', { when: current ? formatDateTime(parseUtcMs(current.created)) : '' })}
       </ConfirmationModal>
     </>
   );

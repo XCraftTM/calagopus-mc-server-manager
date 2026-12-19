@@ -40,7 +40,7 @@ import { relativeTime, useServerUuid } from '../lib/hooks.ts';
 import { formatDate } from '../lib/locale.ts';
 import { mcjarsTime, softwareInfo } from '../lib/software.ts';
 import type { McjarsType, McjarsVersion } from '../lib/types.ts';
-import { useExtTranslations } from '../translations.ts';
+import { tryT, useExtTranslations } from '../translations.ts';
 
 function TypeBadges({ type }: { type: McjarsType }) {
   const { t } = useExtTranslations();
@@ -198,8 +198,8 @@ function InstallModal({
                 {t('versions.changes', { build: build.name })}
               </Text>
               <ul>
-                {build.changes.slice(0, 15).map((c) => (
-                  <li key={c}>
+                {build.changes.slice(0, 15).map((c, i) => (
+                  <li key={`${i}-${c}`}>
                     <Text size='xs'>{c}</Text>
                   </li>
                 ))}
@@ -305,7 +305,7 @@ function VersionList({
     queryKey: qk(server, 'versions', type, page, query, snapshots),
     queryFn: () => versionsApi.versions(server, type, page, query, !snapshots),
   });
-  const pages = data ? Math.max(1, Math.ceil(data.total / data.per_page)) : 1;
+  const pages = data && data.per_page > 0 ? Math.max(1, Math.ceil(data.total / data.per_page)) : 1;
   const latestRelease = data?.data.find((v) => v.type === 'RELEASE')?.id;
   return (
     <Stack>
@@ -392,7 +392,7 @@ function VersionList({
                       </span>
                     </Tooltip>
                   )}
-                  <Chip>{t('versions.java', { java: String(v.java) })}</Chip>
+                  {!!v.java && <Chip>{t('versions.java', { java: String(v.java) })}</Chip>}
                   <Chip>
                     {v.builds === 1 ? t('versions.oneBuild', {}) : t('versions.builds', { count: String(v.builds) })}
                   </Chip>
@@ -446,10 +446,10 @@ export default function ServerVersion() {
   const [install, setInstall] = useState<{ type: string; version: string; preselect?: string } | null>(null);
 
   const all = useMemo(() => Object.assign({}, ...Object.values(types ?? {})) as Record<string, McjarsType>, [types]);
-  const installed = state?.installed ?? null;
+  const installed = state?.installed?.build ? state.installed : null;
   const installedType = installed ? all[installed.build.type] : undefined;
   const installedVersion = installed?.build.version_id ?? installed?.build.project_version_id ?? null;
-  const outdated = !!installed && installed.build.uuid !== installed.latest.uuid;
+  const outdated = !!installed && !!installed.latest && installed.build.uuid !== installed.latest.uuid;
   const job = state?.job;
   const running = !!job && !job.finished;
 
@@ -555,7 +555,7 @@ export default function ServerVersion() {
         Object.entries(types).map(([category, list]) => (
           <div key={category}>
             <Divider
-              label={t(`versions.categories.${category}` as 'versions.categories.recommended', {})}
+              label={tryT(t, `versions.categories.${category}`) ?? category}
               labelPosition='left'
               my='xs'
             />

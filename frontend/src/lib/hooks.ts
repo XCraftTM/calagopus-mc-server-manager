@@ -177,10 +177,15 @@ export function usePlayerMutations(uuid: string, name: string | null | undefined
 }
 
 export function relativeTime(ms: number | null | undefined, locale?: string) {
-  if (!ms) return '—';
+  if (!ms || !Number.isFinite(ms)) return '—';
   const diff = (ms - Date.now()) / 1000;
   const abs = Math.abs(diff);
-  const rtf = new Intl.RelativeTimeFormat(locale ?? panelLocale(), { numeric: 'auto' });
+  let rtf: Intl.RelativeTimeFormat;
+  try {
+    rtf = new Intl.RelativeTimeFormat(locale ?? panelLocale(), { numeric: 'auto' });
+  } catch {
+    rtf = new Intl.RelativeTimeFormat('en', { numeric: 'auto' });
+  }
   if (abs < 60) return rtf.format(Math.round(diff), 'second');
   if (abs < 3600) return rtf.format(Math.round(diff / 60), 'minute');
   if (abs < 86400) return rtf.format(Math.round(diff / 3600), 'hour');
